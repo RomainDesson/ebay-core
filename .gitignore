@@ -16,3 +16,6 @@ dist/
 
 # Tests
 coverage/
+
+# Client Prisma généré (npm install / npx prisma generate)
+src/generated/

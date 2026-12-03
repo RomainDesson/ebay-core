@@ -5,7 +5,8 @@ import type { EbayConfig } from '../../config/env';
 import { createLogSerializer } from '../../errors';
 import { EbayService } from '../../services/ebayService';
 import { redactAxiosError } from '../../services/ebayService/ebayErrors';
-import type { TokenStorage } from '../../store/tokenStorage';
+import type { AccountStore } from '../../store/accountStore';
+import type { TokenStore } from '../../store/tokenStore';
 import { createApp } from '.';
 
 const SECRETS = [
@@ -81,21 +82,32 @@ const tokenError = (status: number, data: string) =>
     data,
   });
 
-const makeStorage = (tokens: { tokenExpiration: number } | null) =>
-  ({
-    getTokens: jest.fn().mockResolvedValue(
-      tokens && {
-        accessToken: 'SECRET_ACCESS_MARKER',
-        refreshToken: 'SECRET_REFRESH_MARKER',
-        ...tokens,
-      },
-    ),
-    saveTokens: jest.fn().mockResolvedValue(undefined),
-  }) as unknown as TokenStorage;
+const ACCOUNT_ID = '00000000-0000-4000-8000-000000000001';
 
-/** Real EbayService (created through its factory) mounted in the real app. */
-const makeApp = async (tokens: { tokenExpiration: number } | null) => {
-  const ebayService = await EbayService.create(config, makeStorage(tokens));
+const makeTokenStore = (accessTokenExpiresAt: Date | null): TokenStore => ({
+  get: jest.fn().mockResolvedValue(
+    accessTokenExpiresAt && {
+      accessToken: 'SECRET_ACCESS_MARKER',
+      accessTokenExpiresAt,
+      refreshToken: 'SECRET_REFRESH_MARKER',
+      refreshTokenExpiresAt: null,
+    },
+  ),
+  save: jest.fn().mockResolvedValue(undefined),
+});
+
+const makeAccountStore = (): AccountStore => ({
+  ensureDefaultAccount: jest.fn().mockResolvedValue(ACCOUNT_ID),
+  setStatus: jest.fn().mockResolvedValue(undefined),
+});
+
+/** Real EbayService (tokens loaded on first use) mounted in the real app. */
+const makeApp = async (accessTokenExpiresAt: Date | null) => {
+  const ebayService = new EbayService(config, {
+    tokenStore: makeTokenStore(accessTokenExpiresAt),
+    accountStore: makeAccountStore(),
+    accountId: ACCOUNT_ID,
+  });
   const app = createApp({
     services: { ebayService },
     http: { apiKey: API_KEY, rateLimit: { windowMs: 60_000, max: 1000 } },
@@ -107,8 +119,9 @@ const makeApp = async (tokens: { tokenExpiration: number } | null) => {
   return agent;
 };
 
-const VALID = { tokenExpiration: Date.now() + 60 * 60 * 1000 };
-const EXPIRED = { tokenExpiration: Date.now() - 1000 };
+// The service considers a token expired 5 minutes before its deadline.
+const VALID = new Date(Date.now() + 60 * 60 * 1000);
+const EXPIRED = new Date(Date.now() - 1000);
 
 const CONSOLE_METHODS = ['log', 'info', 'warn', 'error', 'debug'] as const;
 

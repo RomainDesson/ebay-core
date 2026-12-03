@@ -1,0 +1,41 @@
+// Prisma schema of ebay-core. One instance = one eBay environment (EBAY_SANDBOX),
+// so accounts carry no environment field.
+
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "cjs"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum AccountStatus {
+  PENDING
+  CONNECTED
+  NEEDS_REAUTH
+}
+
+model Account {
+  id            String        @id @default(uuid()) @db.Uuid
+  label         String
+  ebayUserId    String?
+  marketplaceId String
+  status        AccountStatus @default(PENDING)
+  scopes        String[]
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+  token         Token?
+}
+
+model Token {
+  accountId             String    @id @db.Uuid
+  account               Account   @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  accessToken           String
+  accessTokenExpiresAt  DateTime
+  /// AES-256-GCM, never stored in clear (see src/crypto/tokenCipher).
+  refreshTokenEncrypted String
+  refreshTokenExpiresAt DateTime?
+  updatedAt             DateTime  @updatedAt
+}

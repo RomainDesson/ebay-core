@@ -13,8 +13,13 @@ Gateway Node/Express auto-hébergée (Railway) qui gère l'OAuth de comptes vend
 | `npm run test:coverage` | Jest + coverage (objectif 100 %) |
 | `npm run typecheck` | `tsc --noEmit`, tests compris |
 | `npm run lint` / `npm run format` | Biome (vérification / correction) |
+| `npm run db:up` / `npm run db:down` | Postgres local (Docker Compose, `docker-compose.yml`) |
+| `npm run db:migrate` | `prisma migrate dev` : applique les migrations (et en crée une si `prisma/schema.prisma` a changé) |
+| `npm run db:studio` | Prisma Studio (exploration de la base locale) |
 
 TypeScript 7 n'a pas d'API JS : Jest transpile avec `@swc/jest` **sans vérifier les types**. Lancer `npm run typecheck` en plus des tests.
+
+Le client Prisma est généré dans `src/generated/prisma` (ignoré par Git, regénéré par `postinstall`) ; après une modification de `prisma/schema.prisma`, lancer `npm run db:migrate` (qui regénère le client). `prisma.config.ts` ne sert qu'à la CLI Prisma.
 
 ## Architecture
 
@@ -29,16 +34,27 @@ TypeScript strict, CommonJS, Node ≥ 20, imports relatifs (l'alias `@/` n'exist
 | `mcp/` (à venir) | Second point d'entrée (serveur MCP), au même niveau que `http/`, sur les mêmes services |
 | `services/` | Cas d'usage ; aujourd'hui aussi l'accès eBay (`services/ebayService/`), qui partira dans `ebay/` |
 | `ebay/` (à venir) | Seul endroit qui parle à eBay ; traduit les erreurs eBay en `AppError` |
-| `store/` | Persistance (tokens) ; Prisma ne sort jamais de cette couche |
-| `crypto/` (à venir) | Chiffrement des secrets stockés |
+| `store/` | Persistance Postgres via Prisma : interfaces `TokenStore` (tokens) et `AccountStore` (comptes, statuts) et leurs implémentations Prisma ; Prisma ne sort jamais de cette couche |
+| `crypto/` | Chiffrement des secrets stockés (AES-256-GCM, `accountId` en donnée authentifiée) |
 
 Règles d'import (celles qui sont vérifiables le sont dans `src/architecture.test.ts`) :
 
 - `errors/`, `config/` et `crypto/` ne dépendent d'aucune autre couche ; `errors/` n'importe même aucune lib.
 - `http/` (et `mcp/`) n'importent ni `store/`, ni `ebay/`, ni les libs eBay (`axios`, `ebay-api`), ni Prisma : seulement les services (via des interfaces), `errors/` et les types de `config/`.
-- `services/` n'importe pas Express ; Prisma reste dans `store/`, les libs eBay dans `ebay/` (aujourd'hui `services/ebayService/`).
+- `services/` n'importe ni Express ni `crypto/` ; Prisma reste dans `store/`, les libs eBay dans `ebay/` (aujourd'hui `services/ebayService/`).
+- `store/` n'importe ni `services/` ni `http/` ; `@prisma/client`, l'adaptateur et `src/generated/` ne sont importés que dans `store/`.
 - Les dépendances sont injectées depuis `index.ts` (configs, stockage, services, sérialiseur de logs) ; pas de singleton avec état.
 - Les services prennent un `accountId` explicite et ne gardent pas d'état de token entre deux appels (cible de la phase 2 : l'`EbayService` actuel, mono-compte, n'y est pas encore).
+
+## Stockage (`store/`) et chiffrement (`crypto/`)
+
+- Le reste du code ne parle qu'aux interfaces `TokenStore` / `AccountStore` (`store/tokenStore.ts`, `store/accountStore.ts`), jamais aux types Prisma.
+- `TokenStore` ne gère que les tokens ; tout changement de statut de compte passe par `AccountStore`. Une opération qui doit écrire plusieurs choses ensemble (ex. `connect` en p2-02 : tokens + `ebayUserId` + `CONNECTED`) se fait dans une transaction côté store.
+- Le refresh token n'est jamais stocké en clair : chiffré par `crypto/tokenCipher` avec l'`accountId` en donnée authentifiée (un token ne se déchiffre que pour son compte). `TOKEN_ENCRYPTION_KEY` ne change pas sans reconnecter les comptes.
+- Aucune erreur Prisma brute ne sort de `store/` : tout passe par `StoreError` (nom + code Prisma, jamais le message, qui recopie les arguments de l'appel). `redactPrismaLog` est l'expurgeur Prisma du sérialiseur de logs construit dans `index.ts`.
+- Un token illisible (clé changée, ligne altérée) devient `UnreadableTokenError` (code interne `TOKEN_UNREADABLE`) ; le service le traduit en `EBAY_AUTH_REQUIRED` pour ce compte seulement.
+- Les tokens sont chargés à la demande (premier appel eBay d'un compte), jamais au démarrage : un compte illisible ne bloque ni le démarrage ni les autres comptes.
+- Tests : Prisma est mocké (faux client `jest.fn`) ; `npm test` n'a jamais besoin de base.
 
 ## Variables d'environnement
 
@@ -52,7 +68,7 @@ Voir [.env.example](.env.example). Validées au démarrage par `src/config/env` 
 - **Pas de secret dans les logs** : ni token, ni identifiants d'application, ni corps de réponse eBay, ni en-têtes. Jamais d'objet d'erreur brut dans un log : passer par le sérialiseur (`toLogSafe`, ou celui construit avec les expurgeurs de chaque source, ex. axios côté eBay, Prisma côté `store/`). Une valeur qui n'est pas une `Error` n'est jamais loguée, seulement son type. Les 5xx sont logués par le middleware, pas les 4xx.
 - **Réponses normalisées** : ne pas renvoyer le JSON brut d'eBay dans les nouvelles routes (format maison stable, voir PLAN.md phase 4).
 - **OAuth** : corps de requête construits avec `URLSearchParams`, jamais par concaténation.
-- Tests HTTP : `supertest` sur `createApp(...)` avec un `EbayServicePort` mocké ; `axios` espionné avec `jest.spyOn` (garder le vrai `axios.isAxiosError`). Ne jamais lire le vrai `.env` ni écrire `tokens.json` depuis les tests.
+- Tests HTTP : `supertest` sur `createApp(...)` avec un `EbayServicePort` mocké ; `axios` espionné avec `jest.spyOn` (garder le vrai `axios.isAxiosError`). Ne jamais lire le vrai `.env`, écrire `tokens.json` ni toucher une vraie base depuis les tests.
 
 ## Fichiers locaux sensibles
 

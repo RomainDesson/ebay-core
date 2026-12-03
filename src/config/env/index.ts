@@ -10,6 +10,27 @@ const positiveInteger = (defaultValue: number) =>
     .default(String(defaultValue))
     .transform(Number);
 
+const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
+const ENCRYPTION_KEY_BYTES = 32;
+
+// One issue per variable: each check runs only if the previous one passed.
+const requiredStringFirst = z
+  .string()
+  .min(1, { error: 'required, must not be empty', abort: true });
+
+const databaseUrl = requiredStringFirst.refine((value) => /^postgres(ql)?:\/\//.test(value), {
+  error: 'must be a postgres:// or postgresql:// URL',
+  abort: true,
+});
+
+// Never echo the value in error messages.
+const tokenEncryptionKey = requiredStringFirst
+  .refine((value) => BASE64.test(value), { error: 'must be base64 encoded', abort: true })
+  .transform((value) => Buffer.from(value, 'base64'))
+  .refine((key) => key.length === ENCRYPTION_KEY_BYTES, {
+    error: `must decode to ${ENCRYPTION_KEY_BYTES} bytes of base64`,
+  });
+
 const envSchema = z.object({
   EBAY_APP_ID: requiredString,
   EBAY_CERT_ID: requiredString,
@@ -27,6 +48,8 @@ const envSchema = z.object({
   GATEWAY_API_KEY: z
     .string({ error: 'required, must not be empty' })
     .min(32, 'must be at least 32 characters long (generate one: openssl rand -base64 32)'),
+  DATABASE_URL: databaseUrl,
+  TOKEN_ENCRYPTION_KEY: tokenEncryptionKey,
 });
 
 export interface EbayConfig {
@@ -51,6 +74,9 @@ export interface AppConfig {
   http: HttpConfig;
   ebay: EbayConfig;
   storage: { path: string | undefined };
+  database: { url: string };
+  /** 32-byte AES-256-GCM key encrypting the refresh tokens; never given to the HTTP layer. */
+  tokenEncryption: { key: Buffer };
 }
 
 export class ConfigError extends Error {
@@ -80,6 +106,8 @@ export function parseConfig(env: Record<string, string | undefined>): AppConfig 
       rateLimit: { windowMs: vars.RATE_LIMIT_WINDOW_MS, max: vars.RATE_LIMIT_MAX },
     },
     storage: { path: vars.STORAGE_PATH },
+    database: { url: vars.DATABASE_URL },
+    tokenEncryption: { key: vars.TOKEN_ENCRYPTION_KEY },
     ebay: {
       appId: vars.EBAY_APP_ID,
       certId: vars.EBAY_CERT_ID,

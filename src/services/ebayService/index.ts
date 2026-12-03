@@ -1,16 +1,26 @@
 import axios from 'axios';
 import type { EbayConfig } from '../../config/env';
 import { AppError } from '../../errors';
-import type { TokenStorage } from '../../store/tokenStorage';
+import type { AccountStore } from '../../store/accountStore';
+import { type TokenStore, UnreadableTokenError } from '../../store/tokenStore';
 import { fromEbayError } from './ebayErrors';
 
 export { fromEbayError, redactAxiosError } from './ebayErrors';
 
 interface EbayTokenResponse {
   access_token: string;
-  refresh_token: string;
+  /** Absent from most refresh_token grant responses: the previous one stays valid. */
+  refresh_token?: string;
   expires_in: number;
+  refresh_token_expires_in?: number;
 }
+
+/** OAuth scopes requested for every seller account. */
+export const EBAY_SCOPES = [
+  'https://api.ebay.com/oauth/api_scope',
+  'https://api.ebay.com/oauth/api_scope/sell.inventory',
+  'https://api.ebay.com/oauth/api_scope/sell.inventory.readonly',
+];
 
 export interface InitialTokens {
   accessToken: string | null;
@@ -21,42 +31,62 @@ export interface InitialTokens {
 /** Access tokens are considered expired 5 minutes before eBay's deadline. */
 const EXPIRY_MARGIN_MS = 5 * 60 * 1000;
 
+export interface EbayServiceDependencies {
+  tokenStore: TokenStore;
+  accountStore: AccountStore;
+  /** Seller account whose tokens this service uses. */
+  accountId: string;
+}
+
 const authRequired = (cause?: unknown) =>
   new AppError('EBAY_AUTH_REQUIRED', 'eBay authentication required', { cause });
 
 export class EbayService {
   readonly config: EbayConfig;
   readonly baseUrl: string;
-  private readonly tokenStorage: TokenStorage;
+  private readonly tokenStore: TokenStore;
+  private readonly accountStore: AccountStore;
+  private readonly accountId: string;
+  /** Tokens are read from the store on first use, never at startup. */
+  private tokensLoaded = false;
 
   accessToken: string | null = null;
   refreshToken: string | null = null;
   tokenExpiration: number | null = null;
+  private refreshTokenExpiresAt: Date | null = null;
 
-  constructor(config: EbayConfig, tokenStorage: TokenStorage) {
+  constructor(
+    config: EbayConfig,
+    { tokenStore, accountStore, accountId }: EbayServiceDependencies,
+  ) {
     this.config = config;
-    this.tokenStorage = tokenStorage;
+    this.tokenStore = tokenStore;
+    this.accountStore = accountStore;
+    this.accountId = accountId;
     this.baseUrl = this.config.sandbox ? 'https://api.sandbox.ebay.com' : 'https://api.ebay.com';
   }
 
-  /** Creates a service whose saved tokens are loaded before it is used. */
-  static async create(config: EbayConfig, tokenStorage: TokenStorage): Promise<EbayService> {
-    const service = new EbayService(config, tokenStorage);
-    await service.loadTokens();
-    return service;
-  }
-
   // Token management
-  private get storageKey(): string {
-    return this.config.appId;
-  }
-
-  private async loadTokens(): Promise<void> {
-    const savedTokens = await this.tokenStorage.getTokens(this.storageKey);
+  /**
+   * Reads the account tokens from the store. Unreadable tokens (key changed, row altered) only
+   * disable this account: it then answers EBAY_AUTH_REQUIRED. Other store errors propagate and the
+   * next call retries.
+   */
+  async loadTokens(): Promise<void> {
+    let savedTokens: Awaited<ReturnType<TokenStore['get']>>;
+    try {
+      savedTokens = await this.tokenStore.get(this.accountId);
+    } catch (error) {
+      if (!(error instanceof UnreadableTokenError)) throw error;
+      console.warn(`Unreadable tokens for account ${this.accountId}: re-authorization required`);
+      savedTokens = null;
+    }
+    this.tokensLoaded = true;
     if (savedTokens) {
       this.accessToken = savedTokens.accessToken;
       this.refreshToken = savedTokens.refreshToken;
-      this.tokenExpiration = savedTokens.tokenExpiration;
+      this.tokenExpiration = savedTokens.accessTokenExpiresAt.getTime() - EXPIRY_MARGIN_MS;
+      this.refreshTokenExpiresAt = savedTokens.refreshTokenExpiresAt;
     }
   }
 
@@ -67,15 +97,26 @@ export class EbayService {
     return `Basic ${credentials}`;
   }
 
+  /** Keeps the eBay response in memory and saves it; a missing refresh token keeps the previous one. */
   private async storeTokens(data: EbayTokenResponse): Promise<void> {
-    this.accessToken = data.access_token;
-    this.refreshToken = data.refresh_token;
-    this.tokenExpiration = Date.now() + data.expires_in * 1000 - EXPIRY_MARGIN_MS;
+    const now = Date.now();
+    const accessTokenExpiresAt = new Date(now + data.expires_in * 1000);
 
-    await this.tokenStorage.saveTokens(this.storageKey, {
+    if (data.refresh_token) {
+      this.refreshToken = data.refresh_token;
+      this.refreshTokenExpiresAt = data.refresh_token_expires_in
+        ? new Date(now + data.refresh_token_expires_in * 1000)
+        : null;
+    }
+    this.accessToken = data.access_token;
+    this.tokenExpiration = accessTokenExpiresAt.getTime() - EXPIRY_MARGIN_MS;
+    this.tokensLoaded = true;
+
+    await this.tokenStore.save(this.accountId, {
       accessToken: this.accessToken,
-      refreshToken: this.refreshToken,
-      tokenExpiration: this.tokenExpiration,
+      accessTokenExpiresAt,
+      refreshToken: this.refreshToken as string,
+      refreshTokenExpiresAt: this.refreshTokenExpiresAt,
     });
   }
 
@@ -108,14 +149,11 @@ export class EbayService {
   }
 
   getRequiredScopes(): string {
-    return [
-      'https://api.ebay.com/oauth/api_scope',
-      'https://api.ebay.com/oauth/api_scope/sell.inventory',
-      'https://api.ebay.com/oauth/api_scope/sell.inventory.readonly',
-    ].join(' ');
+    return EBAY_SCOPES.join(' ');
   }
 
   async ensureValidToken(): Promise<string> {
+    if (!this.tokensLoaded) await this.loadTokens();
     if (!this.accessToken || !this.refreshToken) {
       throw authRequired();
     }
@@ -179,6 +217,7 @@ export class EbayService {
     }
 
     await this.storeTokens(data);
+    await this.accountStore.setStatus(this.accountId, 'CONNECTED');
 
     return {
       accessToken: this.accessToken,

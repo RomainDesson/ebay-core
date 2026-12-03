@@ -1,0 +1,59 @@
+import type { TokenCipher } from '../../crypto/tokenCipher';
+import type { PrismaClient } from '../../generated/prisma/client';
+import { toStoreError } from '../prismaErrors';
+import { type AccountTokens, type TokenStore, UnreadableTokenError } from '../tokenStore';
+
+/**
+ * Postgres token store. The refresh token is only ever stored encrypted, bound to its account id
+ * (AES-GCM associated data). Database errors come out as redacted StoreErrors.
+ */
+export class PrismaTokenStore implements TokenStore {
+  constructor(
+    private readonly prisma: Pick<PrismaClient, 'token'>,
+    private readonly cipher: TokenCipher,
+  ) {}
+
+  async save(accountId: string, tokens: AccountTokens): Promise<void> {
+    const data = {
+      accessToken: tokens.accessToken,
+      accessTokenExpiresAt: tokens.accessTokenExpiresAt,
+      refreshTokenEncrypted: this.cipher.encrypt(tokens.refreshToken, accountId),
+      refreshTokenExpiresAt: tokens.refreshTokenExpiresAt,
+    };
+    try {
+      await this.prisma.token.upsert({
+        where: { accountId },
+        create: { accountId, ...data },
+        update: data,
+      });
+    } catch (error) {
+      throw toStoreError('save tokens', error);
+    }
+  }
+
+  /** Rejects with UnreadableTokenError when the stored refresh token cannot be decrypted. */
+  async get(accountId: string): Promise<AccountTokens | null> {
+    let row: Awaited<ReturnType<typeof this.prisma.token.findUnique>>;
+    try {
+      row = await this.prisma.token.findUnique({ where: { accountId } });
+    } catch (error) {
+      throw toStoreError('get tokens', error);
+    }
+    if (!row) return null;
+    return {
+      accessToken: row.accessToken,
+      accessTokenExpiresAt: row.accessTokenExpiresAt,
+      refreshToken: this.decryptRefreshToken(row.refreshTokenEncrypted, accountId),
+      refreshTokenExpiresAt: row.refreshTokenExpiresAt,
+    };
+  }
+
+  private decryptRefreshToken(payload: string, accountId: string): string {
+    try {
+      return this.cipher.decrypt(payload, accountId);
+    } catch {
+      // The cipher only throws TokenDecryptionError (altered payload, other key or account).
+      throw new UnreadableTokenError(accountId);
+    }
+  }
+}
