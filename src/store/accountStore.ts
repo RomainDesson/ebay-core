@@ -18,6 +18,24 @@ export interface Account {
 export const DEFAULT_ACCOUNT_ID = '00000000-0000-4000-8000-000000000001';
 export const DEFAULT_ACCOUNT_LABEL = 'default';
 
+/** Statuses from which an account may be connected (OAuth callback). */
+export const CONNECTABLE_STATUSES: readonly AccountStatus[] = ['PENDING', 'NEEDS_REAUTH'];
+
+/**
+ * Raised by `AccountStore.connect` when the account is not (or no longer) in a connectable status,
+ * e.g. an OAuth state replayed after a successful connection. Nothing was written.
+ */
+export class AccountNotConnectableError extends Error {
+  readonly code = 'ACCOUNT_NOT_CONNECTABLE';
+  readonly accountId: string;
+
+  constructor(accountId: string) {
+    super(`Account ${accountId} is not pending re-authorization nor connection`);
+    this.name = 'AccountNotConnectableError';
+    this.accountId = accountId;
+  }
+}
+
 /** Persistence of the seller accounts and their status. Tokens are read from the TokenStore. */
 export interface AccountStore {
   /** Creates a PENDING account. */
@@ -26,7 +44,8 @@ export interface AccountStore {
   get(accountId: string): Promise<Account | null>;
   /**
    * Saves the tokens, the eBay user id and the CONNECTED status in ONE atomic write: a connected
-   * account always has its tokens and its `ebayUserId`.
+   * account always has its tokens and its `ebayUserId`. Only from a CONNECTABLE_STATUSES status,
+   * checked in that same write; otherwise rejects with AccountNotConnectableError.
    */
   connect(
     accountId: string,

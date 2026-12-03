@@ -1,5 +1,9 @@
 import { AppError } from '../../errors';
-import type { Account, AccountStore } from '../../store/accountStore';
+import {
+  type Account,
+  AccountNotConnectableError,
+  type AccountStore,
+} from '../../store/accountStore';
 import type { EbayOAuthClient } from '../ebayService';
 import { createOAuthStateSigner } from '../oauthState';
 import { AccountService } from '.';
@@ -213,6 +217,29 @@ describe('AccountService', () => {
         failure,
       );
       expect(accountStore.connect).not.toHaveBeenCalled();
+    });
+
+    it('should refuse to connect an account that is already connected (state replay)', async () => {
+      const { service, accountStore } = setup();
+      accountStore.connect.mockRejectedValue(new AccountNotConnectableError(ACCOUNT_ID));
+
+      const error = await rejectionOf(
+        service.completeAuthorization({ code: 'c', state: validState() }),
+      );
+
+      expect(error).toBeInstanceOf(AppError);
+      expect(error.code).toBe('ACCOUNT_ALREADY_CONNECTED');
+      expect(error.message).not.toContain('acc');
+    });
+
+    it('should propagate other store errors as is', async () => {
+      const { service, accountStore } = setup();
+      const failure = new Error('db down');
+      accountStore.connect.mockRejectedValue(failure);
+
+      await expect(service.completeAuthorization({ code: 'c', state: validState() })).rejects.toBe(
+        failure,
+      );
     });
   });
 });

@@ -1,5 +1,9 @@
 import { AppError } from '../../errors';
-import type { Account, AccountStore } from '../../store/accountStore';
+import {
+  type Account,
+  AccountNotConnectableError,
+  type AccountStore,
+} from '../../store/accountStore';
 import type { EbayOAuthClient } from '../ebayService';
 import type { OAuthStateSigner } from '../oauthState';
 
@@ -73,7 +77,12 @@ export class AccountService {
 
     const tokens = await oauthClient.exchangeCode(code);
     const ebayUserId = await oauthClient.fetchUserId(tokens.accessToken);
-    return accountStore.connect(accountId, { tokens, ebayUserId });
+    try {
+      return await accountStore.connect(accountId, { tokens, ebayUserId });
+    } catch (connectError) {
+      if (!(connectError instanceof AccountNotConnectableError)) throw connectError;
+      throw new AppError('ACCOUNT_ALREADY_CONNECTED', 'Account is already connected');
+    }
   }
 
   private authorizationUrl(accountId: string): string {

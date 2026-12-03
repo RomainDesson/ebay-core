@@ -4,6 +4,7 @@ import type { ErrorCode } from '../errors';
 export const HTTP_STATUS_BY_CODE: Record<ErrorCode, number> = {
   UNAUTHORIZED: 401,
   EBAY_AUTH_REQUIRED: 409,
+  ACCOUNT_ALREADY_CONNECTED: 409,
   EBAY_AUTH_EXPIRED: 502,
   EBAY_RATE_LIMIT: 429,
   EBAY_API_ERROR: 502,

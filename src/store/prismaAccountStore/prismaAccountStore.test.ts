@@ -1,7 +1,11 @@
 import { randomBytes } from 'node:crypto';
 import { createTokenCipher } from '../../crypto/tokenCipher';
 import { Prisma } from '../../generated/prisma/client';
-import { DEFAULT_ACCOUNT_ID, DEFAULT_ACCOUNT_LABEL } from '../accountStore';
+import {
+  AccountNotConnectableError,
+  DEFAULT_ACCOUNT_ID,
+  DEFAULT_ACCOUNT_LABEL,
+} from '../accountStore';
 import { StoreError } from '../prismaErrors';
 import { PrismaAccountStore } from '.';
 
@@ -263,7 +267,11 @@ describe('PrismaAccountStore', () => {
 
       expect(fake.account.update).toHaveBeenCalledTimes(1);
       const [args] = fake.account.update.mock.calls[0];
-      expect(args.where).toEqual({ id: ACCOUNT_ID });
+      // The status check is part of the update itself (atomic): no read-then-write race.
+      expect(args.where).toEqual({
+        id: ACCOUNT_ID,
+        status: { in: ['PENDING', 'NEEDS_REAUTH'] },
+      });
       expect(args.data.status).toBe('CONNECTED');
       expect(args.data.ebayUserId).toBe('ebay-user-1');
       const { create, update } = args.data.token.upsert;
@@ -288,6 +296,25 @@ describe('PrismaAccountStore', () => {
 
       expect(error).toBeInstanceOf(StoreError);
       expect(error.message).toContain('connect account');
+      expect(String(error.stack)).not.toContain('MARKER-REFRESH');
+    });
+
+    it('should reject with AccountNotConnectableError when no connectable account matches (P2025)', async () => {
+      const { fake, prisma } = createFakePrisma();
+      fake.account.update.mockRejectedValue(
+        new Prisma.PrismaClientKnownRequestError(`No record found. MARKER-REFRESH`, {
+          code: 'P2025',
+          clientVersion: '7.10.1',
+        }),
+      );
+
+      const error = await rejectionOf(
+        new PrismaAccountStore(prisma, cipher).connect(ACCOUNT_ID, { tokens, ebayUserId: 'u' }),
+      );
+
+      expect(error).toBeInstanceOf(AccountNotConnectableError);
+      expect(error).toMatchObject({ code: 'ACCOUNT_NOT_CONNECTABLE', accountId: ACCOUNT_ID });
+      expect('cause' in error).toBe(false);
       expect(String(error.stack)).not.toContain('MARKER-REFRESH');
     });
   });

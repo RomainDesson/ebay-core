@@ -2,12 +2,14 @@ import type { TokenCipher } from '../../crypto/tokenCipher';
 import type { PrismaClient } from '../../generated/prisma/client';
 import {
   type Account,
+  AccountNotConnectableError,
   type AccountStatus,
   type AccountStore,
+  CONNECTABLE_STATUSES,
   DEFAULT_ACCOUNT_ID,
   DEFAULT_ACCOUNT_LABEL,
 } from '../accountStore';
-import { toStoreError } from '../prismaErrors';
+import { redactPrismaError, toStoreError } from '../prismaErrors';
 import { toTokenRow } from '../prismaTokenStore';
 import type { AccountTokens } from '../tokenStore';
 
@@ -87,7 +89,11 @@ export class PrismaAccountStore implements AccountStore {
     }
   }
 
-  /** One update with a nested token upsert: Prisma runs nested writes in a single transaction. */
+  /**
+   * One update with a nested token upsert: Prisma runs nested writes in a single transaction. The
+   * status filter is part of that update, so a replayed state can never overwrite a connected
+   * account (no read-then-write race).
+   */
   async connect(
     accountId: string,
     { tokens, ebayUserId }: { tokens: AccountTokens; ebayUserId: string },
@@ -95,7 +101,7 @@ export class PrismaAccountStore implements AccountStore {
     const token = toTokenRow(this.cipher, accountId, tokens);
     try {
       const row = await this.prisma.account.update({
-        where: { id: accountId },
+        where: { id: accountId, status: { in: [...CONNECTABLE_STATUSES] } },
         data: {
           status: 'CONNECTED',
           ebayUserId,
@@ -104,6 +110,9 @@ export class PrismaAccountStore implements AccountStore {
       });
       return toAccount(row);
     } catch (error) {
+      // P2025: no account with this id in a connectable status.
+      if (redactPrismaError(error).code === 'P2025')
+        throw new AccountNotConnectableError(accountId);
       throw toStoreError('connect account', error);
     }
   }
