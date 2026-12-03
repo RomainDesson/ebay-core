@@ -1,5 +1,6 @@
 import request from 'supertest';
 import type { EbayConfig } from '../../config/env';
+import { AppError } from '../../errors';
 import type { EbayServicePort } from '../routes/types';
 import { createApp } from '.';
 
@@ -154,14 +155,31 @@ describe('createApp', () => {
       expect(res.body).toEqual({ total: 1, items: [{ id: '1' }] });
     });
 
-    it('should return 500 with the error message when the service fails', async () => {
+    it('should render an AppError from the service in the unified format', async () => {
+      const ebayService = makeService();
+      ebayService.getActiveListings.mockRejectedValue(
+        new AppError('EBAY_AUTH_REQUIRED', 401, 'Authentication required'),
+      );
+
+      const res = await request(createApp({ ebayService })).get('/api/listings');
+
+      expect(res.status).toBe(401);
+      expect(res.body).toEqual({
+        error: { code: 'EBAY_AUTH_REQUIRED', message: 'Authentication required' },
+      });
+    });
+
+    it('should hide unexpected service errors behind 500 INTERNAL_ERROR', async () => {
+      jest.spyOn(console, 'error').mockImplementation(() => {});
       const ebayService = makeService();
       ebayService.getActiveListings.mockRejectedValue(new Error('boom'));
 
       const res = await request(createApp({ ebayService })).get('/api/listings');
 
       expect(res.status).toBe(500);
-      expect(res.body).toEqual({ error: 'boom' });
+      expect(res.body.error.code).toBe('INTERNAL_ERROR');
+      expect(typeof res.body.error.message).toBe('string');
+      expect(res.text).not.toContain('boom');
     });
   });
 
@@ -181,14 +199,30 @@ describe('createApp', () => {
       expect(res.body).toEqual({ message: 'Authentification réussie' });
     });
 
-    it('should return 500 when the code is missing', async () => {
+    it('should return 400 VALIDATION_ERROR when the code is missing', async () => {
       const ebayService = makeService();
 
       const res = await request(createApp({ ebayService })).get('/auth/ebay/callback');
 
-      expect(res.status).toBe(500);
-      expect(res.body).toEqual({ error: "Code d'autorisation manquant" });
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe('VALIDATION_ERROR');
+      expect(typeof res.body.error.message).toBe('string');
       expect(ebayService.getInitialTokens).not.toHaveBeenCalled();
+    });
+
+    it('should render a failed token exchange in the unified format', async () => {
+      jest.spyOn(console, 'error').mockImplementation(() => {});
+      const ebayService = makeService();
+      ebayService.getInitialTokens.mockRejectedValue(
+        new AppError('EBAY_API_ERROR', 502, 'eBay token exchange failed'),
+      );
+
+      const res = await request(createApp({ ebayService })).get('/auth/ebay/callback?code=xyz');
+
+      expect(res.status).toBe(502);
+      expect(res.body).toEqual({
+        error: { code: 'EBAY_API_ERROR', message: 'eBay token exchange failed' },
+      });
     });
   });
 
@@ -222,6 +256,68 @@ describe('createApp', () => {
 
         expect(res.body.environment).toBe('sandbox');
       });
+    });
+  });
+  describe('unknown routes', () => {
+    it('should return a JSON 404 NOT_FOUND', async () => {
+      const res = await request(createApp({ ebayService: makeService() })).get('/nope');
+
+      expect(res.status).toBe(404);
+      expect(res.headers['content-type']).toMatch(/json/);
+      expect(res.body.error.code).toBe('NOT_FOUND');
+      expect(res.body.error.message).toContain('GET /nope');
+    });
+  });
+
+  describe('JSON body parsing', () => {
+    it('should answer malformed JSON with 400 INVALID_JSON', async () => {
+      const res = await request(createApp({ ebayService: makeService() }))
+        .post('/api/listings')
+        .set('Content-Type', 'application/json')
+        .send('{"broken": ');
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe('INVALID_JSON');
+    });
+  });
+
+  describe('rate limiting', () => {
+    it('should answer 429 RATE_LIMITED in the unified format once the limit is reached', async () => {
+      const app = createApp({
+        ebayService: makeService(),
+        rateLimit: { windowMs: 60_000, max: 1 },
+      });
+
+      const first = await request(app).get('/health');
+      const second = await request(app).get('/health');
+
+      expect(first.status).toBe(200);
+      expect(second.status).toBe(429);
+      expect(second.body.error.code).toBe('RATE_LIMITED');
+      expect(typeof second.body.error.message).toBe('string');
+    });
+
+    it('should create a separate limiter for each app', async () => {
+      const options = { windowMs: 60_000, max: 1 };
+      const first = createApp({ ebayService: makeService(), rateLimit: options });
+      const second = createApp({ ebayService: makeService(), rateLimit: options });
+
+      await request(first).get('/health');
+      const res = await request(second).get('/health');
+
+      expect(res.status).toBe(200);
+    });
+
+    it('should allow 100 requests per window by default', async () => {
+      const app = createApp({ ebayService: makeService() });
+
+      const res = await request(app).get('/health');
+
+      const limit =
+        res.headers['ratelimit-limit'] ??
+        res.headers['x-ratelimit-limit'] ??
+        res.headers['ratelimit-policy']?.split(';')[0];
+      expect(limit).toBe('100');
     });
   });
 });
