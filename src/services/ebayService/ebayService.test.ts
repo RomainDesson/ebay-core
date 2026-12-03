@@ -1,3 +1,4 @@
+import { inspect } from 'node:util';
 import axios, { AxiosError, AxiosHeaders, type InternalAxiosRequestConfig } from 'axios';
 import type { EbayConfig } from '../../config/env';
 import { AppError } from '../../errors';
@@ -42,12 +43,24 @@ const makeStorage = () =>
     saveTokens: jest.fn().mockResolvedValue(undefined),
   }) as unknown as jest.Mocked<TokenStorage>;
 
-/** Builds the service and waits for the (not awaited) initial token load. */
-const makeService = async (storage = makeStorage()) => {
-  const service = new EbayService(config, storage);
-  await service.loadTokens();
+/** Builds the service through its async factory (tokens loaded before use). */
+const makeService = async (storage = makeStorage(), overrides: Partial<EbayConfig> = {}) => {
+  const service = await EbayService.create({ ...config, ...overrides }, storage);
   return { service, storage };
 };
+
+const SAVED_TOKENS = {
+  accessToken: 'saved-access',
+  refreshToken: 'saved-refresh',
+  tokenExpiration: Date.now() + 60 * 60 * 1000,
+};
+
+/** Everything written to the console during the test, deeply serialized. */
+const loggedText = () =>
+  (['log', 'info', 'warn', 'error', 'debug'] as const)
+    .flatMap((method) => jest.mocked(console[method]).mock.calls.flat())
+    .map((arg) => inspect(arg, { depth: Infinity }))
+    .join('\n');
 
 const withValidTokens = (service: EbayService) => {
   service.accessToken = 'access';
@@ -79,14 +92,116 @@ describe('EbayService', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    jest.spyOn(console, 'log').mockImplementation(() => {});
-    jest.spyOn(console, 'error').mockImplementation(() => {});
+    for (const method of ['log', 'info', 'warn', 'error', 'debug'] as const) {
+      jest.spyOn(console, method).mockImplementation(() => {});
+    }
     getSpy = jest.spyOn(axios, 'get').mockRejectedValue(new Error('unexpected axios.get'));
     postSpy = jest.spyOn(axios, 'post').mockRejectedValue(new Error('unexpected axios.post'));
   });
 
   afterEach(() => {
     jest.restoreAllMocks();
+  });
+
+  describe('create (token loading)', () => {
+    it('should not load tokens in the constructor', () => {
+      const storage = makeStorage();
+
+      new EbayService(config, storage);
+
+      expect(storage.getTokens).not.toHaveBeenCalled();
+    });
+
+    it('should resolve to an EbayService with its saved tokens already loaded', async () => {
+      const storage = makeStorage();
+      storage.getTokens.mockResolvedValue(SAVED_TOKENS);
+
+      const service = await EbayService.create(config, storage);
+
+      expect(service).toBeInstanceOf(EbayService);
+      expect(storage.getTokens).toHaveBeenCalledWith('App-123');
+      expect(service.accessToken).toBe('saved-access');
+      expect(service.refreshToken).toBe('saved-refresh');
+    });
+
+    it('should return the saved token right after creation, without any HTTP call', async () => {
+      const storage = makeStorage();
+      storage.getTokens.mockResolvedValue(SAVED_TOKENS);
+
+      const service = await EbayService.create(config, storage);
+      const token = await service.ensureValidToken();
+
+      expect(token).toBe('saved-access');
+      expect(postSpy).not.toHaveBeenCalled();
+      expect(getSpy).not.toHaveBeenCalled();
+    });
+
+    it('should use the saved token for getActiveListings right after creation', async () => {
+      const storage = makeStorage();
+      storage.getTokens.mockResolvedValue(SAVED_TOKENS);
+      getSpy.mockResolvedValue({ data: { total: 0, items: [] } });
+
+      const service = await EbayService.create(config, storage);
+      await service.getActiveListings();
+
+      expect(getSpy).toHaveBeenCalledTimes(1);
+      expect(getSpy.mock.calls[0][1].headers.Authorization).toBe('Bearer saved-access');
+    });
+
+    it('should reject when the storage fails to load', async () => {
+      const storage = makeStorage();
+      storage.getTokens.mockRejectedValue(new Error('disk error'));
+
+      await expect(EbayService.create(config, storage)).rejects.toThrow('disk error');
+    });
+  });
+
+  describe('OAuth request encoding', () => {
+    const bodyOf = (call: unknown[]) => new URLSearchParams(String(call[1]));
+
+    it('should encode the authorization code and redirect URI of getInitialTokens', async () => {
+      const { service } = await makeService(makeStorage(), { ruName: 'Ru Name&x=1' });
+      postSpy.mockResolvedValue(tokenResponse());
+
+      await service.getInitialTokens('a&b=c#d+e f');
+
+      const body = bodyOf(postSpy.mock.calls[0]);
+      expect([...body.keys()].sort()).toEqual(['code', 'grant_type', 'redirect_uri']);
+      expect(body.get('grant_type')).toBe('authorization_code');
+      expect(body.get('code')).toBe('a&b=c#d+e f');
+      expect(body.get('redirect_uri')).toBe('Ru Name&x=1');
+    });
+
+    it('should encode the refresh token and scopes of refreshAccessToken', async () => {
+      const { service } = await makeService();
+      withExpiredTokens(service);
+      service.refreshToken = 'v^1.1#i&p=3+r';
+      postSpy.mockResolvedValue(tokenResponse());
+
+      await service.refreshAccessToken();
+
+      const body = bodyOf(postSpy.mock.calls[0]);
+      expect([...body.keys()].sort()).toEqual(['grant_type', 'refresh_token', 'scope']);
+      expect(body.get('grant_type')).toBe('refresh_token');
+      expect(body.get('refresh_token')).toBe('v^1.1#i&p=3+r');
+      expect(body.get('scope')).toBe(service.getRequiredScopes());
+    });
+  });
+
+  describe('logs', () => {
+    it('should not log the access token nor the eBay response body of getActiveListings', async () => {
+      const { service } = await makeService();
+      withValidTokens(service);
+      service.accessToken = 'SECRET_ACCESS_MARKER';
+      const data = { total: 1, items: [{ sku: 'SECRET_BODY_MARKER' }] };
+      getSpy.mockResolvedValue({ data });
+
+      await expect(service.getActiveListings()).resolves.toEqual(data);
+
+      const output = loggedText();
+      expect(output).not.toContain('SECRET_ACCESS_MARKER');
+      expect(output).not.toContain('SECRET_BODY_MARKER');
+    });
   });
 
   describe('ensureValidToken', () => {
@@ -241,8 +356,7 @@ describe('EbayService', () => {
     });
 
     it('should call the production API when sandbox is disabled', async () => {
-      const service = new EbayService({ ...config, sandbox: false }, makeStorage());
-      await service.loadTokens();
+      const { service } = await makeService(makeStorage(), { sandbox: false });
       withValidTokens(service);
       getSpy.mockResolvedValue({ data: {} });
 
@@ -261,9 +375,8 @@ describe('EbayService', () => {
         refreshToken: 'saved-refresh',
         tokenExpiration: 1234,
       });
-      const service = new EbayService(config, storage);
 
-      await service.loadTokens();
+      const { service } = await makeService(storage);
 
       expect(storage.getTokens).toHaveBeenCalledWith('App-123');
       expect(service.accessToken).toBe('saved-access');

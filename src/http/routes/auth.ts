@@ -44,14 +44,6 @@ export function authRouter(ebayService: EbayServicePort): Router {
 
     const finalUrl = `${baseSignInUrl}?${params.toString()}`;
 
-    console.log('Generated Auth URL:', {
-      baseSignInUrl,
-      oauthUrl,
-      redirectUri: config.ruName,
-      scopes: ebayService.getRequiredScopes(),
-      finalUrl,
-    });
-
     res.json({ authUrl: finalUrl });
   });
 

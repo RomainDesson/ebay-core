@@ -226,38 +226,15 @@ describe('createApp', () => {
     });
   });
 
-  describe('GET /debug/config', () => {
-    it('should only expose a truncated app id', async () => {
+  describe('GET /debug/config (removed)', () => {
+    it('should return a JSON 404 NOT_FOUND', async () => {
       const res = await request(createApp({ ebayService: makeService() })).get('/debug/config');
 
-      expect(res.status).toBe(200);
-      expect(res.body.appIdPrefix).toBe('TestApp-12...');
-      expect(res.body.marketplaceId).toBe('EBAY_FR');
-    });
-
-    it('should expose the marketplace from the service config', async () => {
-      const ebayService = makeService({ config: makeConfig({ marketplaceId: 'EBAY_DE' }) });
-
-      const res = await request(createApp({ ebayService })).get('/debug/config');
-
-      expect(res.body.marketplaceId).toBe('EBAY_DE');
-    });
-
-    it('should derive the environment from the service config, not process.env', async () => {
-      await withEnvSandbox('true', async () => {
-        const ebayService = makeService({ config: makeConfig({ sandbox: false }) });
-
-        const res = await request(createApp({ ebayService })).get('/debug/config');
-
-        expect(res.body.environment).toBe('production');
-      });
-      await withEnvSandbox('false', async () => {
-        const res = await request(createApp({ ebayService: makeService() })).get('/debug/config');
-
-        expect(res.body.environment).toBe('sandbox');
-      });
+      expect(res.status).toBe(404);
+      expect(res.body.error.code).toBe('NOT_FOUND');
     });
   });
+
   describe('unknown routes', () => {
     it('should return a JSON 404 NOT_FOUND', async () => {
       const res = await request(createApp({ ebayService: makeService() })).get('/nope');
