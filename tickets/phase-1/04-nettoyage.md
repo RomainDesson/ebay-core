@@ -19,4 +19,3 @@ Retirer ce qui est cassé, inutile ou qui expose des informations.
 - [ ] Aucun log ne contient de token, de corps de réponse eBay complet ni d'identifiant d'application complet.
 - [ ] Test : un service créé puis utilisé immédiatement a bien ses tokens chargés.
 - [ ] Test : les paramètres OAuth envoyés sont correctement encodés (ex. code contenant `&` ou `#`).
-- [ ] Tests validés par injection de bugs.
