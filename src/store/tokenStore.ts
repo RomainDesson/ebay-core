@@ -14,3 +14,18 @@ export interface TokenStore {
   /** Returns the tokens of the account, or null if it has none. */
   get(accountId: string): Promise<AccountTokens | null>;
 }
+
+/**
+ * Raised by `TokenStore.get` when the stored tokens of an account cannot be read (encryption key
+ * changed, row altered). Only that account is affected: it must be re-authorized.
+ */
+export class UnreadableTokenError extends Error {
+  readonly code = 'TOKEN_UNREADABLE';
+  readonly accountId: string;
+
+  constructor(accountId: string) {
+    super(`Stored tokens of account ${accountId} are unreadable`);
+    this.name = 'UnreadableTokenError';
+    this.accountId = accountId;
+  }
+}

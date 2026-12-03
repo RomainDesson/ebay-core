@@ -96,6 +96,10 @@ describe('an account whose stored token cannot be decrypted', () => {
       'with an altered payload',
       (key) => alterCiphertext(createTokenCipher(key).encrypt('refresh-A', ACCOUNT_A)),
     ],
+    [
+      'encrypted for another account',
+      (key) => createTokenCipher(key).encrypt('refresh-A', ACCOUNT_B),
+    ],
   ])('when the token of account A was %s', (_label, unreadablePayloadForA) => {
     it('should construct both services without reading the store', async () => {
       let built!: ReturnType<typeof setUp>;

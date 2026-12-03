@@ -1,9 +1,8 @@
 import axios from 'axios';
 import type { EbayConfig } from '../../config/env';
-import { TokenDecryptionError } from '../../crypto/tokenCipher';
 import { AppError, fromEbayError } from '../../errors';
 import type { AccountStore } from '../../store/accountStore';
-import type { TokenStore } from '../../store/tokenStore';
+import { type TokenStore, UnreadableTokenError } from '../../store/tokenStore';
 
 interface EbayTokenResponse {
   access_token: string;
@@ -75,7 +74,7 @@ export class EbayService {
     try {
       savedTokens = await this.tokenStore.get(this.accountId);
     } catch (error) {
-      if (!(error instanceof TokenDecryptionError)) throw error;
+      if (!(error instanceof UnreadableTokenError)) throw error;
       console.warn(`Unreadable tokens for account ${this.accountId}: re-authorization required`);
       savedTokens = null;
     }

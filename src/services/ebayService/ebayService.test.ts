@@ -1,10 +1,9 @@
 import axios, { AxiosError, AxiosHeaders, type InternalAxiosRequestConfig } from 'axios';
 import type { EbayConfig } from '../../config/env';
-import { TokenDecryptionError } from '../../crypto/tokenCipher';
 import { AppError } from '../../errors';
 import type { AccountStore } from '../../store/accountStore';
 import { StoreError } from '../../store/prismaErrors';
-import type { AccountTokens, TokenStore } from '../../store/tokenStore';
+import { type AccountTokens, type TokenStore, UnreadableTokenError } from '../../store/tokenStore';
 import { EBAY_SCOPES, EbayService } from '.';
 
 const ACCOUNT_ID = '00000000-0000-4000-8000-000000000001';
@@ -569,10 +568,10 @@ describe('EbayService', () => {
       expect(getSpy).not.toHaveBeenCalled();
     });
 
-    describe('when the stored tokens cannot be decrypted', () => {
+    describe('when the store reports the tokens as unreadable', () => {
       const unreadableStore = () => {
         const store = makeStore();
-        store.get.mockRejectedValue(new TokenDecryptionError());
+        store.get.mockRejectedValue(new UnreadableTokenError(ACCOUNT_ID));
         return store;
       };
 
@@ -634,6 +633,21 @@ describe('EbayService', () => {
         expect(error.status).toBe(401);
         expect(getSpy).not.toHaveBeenCalled();
       });
+    });
+
+    it('should propagate a raw decryption error like any store error and retry the next call', async () => {
+      // Same shape as crypto's TokenDecryptionError: the service must not special-case it.
+      const decryptionError = new Error('Cannot decrypt the token');
+      decryptionError.name = 'TokenDecryptionError';
+      const store = makeStore();
+      store.get.mockRejectedValueOnce(decryptionError).mockResolvedValueOnce(storedTokens());
+      const { service } = makeLazyService(store);
+
+      await expect(service.ensureValidToken()).rejects.toBe(decryptionError);
+      await expect(service.ensureValidToken()).resolves.toBe('stored-access');
+
+      expect(store.get).toHaveBeenCalledTimes(2);
+      expect(warnSpy).not.toHaveBeenCalled();
     });
 
     it('should reject loadTokens with a store error as is', async () => {

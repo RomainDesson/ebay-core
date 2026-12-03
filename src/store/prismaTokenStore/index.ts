@@ -1,7 +1,7 @@
 import type { TokenCipher } from '../../crypto/tokenCipher';
 import type { PrismaClient } from '../../generated/prisma/client';
 import { toStoreError } from '../prismaErrors';
-import type { AccountTokens, TokenStore } from '../tokenStore';
+import { type AccountTokens, type TokenStore, UnreadableTokenError } from '../tokenStore';
 
 /**
  * Postgres token store. The refresh token is only ever stored encrypted, bound to its account id
@@ -31,7 +31,7 @@ export class PrismaTokenStore implements TokenStore {
     }
   }
 
-  /** Rejects with TokenDecryptionError when the stored refresh token cannot be decrypted. */
+  /** Rejects with UnreadableTokenError when the stored refresh token cannot be decrypted. */
   async get(accountId: string): Promise<AccountTokens | null> {
     let row: Awaited<ReturnType<typeof this.prisma.token.findUnique>>;
     try {
@@ -43,8 +43,17 @@ export class PrismaTokenStore implements TokenStore {
     return {
       accessToken: row.accessToken,
       accessTokenExpiresAt: row.accessTokenExpiresAt,
-      refreshToken: this.cipher.decrypt(row.refreshTokenEncrypted, accountId),
+      refreshToken: this.decryptRefreshToken(row.refreshTokenEncrypted, accountId),
       refreshTokenExpiresAt: row.refreshTokenExpiresAt,
     };
+  }
+
+  private decryptRefreshToken(payload: string, accountId: string): string {
+    try {
+      return this.cipher.decrypt(payload, accountId);
+    } catch {
+      // The cipher only throws TokenDecryptionError (altered payload, other key or account).
+      throw new UnreadableTokenError(accountId);
+    }
   }
 }

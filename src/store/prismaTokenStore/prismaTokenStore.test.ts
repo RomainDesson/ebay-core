@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { createTokenCipher, TokenDecryptionError } from '../../crypto/tokenCipher';
 import { Prisma } from '../../generated/prisma/client';
 import { StoreError } from '../prismaErrors';
-import type { AccountTokens } from '../tokenStore';
+import { type AccountTokens, UnreadableTokenError } from '../tokenStore';
 import { PrismaTokenStore } from '.';
 
 type StorePrisma = ConstructorParameters<typeof PrismaTokenStore>[0];
@@ -68,6 +68,15 @@ const collectStrings = (value: unknown): string[] => {
   return Object.values(value).flatMap(collectStrings);
 };
 
+/** Flips the first byte of the ciphertext part of a v1 payload. */
+const alterCiphertext = (payload: string): string => {
+  const parts = payload.split(':');
+  const bytes = Buffer.from(parts[3], 'base64');
+  bytes[0] ^= 0xff;
+  parts[3] = bytes.toString('base64');
+  return parts.join(':');
+};
+
 const storedRow = (refreshTokenEncrypted: string, overrides: Record<string, unknown> = {}) => ({
   accountId: ACCOUNT_ID,
   accessToken: 'access-token',
@@ -76,6 +85,19 @@ const storedRow = (refreshTokenEncrypted: string, overrides: Record<string, unkn
   refreshTokenExpiresAt: new Date('2028-06-03T12:00:00.000Z'),
   updatedAt: new Date('2026-12-01T00:00:00.000Z'),
   ...overrides,
+});
+
+describe('UnreadableTokenError', () => {
+  it('should name the account in a token-free message', () => {
+    const error = new UnreadableTokenError(ACCOUNT_ID);
+
+    expect(error).toBeInstanceOf(Error);
+    expect(error.name).toBe('UnreadableTokenError');
+    expect(error.code).toBe('TOKEN_UNREADABLE');
+    expect(error.accountId).toBe(ACCOUNT_ID);
+    expect(error.message).toBe(`Stored tokens of account ${ACCOUNT_ID} are unreadable`);
+    expect('cause' in error).toBe(false);
+  });
 });
 
 describe('PrismaTokenStore', () => {
@@ -284,31 +306,59 @@ describe('PrismaTokenStore', () => {
       expectNoEcho(error);
     });
 
-    it('should reject with a TokenDecryptionError, not a StoreError, when the row was encrypted with another key', async () => {
-      const { fake, prisma } = createFakePrisma();
-      fake.token.findUnique.mockResolvedValue(
-        storedRow(createTokenCipher(randomBytes(32)).encrypt(REFRESH_TOKEN, ACCOUNT_ID)),
-      );
+    describe.each<[string, (cipherKey: Buffer) => string]>([
+      [
+        'encrypted with another key',
+        () => createTokenCipher(randomBytes(32)).encrypt(REFRESH_TOKEN, ACCOUNT_ID),
+      ],
+      [
+        'altered',
+        (cipherKey) =>
+          alterCiphertext(createTokenCipher(cipherKey).encrypt(REFRESH_TOKEN, ACCOUNT_ID)),
+      ],
+      [
+        'encrypted for another account',
+        (cipherKey) => createTokenCipher(cipherKey).encrypt(REFRESH_TOKEN, OTHER_ACCOUNT_ID),
+      ],
+    ])('when the stored refresh token was %s', (_label, payload) => {
+      const getUnreadable = async () => {
+        const { fake, prisma } = createFakePrisma();
+        const encrypted = payload(key);
+        fake.token.findUnique.mockResolvedValue(storedRow(encrypted));
+        const error = await rejectionOf(
+          new PrismaTokenStore(prisma, createTokenCipher(key)).get(ACCOUNT_ID),
+        );
+        return { error, encrypted };
+      };
 
-      const error = await rejectionOf(
-        new PrismaTokenStore(prisma, createTokenCipher(key)).get(ACCOUNT_ID),
-      );
+      it('should reject with an UnreadableTokenError for the account', async () => {
+        const { error } = await getUnreadable();
 
-      expect(error).toBeInstanceOf(TokenDecryptionError);
-      expect(error).not.toBeInstanceOf(StoreError);
-    });
+        expect(error).toBeInstanceOf(UnreadableTokenError);
+        expect((error as UnreadableTokenError).accountId).toBe(ACCOUNT_ID);
+        expect((error as UnreadableTokenError).code).toBe('TOKEN_UNREADABLE');
+        expect(error.message).toBe(`Stored tokens of account ${ACCOUNT_ID} are unreadable`);
+      });
 
-    it('should reject with a TokenDecryptionError when the row was encrypted for another account', async () => {
-      const { fake, prisma } = createFakePrisma();
-      const cipher = createTokenCipher(key);
-      fake.token.findUnique.mockResolvedValue(
-        storedRow(cipher.encrypt(REFRESH_TOKEN, OTHER_ACCOUNT_ID)),
-      );
+      it('should not reject with a crypto TokenDecryptionError nor a StoreError', async () => {
+        const { error } = await getUnreadable();
 
-      const error = await rejectionOf(new PrismaTokenStore(prisma, cipher).get(ACCOUNT_ID));
+        expect(error).not.toBeInstanceOf(TokenDecryptionError);
+        expect(error).not.toBeInstanceOf(StoreError);
+      });
 
-      expect(error).toBeInstanceOf(TokenDecryptionError);
-      expect(error).not.toBeInstanceOf(StoreError);
+      it('should not chain the decryption error as cause nor leak any token', async () => {
+        const { error, encrypted } = await getUnreadable();
+
+        expect('cause' in error).toBe(false);
+        for (const prop of Object.getOwnPropertyNames(error)) {
+          expect((error as unknown as Record<string, unknown>)[prop]).not.toBeInstanceOf(Error);
+        }
+        const dump = `${String(error)} ${String(error.stack)} ${JSON.stringify(error)}`;
+        expect(dump).not.toContain(REFRESH_TOKEN);
+        expect(dump).not.toContain(encrypted);
+        expect(dump).not.toContain('access-token');
+      });
     });
   });
 });
