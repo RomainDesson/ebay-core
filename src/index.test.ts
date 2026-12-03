@@ -1,4 +1,9 @@
+import { inspect } from 'node:util';
+import { AxiosError, AxiosHeaders, type InternalAxiosRequestConfig } from 'axios';
 import type { AppConfig } from './config/env';
+import { Prisma } from './generated/prisma/client';
+import { EBAY_SCOPES } from './services/ebayService';
+import { StoreError } from './store/prismaErrors';
 
 jest.mock('./config/env', () => ({
   ...jest.requireActual('./config/env'),
@@ -6,8 +11,8 @@ jest.mock('./config/env', () => ({
 }));
 jest.mock('./http/app', () => ({ createApp: jest.fn() }));
 jest.mock('./services/ebayService', () => ({
+  ...jest.requireActual('./services/ebayService'),
   EbayService: jest.fn(),
-  EBAY_SCOPES: ['scope-a', 'scope-b'],
 }));
 jest.mock('./store/prismaClient', () => ({ createPrismaClient: jest.fn() }));
 jest.mock('./crypto/tokenCipher', () => ({ createTokenCipher: jest.fn() }));
@@ -17,10 +22,11 @@ jest.mock('./store/prismaAccountStore', () => ({ PrismaAccountStore: jest.fn() }
 const ACCOUNT_ID = '00000000-0000-4000-8000-000000000001';
 
 const config: AppConfig = {
-  port: 4321,
-  storagePath: '/data/tokens',
+  server: { port: 4321 },
+  http: { apiKey: 'test-gateway-api-key-0123456789abcdef', rateLimit: { windowMs: 1234, max: 56 } },
+  storage: { path: '/data/tokens' },
   database: { url: 'postgresql://ebay:secret@localhost:5432/ebay_core' },
-  security: { tokenEncryptionKey: Buffer.alloc(32, 7) },
+  tokenEncryption: { key: Buffer.alloc(32, 7) },
   ebay: {
     appId: 'App',
     certId: 'Cert',
@@ -31,10 +37,9 @@ const config: AppConfig = {
   },
 };
 
-const EXIT = new Error('process.exit called');
-
+type EnvModule = typeof import('./config/env');
 interface Mocks {
-  env: typeof import('./config/env');
+  env: EnvModule;
   createApp: jest.Mock;
   EbayService: jest.Mock;
   createPrismaClient: jest.Mock;
@@ -43,23 +48,26 @@ interface Mocks {
   PrismaAccountStore: jest.Mock;
   tokenStore: { get: jest.Mock; save: jest.Mock };
   accountStore: { ensureDefaultAccount: jest.Mock; setStatus: jest.Mock };
-  ensureDefaultAccount: jest.Mock;
   listen: jest.Mock;
   prisma: object;
   cipher: object;
 }
 
-let setup: (mocks: Mocks) => void;
+/** Lets the async bootstrap run until it settles. */
+const flush = async () => {
+  for (let i = 0; i < 10; i += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+};
 
 /**
- * Loads src/index.ts in an isolated registry; returns the mocks of that registry
- * (the mocked modules are re-created for each isolated load) and the `ready` promise.
+ * Loads src/index.ts in an isolated registry (mocked modules are re-created for each load).
+ * `setup` configures the fresh mocks before the module runs.
  */
-const startServer = () => {
+const startServer = (setup: (mocks: Mocks) => void): Mocks => {
   let mocks!: Mocks;
-  let ready!: Promise<void>;
   jest.isolateModules(() => {
-    const env = require('./config/env') as typeof import('./config/env');
+    const env = require('./config/env') as EnvModule;
     const { createApp } = require('./http/app') as { createApp: jest.Mock };
     const { EbayService } = require('./services/ebayService') as { EbayService: jest.Mock };
     const { createPrismaClient } = require('./store/prismaClient') as {
@@ -77,15 +85,14 @@ const startServer = () => {
     const listen = jest.fn();
     const prisma = { kind: 'prisma' };
     const cipher = { kind: 'cipher' };
-    createApp.mockReturnValue({ listen });
-    createPrismaClient.mockReturnValue(prisma);
-    createTokenCipher.mockReturnValue(cipher);
     const tokenStore = { get: jest.fn(), save: jest.fn() };
     const accountStore = {
       ensureDefaultAccount: jest.fn().mockResolvedValue(ACCOUNT_ID),
       setStatus: jest.fn(),
     };
-    const ensureDefaultAccount = accountStore.ensureDefaultAccount;
+    createApp.mockReturnValue({ listen });
+    createPrismaClient.mockReturnValue(prisma);
+    createTokenCipher.mockReturnValue(cipher);
     PrismaTokenStore.mockImplementation(() => tokenStore);
     PrismaAccountStore.mockImplementation(() => accountStore);
     mocks = {
@@ -98,15 +105,65 @@ const startServer = () => {
       PrismaAccountStore,
       tokenStore,
       accountStore,
-      ensureDefaultAccount,
       listen,
       prisma,
       cipher,
     };
     setup(mocks);
-    ({ ready } = require('.') as { ready: Promise<void> });
+    require('.');
   });
-  return { ...mocks, ready };
+  return mocks;
+};
+
+/** Real AxiosError with secrets in its headers, request body and response body. */
+const secretAxiosError = () => {
+  const requestConfig = {
+    method: 'get',
+    url: 'https://api.ebay.com/sell/inventory?token=SECRET_QUERY_MARKER',
+    headers: new AxiosHeaders({ Authorization: 'Bearer SECRET_ACCESS_MARKER' }),
+    data: 'refresh_token=SECRET_REFRESH_MARKER',
+  } as InternalAxiosRequestConfig;
+  return new AxiosError(
+    'Request failed',
+    'ERR_BAD_RESPONSE',
+    requestConfig,
+    {},
+    {
+      status: 503,
+      statusText: 'Unavailable',
+      headers: {},
+      config: requestConfig,
+      data: 'SECRET_BODY_MARKER',
+    },
+  );
+};
+
+const SECRETS = [
+  'SECRET_QUERY_MARKER',
+  'SECRET_ACCESS_MARKER',
+  'SECRET_REFRESH_MARKER',
+  'SECRET_BODY_MARKER',
+];
+
+/** Raw Prisma error whose message echoes query arguments (as Prisma does). */
+const PRISMA_SECRET = 'SECRET_PRISMA_QUERY_MARKER';
+const rawPrismaError = () =>
+  new Prisma.PrismaClientKnownRequestError(
+    `Can't reach database server: upsert({ refreshToken: "${PRISMA_SECRET}" })`,
+    { code: 'P1001', clientVersion: '7.10.1' },
+  );
+
+const serialize = (value: unknown) => inspect(value, { depth: Infinity });
+const loggedErrors = (errorSpy: jest.SpyInstance) =>
+  errorSpy.mock.calls.flat().map(serialize).join('\n');
+
+const validSetup = (mocks: Mocks) => {
+  jest.mocked(mocks.env.loadConfig).mockReturnValue(config);
+};
+
+const failingStartup = (failure: unknown) => (mocks: Mocks) => {
+  jest.mocked(mocks.env.loadConfig).mockReturnValue(config);
+  mocks.accountStore.ensureDefaultAccount.mockRejectedValue(failure);
 };
 
 describe('src/index (server bootstrap)', () => {
@@ -118,9 +175,8 @@ describe('src/index (server bootstrap)', () => {
     jest.clearAllMocks();
     logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
     errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
-    exitSpy = jest.spyOn(process, 'exit').mockImplementation(() => {
-      throw EXIT;
-    });
+    // Does not throw: an async bootstrap would turn a throw into an unhandled rejection.
+    exitSpy = jest.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
   });
 
   afterEach(() => {
@@ -128,53 +184,41 @@ describe('src/index (server bootstrap)', () => {
   });
 
   describe('with a valid config', () => {
-    beforeEach(() => {
-      setup = ({ env }) => jest.mocked(env.loadConfig).mockReturnValue(config);
-    });
-
-    it('should export a ready promise that resolves once the server is started', async () => {
-      const { ready } = startServer();
-
-      expect(ready).toBeInstanceOf(Promise);
-      await expect(ready).resolves.toBeUndefined();
-      expect(exitSpy).not.toHaveBeenCalled();
-    });
-
     it('should connect prisma and build the encrypted token store from the config', async () => {
-      const { ready, createPrismaClient, createTokenCipher, PrismaTokenStore, prisma, cipher } =
-        startServer();
-      await ready;
+      const { createPrismaClient, createTokenCipher, PrismaTokenStore, prisma, cipher } =
+        startServer(validSetup);
+      await flush();
 
       expect(createPrismaClient).toHaveBeenCalledTimes(1);
       expect(createPrismaClient).toHaveBeenCalledWith(config.database.url);
       expect(createTokenCipher).toHaveBeenCalledTimes(1);
-      expect(createTokenCipher).toHaveBeenCalledWith(config.security.tokenEncryptionKey);
+      expect(createTokenCipher).toHaveBeenCalledWith(config.tokenEncryption.key);
       expect(PrismaTokenStore).toHaveBeenCalledTimes(1);
       expect(PrismaTokenStore).toHaveBeenCalledWith(prisma, cipher);
     });
 
     it('should build the account store from the prisma client', async () => {
-      const { ready, PrismaAccountStore, prisma } = startServer();
-      await ready;
+      const { PrismaAccountStore, prisma } = startServer(validSetup);
+      await flush();
 
       expect(PrismaAccountStore).toHaveBeenCalledTimes(1);
       expect(PrismaAccountStore).toHaveBeenCalledWith(prisma);
     });
 
     it('should ensure the default account exists with the marketplace and eBay scopes', async () => {
-      const { ready, ensureDefaultAccount } = startServer();
-      await ready;
+      const { accountStore } = startServer(validSetup);
+      await flush();
 
-      expect(ensureDefaultAccount).toHaveBeenCalledTimes(1);
-      expect(ensureDefaultAccount).toHaveBeenCalledWith({
+      expect(accountStore.ensureDefaultAccount).toHaveBeenCalledTimes(1);
+      expect(accountStore.ensureDefaultAccount).toHaveBeenCalledWith({
         marketplaceId: 'EBAY_FR',
-        scopes: ['scope-a', 'scope-b'],
+        scopes: EBAY_SCOPES,
       });
     });
 
     it('should wire EbayService to the token store, the account store and the default account', async () => {
-      const { ready, EbayService, tokenStore, accountStore } = startServer();
-      await ready;
+      const { EbayService, tokenStore, accountStore } = startServer(validSetup);
+      await flush();
 
       expect(EbayService).toHaveBeenCalledTimes(1);
       expect(EbayService).toHaveBeenCalledWith(config.ebay, {
@@ -184,115 +228,202 @@ describe('src/index (server bootstrap)', () => {
       });
     });
 
-    it('should never read the tokens at startup', async () => {
-      const { ready, tokenStore } = startServer();
-      await ready;
-
-      expect(tokenStore.get).not.toHaveBeenCalled();
-      expect(tokenStore.save).not.toHaveBeenCalled();
-    });
-
     it('should use the account id returned by ensureDefaultAccount', async () => {
-      setup = ({ env, ensureDefaultAccount }) => {
-        jest.mocked(env.loadConfig).mockReturnValue(config);
-        ensureDefaultAccount.mockResolvedValue('another-account-id');
-      };
-      const { ready, EbayService } = startServer();
-      await ready;
+      const { EbayService } = startServer((mocks) => {
+        validSetup(mocks);
+        mocks.accountStore.ensureDefaultAccount.mockResolvedValue('another-account-id');
+      });
+      await flush();
 
       expect(EbayService.mock.calls[0][1].accountId).toBe('another-account-id');
     });
 
-    it('should create the app with the service and listen on the configured port', async () => {
-      const { ready, createApp, EbayService, listen } = startServer();
-      await ready;
+    it('should never read nor write the tokens at startup', async () => {
+      const { tokenStore, listen } = startServer(validSetup);
+      await flush();
 
-      expect(createApp).toHaveBeenCalledWith({ ebayService: EbayService.mock.instances[0] });
+      expect(listen).toHaveBeenCalledTimes(1);
+      expect(tokenStore.get).not.toHaveBeenCalled();
+      expect(tokenStore.save).not.toHaveBeenCalled();
+    });
+
+    it('should create the app with the service, the http config and a log serializer', async () => {
+      const { createApp, EbayService, listen } = startServer(validSetup);
+      await flush();
+
+      expect(createApp).toHaveBeenCalledWith({
+        services: { ebayService: EbayService.mock.instances[0] },
+        http: config.http,
+        logSerializer: expect.any(Function),
+      });
       expect(listen).toHaveBeenCalledWith(4321, expect.any(Function));
+      expect(exitSpy).not.toHaveBeenCalled();
+      expect(errorSpy).not.toHaveBeenCalled();
+    });
+
+    it('should only build the app and listen once the default account is ensured', async () => {
+      let resolveAccount!: (accountId: string) => void;
+      const { createApp, listen, EbayService } = startServer((mocks) => {
+        validSetup(mocks);
+        mocks.accountStore.ensureDefaultAccount.mockReturnValue(
+          new Promise((resolve) => {
+            resolveAccount = resolve;
+          }),
+        );
+      });
+      await flush();
+
+      expect(EbayService).not.toHaveBeenCalled();
+      expect(createApp).not.toHaveBeenCalled();
+      expect(listen).not.toHaveBeenCalled();
+
+      resolveAccount(ACCOUNT_ID);
+      await flush();
+
+      expect(createApp).toHaveBeenCalledTimes(1);
+      expect(listen).toHaveBeenCalledTimes(1);
+    });
+
+    it('should give the app a log serializer that redacts axios errors', async () => {
+      const { createApp } = startServer(validSetup);
+      await flush();
+      const { logSerializer } = createApp.mock.calls[0][0] as {
+        logSerializer: (error: unknown) => unknown;
+      };
+
+      const output = serialize(logSerializer(secretAxiosError()));
+
+      for (const secret of SECRETS) expect(output).not.toContain(secret);
+      expect(output).toContain('https://api.ebay.com/sell/inventory');
+      expect(output).toContain('503');
+    });
+
+    it('should give the app a log serializer that redacts raw Prisma errors', async () => {
+      const { createApp } = startServer(validSetup);
+      await flush();
+      const { logSerializer } = createApp.mock.calls[0][0] as {
+        logSerializer: (error: unknown) => unknown;
+      };
+
+      expect(logSerializer(rawPrismaError())).toStrictEqual({
+        name: 'PrismaClientKnownRequestError',
+        code: 'P1001',
+      });
     });
 
     it('should log the port once listening', async () => {
-      const { ready, listen } = startServer();
-      await ready;
+      const { listen } = startServer(validSetup);
+      await flush();
       const onListening = listen.mock.calls[0][1] as () => void;
 
       onListening();
 
       expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('4321'));
     });
-  });
 
-  describe('when the database is unreachable', () => {
-    it('should print an error about the database and exit with code 1', async () => {
-      setup = ({ env, ensureDefaultAccount }) => {
-        jest.mocked(env.loadConfig).mockReturnValue(config);
-        ensureDefaultAccount.mockRejectedValue(new Error('connect ECONNREFUSED 127.0.0.1:5432'));
-      };
+    it('should never log the gateway API key at startup', async () => {
+      const { listen } = startServer(validSetup);
+      await flush();
+      const onListening = listen.mock.calls[0][1] as () => void;
 
-      const { ready, createApp, listen, EbayService } = startServer();
+      onListening();
 
-      await expect(ready).rejects.toBe(EXIT);
-      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('database'));
-      expect(exitSpy).toHaveBeenCalledWith(1);
-      expect(EbayService).not.toHaveBeenCalled();
-      expect(createApp).not.toHaveBeenCalled();
-      expect(listen).not.toHaveBeenCalled();
-    });
-
-    it('should log the StoreError message and only strings', async () => {
-      const { StoreError } = jest.requireActual(
-        './store/prismaErrors',
-      ) as typeof import('./store/prismaErrors');
-      const failure = new StoreError('ensure default account', {
-        name: 'PrismaClientInitializationError',
-      });
-      setup = ({ env, ensureDefaultAccount }) => {
-        jest.mocked(env.loadConfig).mockReturnValue(config);
-        ensureDefaultAccount.mockRejectedValue(failure);
-      };
-
-      const { ready } = startServer();
-
-      await expect(ready).rejects.toBe(EXIT);
-      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('database'));
-      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining(failure.message));
-      for (const args of errorSpy.mock.calls) {
-        for (const arg of args) {
-          expect(typeof arg).toBe('string');
-        }
+      expect(logSpy).toHaveBeenCalled();
+      for (const args of [...logSpy.mock.calls, ...errorSpy.mock.calls]) {
+        expect(JSON.stringify(args)).not.toContain(config.http.apiKey);
       }
     });
   });
 
   describe('with an invalid config', () => {
     it('should print the ConfigError message and exit with code 1', async () => {
-      setup = ({ env }) =>
-        jest.mocked(env.loadConfig).mockImplementation(() => {
-          throw new env.ConfigError(['EBAY_APP_ID: required']);
+      const { createApp, listen, EbayService, createPrismaClient } = startServer((mocks) => {
+        jest.mocked(mocks.env.loadConfig).mockImplementation(() => {
+          throw new mocks.env.ConfigError(['EBAY_APP_ID: required']);
         });
+      });
+      await flush();
 
-      const { ready, createApp, listen, createPrismaClient } = startServer();
-
-      await expect(ready).rejects.toBe(EXIT);
       expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('EBAY_APP_ID'));
       expect(exitSpy).toHaveBeenCalledWith(1);
       expect(createPrismaClient).not.toHaveBeenCalled();
+      expect(EbayService).not.toHaveBeenCalled();
+      expect(createApp).not.toHaveBeenCalled();
+      expect(listen).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('when the database is unreachable', () => {
+    it('should log the error and exit with code 1 without starting the server', async () => {
+      const { createApp, listen, EbayService } = startServer(
+        failingStartup(new Error('connect ECONNREFUSED 127.0.0.1:5432')),
+      );
+      await flush();
+
+      expect(errorSpy).toHaveBeenCalled();
+      expect(loggedErrors(errorSpy)).toContain('ECONNREFUSED');
+      expect(exitSpy).toHaveBeenCalledWith(1);
+      expect(EbayService).not.toHaveBeenCalled();
       expect(createApp).not.toHaveBeenCalled();
       expect(listen).not.toHaveBeenCalled();
     });
 
-    it('should reject ready with any other error without exiting', async () => {
-      const boom = new Error('boom');
-      setup = ({ env }) =>
-        jest.mocked(env.loadConfig).mockImplementation(() => {
-          throw boom;
+    it('should log the StoreError message', async () => {
+      const failure = new StoreError('ensure default account', {
+        name: 'PrismaClientInitializationError',
+      });
+      startServer(failingStartup(failure));
+      await flush();
+
+      expect(loggedErrors(errorSpy)).toContain(failure.message);
+      expect(exitSpy).toHaveBeenCalledWith(1);
+    });
+
+    it('should never log the message of a raw Prisma error, only its name and code', async () => {
+      startServer(failingStartup(rawPrismaError()));
+      await flush();
+
+      const output = loggedErrors(errorSpy);
+      expect(output).not.toContain(PRISMA_SECRET);
+      expect(output).toContain('PrismaClientKnownRequestError');
+      expect(output).toContain('P1001');
+      expect(exitSpy).toHaveBeenCalledWith(1);
+    });
+  });
+
+  describe('when the startup fails otherwise', () => {
+    it('should log a startup failure through the redacting serializer', async () => {
+      startServer(failingStartup(secretAxiosError()));
+      await flush();
+
+      const output = loggedErrors(errorSpy);
+      for (const secret of SECRETS) expect(output).not.toContain(secret);
+      expect(output).toContain('503');
+      expect(exitSpy).toHaveBeenCalledWith(1);
+    });
+
+    it('should never log the raw startup error', async () => {
+      const failure = Object.assign(new Error('disk error'), {
+        password: 'SECRET_PASSWORD_MARKER',
+      });
+      startServer(failingStartup(failure));
+      await flush();
+
+      const output = loggedErrors(errorSpy);
+      expect(output).toContain('disk error');
+      expect(output).not.toContain('SECRET_PASSWORD_MARKER');
+    });
+
+    it('should log the error and exit with code 1 when loadConfig throws a non-config error', async () => {
+      const { createApp } = startServer((mocks) => {
+        jest.mocked(mocks.env.loadConfig).mockImplementation(() => {
+          throw new Error('boom');
         });
+      });
+      await flush();
 
-      const { ready, createApp } = startServer();
-
-      await expect(ready).rejects.toBe(boom);
-      expect(exitSpy).not.toHaveBeenCalled();
-      expect(errorSpy).not.toHaveBeenCalled();
+      expect(errorSpy).toHaveBeenCalled();
+      expect(exitSpy).toHaveBeenCalledWith(1);
       expect(createApp).not.toHaveBeenCalled();
     });
   });

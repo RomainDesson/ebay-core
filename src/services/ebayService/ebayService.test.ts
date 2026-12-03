@@ -1,3 +1,4 @@
+import { inspect } from 'node:util';
 import axios, { AxiosError, AxiosHeaders, type InternalAxiosRequestConfig } from 'axios';
 import type { EbayConfig } from '../../config/env';
 import { AppError } from '../../errors';
@@ -93,6 +94,13 @@ const withExpiredTokens = (service: EbayService) => {
   service.tokenExpiration = Date.now() - 1000;
 };
 
+/** Everything written to the console during the test, deeply serialized. */
+const loggedText = () =>
+  (['log', 'info', 'warn', 'error', 'debug'] as const)
+    .flatMap((method) => jest.mocked(console[method]).mock.calls.flat())
+    .map((arg) => inspect(arg, { depth: Infinity }))
+    .join('\n');
+
 /** Awaits a promise expected to reject with an AppError and returns it. */
 const captureAppError = async (promise: Promise<unknown>): Promise<AppError> => {
   const error = await promise.then(
@@ -124,8 +132,9 @@ describe('EbayService', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    jest.spyOn(console, 'log').mockImplementation(() => {});
-    jest.spyOn(console, 'error').mockImplementation(() => {});
+    for (const method of ['log', 'info', 'error', 'debug'] as const) {
+      jest.spyOn(console, method).mockImplementation(() => {});
+    }
     warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
     getSpy = jest.spyOn(axios, 'get').mockRejectedValue(new Error('unexpected axios.get'));
     postSpy = jest.spyOn(axios, 'post').mockRejectedValue(new Error('unexpected axios.post'));
@@ -151,26 +160,90 @@ describe('EbayService', () => {
     });
   });
 
+  describe('OAuth request encoding', () => {
+    const bodyOf = (call: unknown[]) => new URLSearchParams(String(call[1]));
+
+    it('should encode the authorization code and redirect URI of getInitialTokens', async () => {
+      const { service } = await makeService(makeStore(), { ...config, ruName: 'Ru Name&x=1' });
+      postSpy.mockResolvedValue(tokenResponse());
+
+      await service.getInitialTokens('a&b=c#d+e f');
+
+      const body = bodyOf(postSpy.mock.calls[0]);
+      expect([...body.keys()].sort()).toEqual(['code', 'grant_type', 'redirect_uri']);
+      expect(body.get('grant_type')).toBe('authorization_code');
+      expect(body.get('code')).toBe('a&b=c#d+e f');
+      expect(body.get('redirect_uri')).toBe('Ru Name&x=1');
+    });
+
+    it('should encode the refresh token and scopes of refreshAccessToken', async () => {
+      const { service } = await makeService();
+      withExpiredTokens(service);
+      service.refreshToken = 'v^1.1#i&p=3+r';
+      postSpy.mockResolvedValue(tokenResponse());
+
+      await service.refreshAccessToken();
+
+      const body = bodyOf(postSpy.mock.calls[0]);
+      expect([...body.keys()].sort()).toEqual(['grant_type', 'refresh_token', 'scope']);
+      expect(body.get('grant_type')).toBe('refresh_token');
+      expect(body.get('refresh_token')).toBe('v^1.1#i&p=3+r');
+      expect(body.get('scope')).toBe(service.getRequiredScopes());
+    });
+  });
+
+  describe('logs', () => {
+    it('should not log the access token nor the eBay response body of getActiveListings', async () => {
+      const { service } = await makeService();
+      withValidTokens(service);
+      service.accessToken = 'SECRET_ACCESS_MARKER';
+      const data = { total: 1, items: [{ sku: 'SECRET_BODY_MARKER' }] };
+      getSpy.mockResolvedValue({ data });
+
+      await expect(service.getActiveListings()).resolves.toEqual(data);
+
+      const output = loggedText();
+      expect(output).not.toContain('SECRET_ACCESS_MARKER');
+      expect(output).not.toContain('SECRET_BODY_MARKER');
+    });
+
+    it('should not log the stored tokens when loading them', async () => {
+      const { service } = makeLazyService(
+        makeStore(
+          storedTokens({
+            accessToken: 'SECRET_ACCESS_MARKER',
+            refreshToken: 'SECRET_REFRESH_MARKER',
+            accessTokenExpiresAt: new Date(Date.now() + 3_600_000),
+          }),
+        ),
+      );
+
+      await service.ensureValidToken();
+
+      const output = loggedText();
+      expect(output).not.toContain('SECRET_ACCESS_MARKER');
+      expect(output).not.toContain('SECRET_REFRESH_MARKER');
+    });
+  });
+
   describe('ensureValidToken', () => {
     freezeTime();
 
-    it('should reject with EBAY_AUTH_REQUIRED / 401 when there are no tokens', async () => {
+    it('should reject with EBAY_AUTH_REQUIRED when there are no tokens', async () => {
       const { service } = await makeService();
 
       const error = await captureAppError(service.ensureValidToken());
 
       expect(error.code).toBe('EBAY_AUTH_REQUIRED');
-      expect(error.status).toBe(401);
     });
 
-    it('should reject with EBAY_AUTH_REQUIRED / 401 when the refresh token is missing', async () => {
+    it('should reject with EBAY_AUTH_REQUIRED when the refresh token is missing', async () => {
       const { service } = await makeService();
       service.accessToken = 'access-only';
 
       const error = await captureAppError(service.ensureValidToken());
 
       expect(error.code).toBe('EBAY_AUTH_REQUIRED');
-      expect(error.status).toBe(401);
     });
 
     it('should return the current access token when it is still valid', async () => {
@@ -207,15 +280,22 @@ describe('EbayService', () => {
       const error = await captureAppError(service.getActiveListings());
 
       expect(error.code).toBe('EBAY_AUTH_REQUIRED');
-      expect(error.status).toBe(401);
       expect(getSpy).not.toHaveBeenCalled();
     });
 
+    it('should raise AppErrors without HTTP status', async () => {
+      const { service } = await makeService();
+
+      const error = await captureAppError(service.getActiveListings());
+
+      expect(error).not.toHaveProperty('status');
+    });
+
     it.each([
-      [401, 'EBAY_AUTH_EXPIRED', 401],
-      [429, 'EBAY_RATE_LIMIT', 429],
-      [500, 'EBAY_API_ERROR', 502],
-    ])('should map an eBay %i to %s / %i', async (ebayStatus, code, status) => {
+      [401, 'EBAY_AUTH_EXPIRED'],
+      [429, 'EBAY_RATE_LIMIT'],
+      [500, 'EBAY_API_ERROR'],
+    ])('should map an eBay %i to %s', async (ebayStatus, code) => {
       const { service } = await makeService();
       withValidTokens(service);
       const original = axiosError(ebayStatus);
@@ -224,11 +304,10 @@ describe('EbayService', () => {
       const error = await captureAppError(service.getActiveListings());
 
       expect(error.code).toBe(code);
-      expect(error.status).toBe(status);
       expect(error.cause).toBe(original);
     });
 
-    it('should map a network error to EBAY_API_ERROR / 502', async () => {
+    it('should map a network error to EBAY_API_ERROR', async () => {
       const { service } = await makeService();
       withValidTokens(service);
       getSpy.mockRejectedValue(axiosError());
@@ -236,7 +315,6 @@ describe('EbayService', () => {
       const error = await captureAppError(service.getActiveListings());
 
       expect(error.code).toBe('EBAY_API_ERROR');
-      expect(error.status).toBe(502);
     });
 
     it('should fetch the active listings with the bearer token and marketplace', async () => {
@@ -268,7 +346,7 @@ describe('EbayService', () => {
 
   describe('refreshAccessToken (expired token)', () => {
     it.each([400, 401])(
-      'should reject with EBAY_AUTH_REQUIRED / 401 when eBay refuses the refresh token (%i)',
+      'should reject with EBAY_AUTH_REQUIRED when eBay refuses the refresh token (%i)',
       async (ebayStatus) => {
         const { service } = await makeService();
         withExpiredTokens(service);
@@ -277,7 +355,6 @@ describe('EbayService', () => {
         const error = await captureAppError(service.ensureValidToken());
 
         expect(error.code).toBe('EBAY_AUTH_REQUIRED');
-        expect(error.status).toBe(401);
       },
     );
 
@@ -293,7 +370,6 @@ describe('EbayService', () => {
       const error = await captureAppError(service.refreshAccessToken());
 
       expect(error.code).toBe('EBAY_API_ERROR');
-      expect(error.status).toBe(502);
     });
 
     it('should reject with INTERNAL_ERROR / 500 on a non-axios error', async () => {
@@ -305,7 +381,6 @@ describe('EbayService', () => {
       const error = await captureAppError(service.refreshAccessToken());
 
       expect(error.code).toBe('INTERNAL_ERROR');
-      expect(error.status).toBe(500);
       expect(error.cause).toBe(original);
       expect(store.save).not.toHaveBeenCalled();
     });
@@ -352,9 +427,10 @@ describe('EbayService', () => {
 
       const [url, body, options] = postSpy.mock.calls[0];
       expect(url).toBe(TOKEN_URL);
-      expect(body).toEqual(expect.stringContaining('grant_type=refresh_token'));
-      expect(body).toEqual(expect.stringContaining('refresh_token=stored-refresh'));
-      expect(body).toEqual(expect.stringContaining(`scope=${EBAY_SCOPES.join(' ')}`));
+      const params = new URLSearchParams(body);
+      expect(params.get('grant_type')).toBe('refresh_token');
+      expect(params.get('refresh_token')).toBe('stored-refresh');
+      expect(params.get('scope')).toBe(EBAY_SCOPES.join(' '));
       expect(options.headers.Authorization).toBe(expectedBasicAuth);
       expect(store.save).toHaveBeenCalledTimes(1);
       expect(store.save).toHaveBeenCalledWith(ACCOUNT_ID, {
@@ -500,13 +576,15 @@ describe('EbayService', () => {
   describe('lazy token loading', () => {
     freezeTime();
 
-    it('should load the tokens of its account on the first ensureValidToken', async () => {
+    it('should load the tokens of its account on the first ensureValidToken, without HTTP call', async () => {
       const { service, store } = makeLazyService(makeStore(storedTokens()));
 
       await expect(service.ensureValidToken()).resolves.toBe('stored-access');
 
       expect(store.get).toHaveBeenCalledTimes(1);
       expect(store.get).toHaveBeenCalledWith(ACCOUNT_ID);
+      expect(postSpy).not.toHaveBeenCalled();
+      expect(getSpy).not.toHaveBeenCalled();
     });
 
     it('should not load the tokens again after a successful load', async () => {
@@ -543,6 +621,7 @@ describe('EbayService', () => {
       await expect(service.getActiveListings()).resolves.toEqual({ total: 0 });
 
       expect(store.get).toHaveBeenCalledWith(ACCOUNT_ID);
+      expect(getSpy).toHaveBeenCalledTimes(1);
       expect(getSpy.mock.calls[0][1].headers.Authorization).toBe('Bearer stored-access');
     });
 
@@ -575,13 +654,12 @@ describe('EbayService', () => {
         return store;
       };
 
-      it('should reject ensureValidToken with EBAY_AUTH_REQUIRED / 401', async () => {
+      it('should reject ensureValidToken with EBAY_AUTH_REQUIRED', async () => {
         const { service } = makeLazyService(unreadableStore());
 
         const error = await captureAppError(service.ensureValidToken());
 
         expect(error.code).toBe('EBAY_AUTH_REQUIRED');
-        expect(error.status).toBe(401);
         expect(service.accessToken).toBeNull();
         expect(service.refreshToken).toBeNull();
         expect(service.tokenExpiration).toBeNull();
@@ -630,7 +708,6 @@ describe('EbayService', () => {
         const error = await captureAppError(service.getActiveListings());
 
         expect(error.code).toBe('EBAY_AUTH_REQUIRED');
-        expect(error.status).toBe(401);
         expect(getSpy).not.toHaveBeenCalled();
       });
     });
@@ -671,7 +748,6 @@ describe('EbayService', () => {
       const error = await captureAppError(service.getInitialTokens('bad-code'));
 
       expect(error.code).toBe('EBAY_API_ERROR');
-      expect(error.status).toBe(502);
       expect(store.save).not.toHaveBeenCalled();
     });
 
@@ -684,9 +760,10 @@ describe('EbayService', () => {
       expect(postSpy).toHaveBeenCalledTimes(1);
       const [url, body, options] = postSpy.mock.calls[0];
       expect(url).toBe(TOKEN_URL);
-      expect(body).toEqual(expect.stringContaining('grant_type=authorization_code'));
-      expect(body).toEqual(expect.stringContaining('code=auth-code'));
-      expect(body).toEqual(expect.stringContaining('redirect_uri=My-RuName'));
+      const params = new URLSearchParams(body);
+      expect(params.get('grant_type')).toBe('authorization_code');
+      expect(params.get('code')).toBe('auth-code');
+      expect(params.get('redirect_uri')).toBe('My-RuName');
       expect(options.headers.Authorization).toBe(expectedBasicAuth);
       expect(result).toEqual({
         accessToken: 'new-access',

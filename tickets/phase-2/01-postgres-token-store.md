@@ -32,6 +32,7 @@ Remplacer le stockage fichier (`tokens.json`, effacé à chaque déploiement Rai
 - `TokenStore` ne gère que les tokens ; les statuts passent par `AccountStore` (`ensureDefaultAccount`, `setStatus`). Après l'OAuth, `EbayService` sauvegarde les tokens puis passe le compte en `CONNECTED`. Pour p2-02 : prévoir `connect(accountId, tokens, identity)` en une transaction.
 - Format chiffré : `v1:<iv>:<tag>:<texte chiffré>` (base64), IV aléatoire de 12 octets, `accountId` en donnée authentifiée (AAD) : un token chiffré pour un compte ne se déchiffre pas pour un autre.
 - Tokens chargés à la demande (premier appel eBay), jamais au démarrage. Un token illisible (clé changée, ligne altérée) n'affecte que son compte, qui répond `EBAY_AUTH_REQUIRED`. Conséquence : `/status` indique `hasToken: false` tant qu'aucun appel n'a chargé les tokens.
-- Erreurs Prisma expurgées dans `store/prismaErrors` (`StoreError` : nom + code P20xx, jamais le message, qui recopie les arguments de l'appel).
+- Erreurs Prisma expurgées dans `store/prismaErrors` (`StoreError` : nom + code P20xx, jamais le message, qui recopie les arguments de l'appel) ; `redactPrismaLog` branché dans le sérialiseur de logs de `index.ts`.
+- Token illisible : `UnreadableTokenError` (code interne `TOKEN_UNREADABLE`) défini dans `store/`, traduit en `EBAY_AUTH_REQUIRED` (409) par le service ; `services/` n'importe pas `crypto/`.
 - Le refresh grant eBay ne renvoie en général pas de nouveau refresh token : l'ancien (et son expiration) est conservé.
 - Reste pour le ticket 05 : `TokenStorage`, `STORAGE_PATH` et `tokens.json` existent encore mais ne sont plus utilisés.

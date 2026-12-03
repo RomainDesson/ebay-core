@@ -4,6 +4,7 @@ import request from 'supertest';
 import type { EbayConfig } from '../../config/env';
 import { createTokenCipher } from '../../crypto/tokenCipher';
 import { createApp } from '../../http/app';
+import { HTTP_STATUS_BY_CODE } from '../../http/errorStatus';
 import { PrismaTokenStore } from '../../store/prismaTokenStore';
 import { EbayService } from '.';
 
@@ -36,6 +37,9 @@ const row = (accountId: string, refreshTokenEncrypted: string) => ({
   refreshTokenExpiresAt: null,
   updatedAt: new Date(),
 });
+
+const API_KEY = 'test-gateway-api-key-0123456789abcdef';
+const AUTH = { Authorization: `Bearer ${API_KEY}` };
 
 const createAccountStore = () => ({
   ensureDefaultAccount: jest.fn(),
@@ -113,14 +117,17 @@ describe('an account whose stored token cannot be decrypted', () => {
       expect(unhandled).toEqual([]);
     });
 
-    it('should answer 401 EBAY_AUTH_REQUIRED on the listings and keep /health up', async () => {
+    it('should answer EBAY_AUTH_REQUIRED on the listings and keep /health up', async () => {
       const { serviceA } = setUp(unreadablePayloadForA);
-      const app = createApp({ ebayService: serviceA });
+      const app = createApp({
+        services: { ebayService: serviceA },
+        http: { apiKey: API_KEY, rateLimit: { windowMs: 60_000, max: 1000 } },
+      });
 
-      const listings = await request(app).get('/api/listings');
+      const listings = await request(app).get('/api/listings').set(AUTH);
       const health = await request(app).get('/health');
 
-      expect(listings.status).toBe(401);
+      expect(listings.status).toBe(HTTP_STATUS_BY_CODE.EBAY_AUTH_REQUIRED);
       expect(listings.body.error.code).toBe('EBAY_AUTH_REQUIRED');
       expect(health.status).toBe(200);
       expect(axios.get).not.toHaveBeenCalled();

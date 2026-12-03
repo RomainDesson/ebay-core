@@ -1,6 +1,7 @@
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { inspect } from 'node:util';
 import { type StoredTokens, TokenStorage } from '.';
 
 const tokens = (accessToken: string): StoredTokens => ({
@@ -109,6 +110,22 @@ describe('TokenStorage', () => {
 
     expect(errorSpy).toHaveBeenCalledTimes(1);
     expect(await fs.readFile(notADir, 'utf8')).toBe('x');
+  });
+
+  it('should log a write failure through toLogSafe (message kept, extra properties dropped)', async () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const failure = Object.assign(new Error('disk full'), { secret: 'SECRET_STORAGE_MARKER' });
+    jest.spyOn(fs, 'writeFile').mockRejectedValue(failure);
+
+    await expect(new TokenStorage(dir).saveTokens('acc-1', tokens('a1'))).resolves.toBeUndefined();
+
+    const output = errorSpy.mock.calls
+      .flat()
+      .map((arg) => inspect(arg, { depth: Infinity }))
+      .join('\n');
+    expect(output).toContain('disk full');
+    expect(output).not.toContain('SECRET_STORAGE_MARKER');
+    expect(errorSpy.mock.calls.flat()).not.toContain(failure);
   });
 
   it('should default to tokens.json at the project root (no real I/O)', async () => {

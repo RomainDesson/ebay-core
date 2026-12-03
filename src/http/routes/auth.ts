@@ -12,7 +12,7 @@ export function authRouter(ebayService: EbayServicePort): Router {
     asyncHandler(async (req, res) => {
       const { code } = req.query;
       if (!code) {
-        throw new AppError('VALIDATION_ERROR', 400, 'Missing authorization code');
+        throw new AppError('VALIDATION_ERROR', 'Missing authorization code');
       }
 
       await ebayService.getInitialTokens(String(code));
@@ -43,14 +43,6 @@ export function authRouter(ebayService: EbayServicePort): Router {
     });
 
     const finalUrl = `${baseSignInUrl}?${params.toString()}`;
-
-    console.log('Generated Auth URL:', {
-      baseSignInUrl,
-      oauthUrl,
-      redirectUri: config.ruName,
-      scopes: ebayService.getRequiredScopes(),
-      finalUrl,
-    });
 
     res.json({ authUrl: finalUrl });
   });

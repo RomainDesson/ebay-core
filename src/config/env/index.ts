@@ -3,6 +3,13 @@ import { z } from 'zod';
 
 const requiredString = z.string().min(1, 'required, must not be empty');
 
+const positiveInteger = (defaultValue: number) =>
+  z
+    .string()
+    .regex(/^[1-9]\d*$/, 'must be a positive integer')
+    .default(String(defaultValue))
+    .transform(Number);
+
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
 const ENCRYPTION_KEY_BYTES = 32;
 
@@ -16,6 +23,7 @@ const databaseUrl = requiredStringFirst.refine((value) => /^postgres(ql)?:\/\//.
   abort: true,
 });
 
+// Never echo the value in error messages.
 const tokenEncryptionKey = requiredStringFirst
   .refine((value) => BASE64.test(value), { error: 'must be base64 encoded', abort: true })
   .transform((value) => Buffer.from(value, 'base64'))
@@ -32,12 +40,14 @@ const envSchema = z.object({
     .enum(['true', 'false'], { error: 'must be "true" or "false"' })
     .transform((value) => value === 'true'),
   EBAY_MARKETPLACE_ID: requiredString.default('EBAY_FR'),
-  PORT: z
-    .string()
-    .regex(/^[1-9]\d*$/, 'must be a positive integer')
-    .default('3000')
-    .transform(Number),
+  PORT: positiveInteger(3000),
+  RATE_LIMIT_WINDOW_MS: positiveInteger(15 * 60 * 1000),
+  RATE_LIMIT_MAX: positiveInteger(100),
   STORAGE_PATH: z.string().optional(),
+  // Never echo the value in error messages: only its length requirement.
+  GATEWAY_API_KEY: z
+    .string({ error: 'required, must not be empty' })
+    .min(32, 'must be at least 32 characters long (generate one: openssl rand -base64 32)'),
   DATABASE_URL: databaseUrl,
   TOKEN_ENCRYPTION_KEY: tokenEncryptionKey,
 });
@@ -51,15 +61,22 @@ export interface EbayConfig {
   marketplaceId: string;
 }
 
+export interface HttpConfig {
+  /** Gateway API key expected in `Authorization: Bearer <key>` (GATEWAY_API_KEY). */
+  apiKey: string;
+  /** Requests allowed per client IP and window. */
+  rateLimit: { windowMs: number; max: number };
+}
+
+/** Configuration split by section; each adapter only receives its own section. */
 export interface AppConfig {
-  port: number;
-  storagePath: string | undefined;
-  database: { url: string };
-  security: {
-    /** 32-byte AES-256-GCM key encrypting the refresh tokens. */
-    tokenEncryptionKey: Buffer;
-  };
+  server: { port: number };
+  http: HttpConfig;
   ebay: EbayConfig;
+  storage: { path: string | undefined };
+  database: { url: string };
+  /** 32-byte AES-256-GCM key encrypting the refresh tokens; never given to the HTTP layer. */
+  tokenEncryption: { key: Buffer };
 }
 
 export class ConfigError extends Error {
@@ -83,10 +100,14 @@ export function parseConfig(env: Record<string, string | undefined>): AppConfig 
 
   const vars = result.data;
   return {
-    port: vars.PORT,
-    storagePath: vars.STORAGE_PATH,
+    server: { port: vars.PORT },
+    http: {
+      apiKey: vars.GATEWAY_API_KEY,
+      rateLimit: { windowMs: vars.RATE_LIMIT_WINDOW_MS, max: vars.RATE_LIMIT_MAX },
+    },
+    storage: { path: vars.STORAGE_PATH },
     database: { url: vars.DATABASE_URL },
-    security: { tokenEncryptionKey: vars.TOKEN_ENCRYPTION_KEY },
+    tokenEncryption: { key: vars.TOKEN_ENCRYPTION_KEY },
     ebay: {
       appId: vars.EBAY_APP_ID,
       certId: vars.EBAY_CERT_ID,

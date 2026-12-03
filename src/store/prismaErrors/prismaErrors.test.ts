@@ -1,5 +1,7 @@
+import { inspect } from 'node:util';
+import { AppError, createLogSerializer } from '../../errors';
 import { Prisma } from '../../generated/prisma/client';
-import { isPrismaError, redactPrismaError, StoreError, toStoreError } from '.';
+import { isPrismaError, redactPrismaError, redactPrismaLog, StoreError, toStoreError } from '.';
 
 const CLIENT_VERSION = '7.10.1';
 const ACCESS_MARKER = 'MARKER-ACCESS-123';
@@ -207,5 +209,44 @@ describe('prismaErrors', () => {
       expect(error.prisma).toStrictEqual({ name: 'UnknownError' });
       expect(error.message).toBe('Database operation failed: get tokens (UnknownError)');
     });
+  });
+
+  describe('redactPrismaLog', () => {
+    it.each(prismaErrors)('should reduce a %s to its name and Prisma code only', (_name, build) => {
+      const error = build();
+
+      expect(redactPrismaLog(error)).toStrictEqual(redactPrismaError(error));
+    });
+
+    it('should keep the P code of a PrismaClientKnownRequestError', () => {
+      expect(redactPrismaLog(knownRequestError())).toStrictEqual({
+        name: 'PrismaClientKnownRequestError',
+        code: 'P2002',
+      });
+    });
+
+    it.each([
+      ['a plain Error', new Error(ACCESS_MARKER)],
+      ['a StoreError', new StoreError('save tokens', { name: 'PrismaClientValidationError' })],
+      ['a string', 'PrismaClientValidationError'],
+      ['null', null],
+      ['undefined', undefined],
+    ])('should return undefined for %s (not handled)', (_label, value) => {
+      expect(redactPrismaLog(value)).toBeUndefined();
+    });
+
+    it.each(prismaErrors)(
+      'should log no data of a raw %s nested as the cause of an AppError',
+      (name, build) => {
+        const serialize = createLogSerializer([redactPrismaLog]);
+        const error = new AppError('INTERNAL_ERROR', 'Internal server error', { cause: build() });
+
+        const output = inspect(serialize(error), { depth: Infinity });
+
+        expectNoMarker(output);
+        expect(output).toContain('INTERNAL_ERROR');
+        expect(output).toContain(name);
+      },
+    );
   });
 });

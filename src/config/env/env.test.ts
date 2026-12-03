@@ -5,6 +5,7 @@ import { ConfigError, loadConfig, parseConfig } from '.';
 jest.mock('dotenv');
 
 const VALID_KEY = Buffer.alloc(32, 7);
+const GATEWAY_API_KEY = 'test-gateway-api-key-0123456789abcdef';
 
 const validEnv = (overrides: Record<string, string | undefined> = {}) => ({
   EBAY_APP_ID: 'App-123',
@@ -15,6 +16,9 @@ const validEnv = (overrides: Record<string, string | undefined> = {}) => ({
   EBAY_MARKETPLACE_ID: 'EBAY_DE',
   PORT: '8080',
   STORAGE_PATH: '/data',
+  RATE_LIMIT_WINDOW_MS: '60000',
+  RATE_LIMIT_MAX: '50',
+  GATEWAY_API_KEY,
   DATABASE_URL: 'postgresql://ebay:secret@localhost:5432/ebay_core',
   TOKEN_ENCRYPTION_KEY: VALID_KEY.toString('base64'),
   ...overrides,
@@ -37,6 +41,7 @@ const REQUIRED_VARS = [
   'EBAY_DEV_ID',
   'EBAY_RUNAME',
   'EBAY_SANDBOX',
+  'GATEWAY_API_KEY',
   'DATABASE_URL',
   'TOKEN_ENCRYPTION_KEY',
 ] as const;
@@ -48,10 +53,11 @@ describe('parseConfig', () => {
 
   it('should map a complete valid environment to a typed config', () => {
     expect(parseConfig(validEnv())).toEqual({
-      port: 8080,
-      storagePath: '/data',
+      server: { port: 8080 },
+      http: { apiKey: GATEWAY_API_KEY, rateLimit: { windowMs: 60000, max: 50 } },
+      storage: { path: '/data' },
       database: { url: 'postgresql://ebay:secret@localhost:5432/ebay_core' },
-      security: { tokenEncryptionKey: VALID_KEY },
+      tokenEncryption: { key: VALID_KEY },
       ebay: {
         appId: 'App-123',
         certId: 'Cert-456',
@@ -69,12 +75,19 @@ describe('parseConfig', () => {
 
   it('should apply defaults for optional variables', () => {
     const config = parseConfig(
-      validEnv({ PORT: undefined, STORAGE_PATH: undefined, EBAY_MARKETPLACE_ID: undefined }),
+      validEnv({
+        PORT: undefined,
+        STORAGE_PATH: undefined,
+        EBAY_MARKETPLACE_ID: undefined,
+        RATE_LIMIT_WINDOW_MS: undefined,
+        RATE_LIMIT_MAX: undefined,
+      }),
     );
 
-    expect(config.port).toBe(3000);
-    expect(config.storagePath).toBeUndefined();
+    expect(config.server.port).toBe(3000);
+    expect(config.storage.path).toBeUndefined();
     expect(config.ebay.marketplaceId).toBe('EBAY_FR');
+    expect(config.http.rateLimit).toEqual({ windowMs: 900000, max: 100 });
   });
 
   it('should not read process.env', () => {
@@ -146,7 +159,7 @@ describe('parseConfig', () => {
   );
 
   it('should decode TOKEN_ENCRYPTION_KEY into a 32-byte Buffer', () => {
-    const key = parseConfig(validEnv()).security.tokenEncryptionKey;
+    const key = parseConfig(validEnv()).tokenEncryption.key;
 
     expect(Buffer.isBuffer(key)).toBe(true);
     expect(key).toHaveLength(32);
@@ -184,13 +197,68 @@ describe('parseConfig', () => {
     expect(error.message).toContain('TOKEN_ENCRYPTION_KEY');
   });
 
+  describe.each(['RATE_LIMIT_WINDOW_MS', 'RATE_LIMIT_MAX'])('optional variable %s', (name) => {
+    it.each(['abc', '0', '-1', '3.5', ''])('should reject %p with an error naming it', (value) => {
+      const error = captureConfigError(validEnv({ [name]: value }));
+
+      expect(error.issues).toHaveLength(1);
+      expect(error.issues[0]).toContain(name);
+      expect(error.message).toContain(name);
+    });
+  });
+
+  describe('GATEWAY_API_KEY', () => {
+    it('should accept a 32-character key and expose it as http.apiKey', () => {
+      const key = 'k'.repeat(32);
+
+      expect(parseConfig(validEnv({ GATEWAY_API_KEY: key })).http.apiKey).toBe(key);
+    });
+
+    it.each([
+      ['missing', undefined],
+      ['empty', ''],
+      ['31 characters long', 'k'.repeat(31)],
+    ])('should throw a ConfigError when %s', (_label, value) => {
+      const error = captureConfigError(validEnv({ GATEWAY_API_KEY: value }));
+
+      expect(error.issues).toHaveLength(1);
+      expect(error.issues[0].startsWith('GATEWAY_API_KEY')).toBe(true);
+      expect(error.message).toContain('GATEWAY_API_KEY');
+    });
+
+    it('should never include the key value in the error message', () => {
+      const tooShort = 'short-secret-value-xyz';
+
+      const error = captureConfigError(validEnv({ GATEWAY_API_KEY: tooShort }));
+
+      expect(error.message).not.toContain(tooShort);
+      for (const issue of error.issues) {
+        expect(issue).not.toContain(tooShort);
+      }
+    });
+  });
+
+  it('should never include the TOKEN_ENCRYPTION_KEY value in the error message', () => {
+    const shortKey = Buffer.alloc(16, 9).toString('base64');
+
+    const error = captureConfigError(validEnv({ TOKEN_ENCRYPTION_KEY: shortKey }));
+
+    expect(error.message).not.toContain(shortKey);
+  });
+
   it('should list every invalid variable at once', () => {
     const error = captureConfigError(
-      validEnv({ EBAY_APP_ID: undefined, EBAY_RUNAME: '', EBAY_SANDBOX: 'oui', PORT: 'abc' }),
+      validEnv({
+        EBAY_APP_ID: undefined,
+        EBAY_RUNAME: '',
+        EBAY_SANDBOX: 'oui',
+        PORT: 'abc',
+        RATE_LIMIT_MAX: '0',
+      }),
     );
 
-    expect(error.issues).toHaveLength(4);
-    for (const name of ['EBAY_APP_ID', 'EBAY_RUNAME', 'EBAY_SANDBOX', 'PORT']) {
+    expect(error.issues).toHaveLength(5);
+    for (const name of ['EBAY_APP_ID', 'EBAY_RUNAME', 'EBAY_SANDBOX', 'PORT', 'RATE_LIMIT_MAX']) {
       expect(error.issues.some((issue) => issue.includes(name))).toBe(true);
       expect(error.message).toContain(name);
     }
@@ -245,7 +313,7 @@ describe('loadConfig', () => {
     expect(dotenv.config).toHaveBeenCalledTimes(1);
     expect(config.ebay.appId).toBe('App-123');
     expect(config.ebay.sandbox).toBe(false);
-    expect(config.port).toBe(3000);
+    expect(config.server.port).toBe(3000);
   });
 
   it('should throw a ConfigError when process.env is invalid', () => {

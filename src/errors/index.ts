@@ -1,48 +1,81 @@
-import axios from 'axios';
+// Transport-neutral errors: this module must not import anything (see architecture.test.ts).
 
 export type ErrorCode =
+  | 'UNAUTHORIZED'
   | 'EBAY_AUTH_REQUIRED'
   | 'EBAY_AUTH_EXPIRED'
   | 'EBAY_RATE_LIMIT'
   | 'EBAY_API_ERROR'
   | 'VALIDATION_ERROR'
+  | 'UNAUTHORIZED'
   | 'NOT_FOUND'
   | 'RATE_LIMITED'
   | 'INVALID_JSON'
+  | 'PAYLOAD_TOO_LARGE'
+  | 'UNSUPPORTED_MEDIA_TYPE'
+  | 'BAD_REQUEST'
   | 'INTERNAL_ERROR';
 
-/** Application error rendered by the error middleware as `{ error: { code, message } }`. */
+/** Application error with a stable code; each transport maps the code (HTTP status, MCP error…). */
 export class AppError extends Error {
   readonly code: ErrorCode;
-  readonly status: number;
+  readonly details?: unknown;
 
-  constructor(code: ErrorCode, status: number, message: string, options?: { cause?: unknown }) {
-    super(message, options);
+  constructor(code: ErrorCode, message: string, options?: { cause?: unknown; details?: unknown }) {
+    super(message, options?.cause === undefined ? undefined : { cause: options.cause });
     this.name = 'AppError';
     this.code = code;
-    this.status = status;
+    if (options?.details !== undefined) this.details = options.details;
   }
 }
 
-/** Translates an error raised while calling eBay into a stable AppError. */
-export function fromEbayError(error: unknown): AppError {
+export function toAppError(error: unknown): AppError {
   if (error instanceof AppError) return error;
-
-  if (!axios.isAxiosError(error)) {
-    return new AppError('INTERNAL_ERROR', 500, 'Internal server error', { cause: error });
-  }
-
-  const status = error.response?.status;
-  if (status === 401) {
-    return new AppError('EBAY_AUTH_EXPIRED', 401, 'eBay authentication expired', {
-      cause: error,
-    });
-  }
-  if (status === 429) {
-    return new AppError('EBAY_RATE_LIMIT', 429, 'eBay rate limit reached', { cause: error });
-  }
-  const detail = status ? `status ${status}` : 'no response';
-  return new AppError('EBAY_API_ERROR', 502, `eBay API request failed (${detail})`, {
-    cause: error,
-  });
+  return new AppError('INTERNAL_ERROR', 'Internal server error', { cause: error });
 }
+
+/** Source-specific log redaction (e.g. HTTP client errors); `undefined` = not handled. */
+/** `instanceof Error` fails for errors created in another realm (vm, Jest); check the tag too. */
+const isError = (value: unknown): value is Error =>
+  value instanceof Error || Object.prototype.toString.call(value) === '[object Error]';
+
+export type LogRedactor = (error: unknown) => Record<string, unknown> | undefined;
+
+/**
+ * Builds a serializer that turns any thrown value into something safe to log: an allowlist of
+ * fields for errors, only the type for anything else. Redactors run first, on causes too.
+ */
+export function createLogSerializer(redactors: LogRedactor[] = []): (error: unknown) => unknown {
+  const serialize = (value: unknown): unknown => {
+    for (const redact of redactors) {
+      const redacted = redact(value);
+      if (redacted !== undefined) return redacted;
+    }
+
+    if (value instanceof AppError) {
+      return {
+        name: value.name,
+        code: value.code,
+        message: value.message,
+        ...(value.details === undefined ? {} : { details: value.details }),
+        ...(value.cause === undefined ? {} : { cause: serialize(value.cause) }),
+      };
+    }
+    if (isError(value)) {
+      const code = (value as { code?: unknown }).code;
+      return {
+        name: value.name,
+        message: value.message,
+        stack: value.stack,
+        ...(typeof code === 'string' ? { code } : {}),
+        ...(value.cause === undefined ? {} : { cause: serialize(value.cause) }),
+      };
+    }
+    if (value === null || value === undefined) return value;
+    if (typeof value === 'number' || typeof value === 'boolean') return value;
+    return { type: typeof value };
+  };
+  return serialize;
+}
+
+export const toLogSafe = createLogSerializer();

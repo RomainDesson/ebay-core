@@ -1,8 +1,11 @@
 import axios from 'axios';
 import type { EbayConfig } from '../../config/env';
-import { AppError, fromEbayError } from '../../errors';
+import { AppError } from '../../errors';
 import type { AccountStore } from '../../store/accountStore';
 import { type TokenStore, UnreadableTokenError } from '../../store/tokenStore';
+import { fromEbayError } from './ebayErrors';
+
+export { fromEbayError, redactAxiosError } from './ebayErrors';
 
 interface EbayTokenResponse {
   access_token: string;
@@ -36,7 +39,7 @@ export interface EbayServiceDependencies {
 }
 
 const authRequired = (cause?: unknown) =>
-  new AppError('EBAY_AUTH_REQUIRED', 401, 'eBay authentication required', { cause });
+  new AppError('EBAY_AUTH_REQUIRED', 'eBay authentication required', { cause });
 
 export class EbayService {
   readonly config: EbayConfig;
@@ -122,7 +125,11 @@ export class EbayService {
     try {
       const response = await axios.post<EbayTokenResponse>(
         `${this.baseUrl}/identity/v1/oauth2/token`,
-        `grant_type=refresh_token&refresh_token=${this.refreshToken}&scope=${this.getRequiredScopes()}`,
+        new URLSearchParams({
+          grant_type: 'refresh_token',
+          refresh_token: String(this.refreshToken),
+          scope: this.getRequiredScopes(),
+        }).toString(),
         {
           headers: {
             Authorization: this.basicAuthHeader(),
@@ -168,13 +175,6 @@ export class EbayService {
       'X-EBAY-C-MARKETPLACE-ID': this.config.marketplaceId,
     };
 
-    console.log('eBay listings request:', {
-      url: `${this.baseUrl}/sell/marketplace/v1/item`,
-      marketplaceId: this.config.marketplaceId,
-      isSandbox: this.config.sandbox,
-      headers: { ...headers, Authorization: 'Bearer [HIDDEN]' },
-    });
-
     try {
       const response = await axios.get<{ total?: number; items?: unknown[] }>(
         `${this.baseUrl}/sell/marketplace/v1/item`,
@@ -188,12 +188,6 @@ export class EbayService {
         },
       );
 
-      console.log('eBay listings response:', {
-        total: response.data?.total,
-        count: response.data?.items?.length,
-        data: response.data,
-      });
-
       return response.data;
     } catch (error) {
       throw fromEbayError(error);
@@ -205,7 +199,11 @@ export class EbayService {
     try {
       const response = await axios.post<EbayTokenResponse>(
         `${this.baseUrl}/identity/v1/oauth2/token`,
-        `grant_type=authorization_code&code=${authorizationCode}&redirect_uri=${this.config.ruName}`,
+        new URLSearchParams({
+          grant_type: 'authorization_code',
+          code: authorizationCode,
+          redirect_uri: this.config.ruName,
+        }).toString(),
         {
           headers: {
             Authorization: this.basicAuthHeader(),

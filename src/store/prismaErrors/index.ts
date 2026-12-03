@@ -1,3 +1,5 @@
+import type { LogRedactor } from '../../errors';
+
 /** What survives of a Prisma error once redacted: never its message (it echoes the query arguments). */
 export interface RedactedPrismaError {
   name: string;
@@ -39,3 +41,7 @@ export class StoreError extends Error {
 export function toStoreError(operation: string, error: unknown): StoreError {
   return new StoreError(operation, redactPrismaError(error));
 }
+
+/** Log redactor for the serializer built in index.ts: a Prisma error is reduced to name + code. */
+export const redactPrismaLog: LogRedactor = (error) =>
+  isPrismaError(error) ? { ...redactPrismaError(error) } : undefined;

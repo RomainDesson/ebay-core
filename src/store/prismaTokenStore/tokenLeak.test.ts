@@ -8,6 +8,7 @@ import { createApp } from '../../http/app';
 import { EbayService } from '../../services/ebayService';
 import { PrismaTokenStore } from '.';
 
+const API_KEY = 'test-gateway-api-key-0123456789abcdef';
 const ACCOUNT_ID = '00000000-0000-4000-8000-000000000001';
 const ACCESS_MARKER = 'MARKER-ACCESS-123';
 const REFRESH_MARKER = 'MARKER-REFRESH-456';
@@ -93,7 +94,10 @@ describe('token leak through Prisma errors (OAuth callback)', () => {
       accountStore,
       accountId: ACCOUNT_ID,
     });
-    const app = createApp({ ebayService });
+    const app = createApp({
+      services: { ebayService },
+      http: { apiKey: API_KEY, rateLimit: { windowMs: 60_000, max: 1000 } },
+    });
     return request(app).get('/auth/ebay/callback?code=abc');
   };
 
