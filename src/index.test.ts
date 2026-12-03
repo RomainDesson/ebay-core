@@ -12,7 +12,7 @@ jest.mock('./services/ebayService', () => ({
 jest.mock('./store/prismaClient', () => ({ createPrismaClient: jest.fn() }));
 jest.mock('./crypto/tokenCipher', () => ({ createTokenCipher: jest.fn() }));
 jest.mock('./store/prismaTokenStore', () => ({ PrismaTokenStore: jest.fn() }));
-jest.mock('./store/defaultAccount', () => ({ ensureDefaultAccount: jest.fn() }));
+jest.mock('./store/prismaAccountStore', () => ({ PrismaAccountStore: jest.fn() }));
 
 const ACCOUNT_ID = '00000000-0000-4000-8000-000000000001';
 
@@ -40,6 +40,9 @@ interface Mocks {
   createPrismaClient: jest.Mock;
   createTokenCipher: jest.Mock;
   PrismaTokenStore: jest.Mock;
+  PrismaAccountStore: jest.Mock;
+  tokenStore: { get: jest.Mock; save: jest.Mock };
+  accountStore: { ensureDefaultAccount: jest.Mock; setStatus: jest.Mock };
   ensureDefaultAccount: jest.Mock;
   listen: jest.Mock;
   prisma: object;
@@ -68,8 +71,8 @@ const startServer = () => {
     const { PrismaTokenStore } = require('./store/prismaTokenStore') as {
       PrismaTokenStore: jest.Mock;
     };
-    const { ensureDefaultAccount } = require('./store/defaultAccount') as {
-      ensureDefaultAccount: jest.Mock;
+    const { PrismaAccountStore } = require('./store/prismaAccountStore') as {
+      PrismaAccountStore: jest.Mock;
     };
     const listen = jest.fn();
     const prisma = { kind: 'prisma' };
@@ -77,7 +80,14 @@ const startServer = () => {
     createApp.mockReturnValue({ listen });
     createPrismaClient.mockReturnValue(prisma);
     createTokenCipher.mockReturnValue(cipher);
-    ensureDefaultAccount.mockResolvedValue(ACCOUNT_ID);
+    const tokenStore = { get: jest.fn(), save: jest.fn() };
+    const accountStore = {
+      ensureDefaultAccount: jest.fn().mockResolvedValue(ACCOUNT_ID),
+      setStatus: jest.fn(),
+    };
+    const ensureDefaultAccount = accountStore.ensureDefaultAccount;
+    PrismaTokenStore.mockImplementation(() => tokenStore);
+    PrismaAccountStore.mockImplementation(() => accountStore);
     mocks = {
       env,
       createApp,
@@ -85,6 +95,9 @@ const startServer = () => {
       createPrismaClient,
       createTokenCipher,
       PrismaTokenStore,
+      PrismaAccountStore,
+      tokenStore,
+      accountStore,
       ensureDefaultAccount,
       listen,
       prisma,
@@ -140,27 +153,43 @@ describe('src/index (server bootstrap)', () => {
       expect(PrismaTokenStore).toHaveBeenCalledWith(prisma, cipher);
     });
 
+    it('should build the account store from the prisma client', async () => {
+      const { ready, PrismaAccountStore, prisma } = startServer();
+      await ready;
+
+      expect(PrismaAccountStore).toHaveBeenCalledTimes(1);
+      expect(PrismaAccountStore).toHaveBeenCalledWith(prisma);
+    });
+
     it('should ensure the default account exists with the marketplace and eBay scopes', async () => {
-      const { ready, ensureDefaultAccount, prisma } = startServer();
+      const { ready, ensureDefaultAccount } = startServer();
       await ready;
 
       expect(ensureDefaultAccount).toHaveBeenCalledTimes(1);
-      expect(ensureDefaultAccount).toHaveBeenCalledWith(prisma, {
+      expect(ensureDefaultAccount).toHaveBeenCalledWith({
         marketplaceId: 'EBAY_FR',
         scopes: ['scope-a', 'scope-b'],
       });
     });
 
-    it('should wire EbayService to the token store and the default account', async () => {
-      const { ready, EbayService, PrismaTokenStore } = startServer();
+    it('should wire EbayService to the token store, the account store and the default account', async () => {
+      const { ready, EbayService, tokenStore, accountStore } = startServer();
       await ready;
 
       expect(EbayService).toHaveBeenCalledTimes(1);
-      expect(EbayService).toHaveBeenCalledWith(
-        config.ebay,
-        PrismaTokenStore.mock.instances[0],
-        ACCOUNT_ID,
-      );
+      expect(EbayService).toHaveBeenCalledWith(config.ebay, {
+        tokenStore,
+        accountStore,
+        accountId: ACCOUNT_ID,
+      });
+    });
+
+    it('should never read the tokens at startup', async () => {
+      const { ready, tokenStore } = startServer();
+      await ready;
+
+      expect(tokenStore.get).not.toHaveBeenCalled();
+      expect(tokenStore.save).not.toHaveBeenCalled();
     });
 
     it('should use the account id returned by ensureDefaultAccount', async () => {
@@ -171,7 +200,7 @@ describe('src/index (server bootstrap)', () => {
       const { ready, EbayService } = startServer();
       await ready;
 
-      expect(EbayService.mock.calls[0][2]).toBe('another-account-id');
+      expect(EbayService.mock.calls[0][1].accountId).toBe('another-account-id');
     });
 
     it('should create the app with the service and listen on the configured port', async () => {
@@ -208,6 +237,30 @@ describe('src/index (server bootstrap)', () => {
       expect(EbayService).not.toHaveBeenCalled();
       expect(createApp).not.toHaveBeenCalled();
       expect(listen).not.toHaveBeenCalled();
+    });
+
+    it('should log the StoreError message and only strings', async () => {
+      const { StoreError } = jest.requireActual(
+        './store/prismaErrors',
+      ) as typeof import('./store/prismaErrors');
+      const failure = new StoreError('ensure default account', {
+        name: 'PrismaClientInitializationError',
+      });
+      setup = ({ env, ensureDefaultAccount }) => {
+        jest.mocked(env.loadConfig).mockReturnValue(config);
+        ensureDefaultAccount.mockRejectedValue(failure);
+      };
+
+      const { ready } = startServer();
+
+      await expect(ready).rejects.toBe(EXIT);
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('database'));
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining(failure.message));
+      for (const args of errorSpy.mock.calls) {
+        for (const arg of args) {
+          expect(typeof arg).toBe('string');
+        }
+      }
     });
   });
 

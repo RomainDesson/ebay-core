@@ -1,0 +1,137 @@
+import { randomBytes } from 'node:crypto';
+import axios from 'axios';
+import request from 'supertest';
+import type { EbayConfig } from '../../config/env';
+import { createTokenCipher } from '../../crypto/tokenCipher';
+import { Prisma } from '../../generated/prisma/client';
+import { createApp } from '../../http/app';
+import { EbayService } from '../../services/ebayService';
+import { PrismaTokenStore } from '.';
+
+const ACCOUNT_ID = '00000000-0000-4000-8000-000000000001';
+const ACCESS_MARKER = 'MARKER-ACCESS-123';
+const REFRESH_MARKER = 'MARKER-REFRESH-456';
+const MARKERS = [ACCESS_MARKER, REFRESH_MARKER];
+
+/** What Prisma puts in its messages: the failing call echoed with its arguments. */
+const ECHOED_CALL = `Invalid \`prisma.token.upsert()\` invocation:
+prisma.token.upsert({ create: { accessToken: "${ACCESS_MARKER}", refreshToken: "${REFRESH_MARKER}" } })`;
+
+const config: EbayConfig = {
+  appId: 'TestApp-1234567890',
+  certId: 'cert',
+  devId: 'dev',
+  sandbox: true,
+  marketplaceId: 'EBAY_FR',
+  ruName: 'Test-RuName',
+};
+
+/** Like a PrismaPromise: lazy, it only rejects once awaited (never an unhandled rejection). */
+const lazyRejection = (error: unknown): PromiseLike<never> => ({
+  // biome-ignore lint/suspicious/noThenProperty: mimics the lazy PrismaPromise thenable
+  then: (onFulfilled, onRejected) => Promise.reject(error).then(onFulfilled, onRejected),
+});
+
+/** The token upsert rejects with the given error, as Prisma would. */
+const createFakePrisma = (failure: Error) => {
+  const fake = {
+    token: {
+      upsert: jest.fn().mockReturnValue(lazyRejection(failure)),
+      findUnique: jest.fn().mockResolvedValue(null),
+    },
+  };
+  return fake as unknown as ConstructorParameters<typeof PrismaTokenStore>[0];
+};
+
+const createAccountStore = () => ({
+  ensureDefaultAccount: jest.fn().mockResolvedValue(ACCOUNT_ID),
+  setStatus: jest.fn().mockResolvedValue(undefined),
+});
+
+/** Deep, cycle-safe text dump of a value, including Error message, stack, cause and own props. */
+const serialize = (value: unknown, seen = new Set<unknown>()): string => {
+  if (typeof value === 'string') return value;
+  if (value === null || value === undefined) return String(value);
+  if (typeof value !== 'object' && typeof value !== 'function') return String(value);
+  if (seen.has(value)) return '';
+  seen.add(value);
+  const parts: string[] = [];
+  if (value instanceof Error) {
+    parts.push(value.name, value.message, String(value.stack), serialize(value.cause, seen));
+  }
+  for (const key of Object.getOwnPropertyNames(value)) {
+    parts.push(key, serialize((value as Record<string, unknown>)[key], seen));
+  }
+  return parts.join('\n');
+};
+
+describe('token leak through Prisma errors (OAuth callback)', () => {
+  let consoleSpies: jest.SpyInstance[];
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    consoleSpies = (['error', 'log', 'warn'] as const).map((method) =>
+      jest.spyOn(console, method).mockImplementation(() => {}),
+    );
+    jest.spyOn(axios, 'post').mockResolvedValue({
+      data: { access_token: ACCESS_MARKER, refresh_token: REFRESH_MARKER, expires_in: 7200 },
+    });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  const callCallback = async (failure: Error) => {
+    const store = new PrismaTokenStore(
+      createFakePrisma(failure),
+      createTokenCipher(randomBytes(32)),
+    );
+    const accountStore = createAccountStore();
+    const ebayService = new EbayService(config, {
+      tokenStore: store,
+      accountStore,
+      accountId: ACCOUNT_ID,
+    });
+    const app = createApp({ ebayService });
+    return request(app).get('/auth/ebay/callback?code=abc');
+  };
+
+  const expectNoMarkerAnywhere = (response: request.Response) => {
+    expect(response.status).toBeGreaterThanOrEqual(500);
+    expect(response.status).toBeLessThan(600);
+    for (const marker of MARKERS) {
+      expect(response.text).not.toContain(marker);
+    }
+    const logged = consoleSpies.flatMap((spy) =>
+      spy.mock.calls.flatMap((args: unknown[]) => args.map((arg) => serialize(arg))),
+    );
+    for (const text of logged) {
+      for (const marker of MARKERS) {
+        expect(text).not.toContain(marker);
+      }
+    }
+  };
+
+  it('should leak no token when the save fails with a PrismaClientValidationError', async () => {
+    const response = await callCallback(
+      new Prisma.PrismaClientValidationError(ECHOED_CALL, { clientVersion: '7.10.1' }),
+    );
+
+    expect(axios.post).toHaveBeenCalledTimes(1);
+    expectNoMarkerAnywhere(response);
+  });
+
+  it('should leak no token when the save fails with a PrismaClientKnownRequestError P2002', async () => {
+    const response = await callCallback(
+      new Prisma.PrismaClientKnownRequestError(ECHOED_CALL, {
+        code: 'P2002',
+        clientVersion: '7.10.1',
+        meta: { target: ['accountId'], accessToken: ACCESS_MARKER, refreshToken: REFRESH_MARKER },
+      }),
+    );
+
+    expect(axios.post).toHaveBeenCalledTimes(1);
+    expectNoMarkerAnywhere(response);
+  });
+});

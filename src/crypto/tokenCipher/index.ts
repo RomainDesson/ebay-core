@@ -14,9 +14,13 @@ export class TokenDecryptionError extends Error {
   }
 }
 
+/**
+ * `associatedData` (the account id) is authenticated but not encrypted: a payload only decrypts
+ * with the same value, so a token cannot be moved from one account to another.
+ */
 export interface TokenCipher {
-  encrypt(plaintext: string): string;
-  decrypt(payload: string): string;
+  encrypt(plaintext: string, associatedData: string): string;
+  decrypt(payload: string, associatedData: string): string;
 }
 
 /** Strict base64 decoding (Buffer.from silently skips invalid characters). */
@@ -28,7 +32,7 @@ const decodeBase64 = (value: string): Buffer => {
 
 /**
  * AES-256-GCM cipher; `key` must be 32 bytes. A random IV is drawn for each encryption.
- * Payload format: `v1:<iv base64>:<auth tag base64>:<ciphertext base64>`.
+ * The associated data is bound to the payload (AES-GCM AAD). Payload format: `v1:<iv base64>:<auth tag base64>:<ciphertext base64>`.
  */
 export function createTokenCipher(key: Buffer): TokenCipher {
   if (key.length !== KEY_BYTES) {
@@ -36,9 +40,10 @@ export function createTokenCipher(key: Buffer): TokenCipher {
   }
 
   return {
-    encrypt(plaintext) {
+    encrypt(plaintext, associatedData) {
       const iv = randomBytes(IV_BYTES);
       const cipher = createCipheriv(ALGORITHM, key, iv);
+      cipher.setAAD(Buffer.from(associatedData, 'utf8'));
       const ciphertext = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
       const tag = cipher.getAuthTag();
       return [VERSION, iv, tag, ciphertext]
@@ -46,13 +51,14 @@ export function createTokenCipher(key: Buffer): TokenCipher {
         .join(':');
     },
 
-    decrypt(payload) {
+    decrypt(payload, associatedData) {
       const parts = payload.split(':');
       if (parts.length !== 4 || parts[0] !== VERSION) throw new TokenDecryptionError();
       const [iv, tag, ciphertext] = parts.slice(1).map(decodeBase64);
       if (iv.length !== IV_BYTES || tag.length !== TAG_BYTES) throw new TokenDecryptionError();
       try {
         const decipher = createDecipheriv(ALGORITHM, key, iv);
+        decipher.setAAD(Buffer.from(associatedData, 'utf8'));
         decipher.setAuthTag(tag);
         return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
       } catch {

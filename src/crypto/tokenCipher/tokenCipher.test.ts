@@ -1,6 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import { createTokenCipher, TokenDecryptionError } from '.';
 
+const AAD = 'account-A';
+
 const split = (payload: string) => payload.split(':');
 
 /** Flips the first byte of the base64 part at `index` and returns the rebuilt payload. */
@@ -28,20 +30,20 @@ describe('createTokenCipher', () => {
   ])('should round-trip %s', (_label, plaintext) => {
     const cipher = createTokenCipher(key);
 
-    expect(cipher.decrypt(cipher.encrypt(plaintext))).toBe(plaintext);
+    expect(cipher.decrypt(cipher.encrypt(plaintext, AAD), AAD)).toBe(plaintext);
   });
 
   it('should decrypt with another cipher built from the same key', () => {
-    const payload = createTokenCipher(key).encrypt('secret');
+    const payload = createTokenCipher(key).encrypt('secret', AAD);
 
-    expect(createTokenCipher(Buffer.from(key)).decrypt(payload)).toBe('secret');
+    expect(createTokenCipher(Buffer.from(key)).decrypt(payload, AAD)).toBe('secret');
   });
 
   it('should produce a different payload for each encryption of the same text', () => {
     const cipher = createTokenCipher(key);
 
-    const first = cipher.encrypt('same-token');
-    const second = cipher.encrypt('same-token');
+    const first = cipher.encrypt('same-token', AAD);
+    const second = cipher.encrypt('same-token', AAD);
 
     expect(first).not.toBe(second);
     expect(split(first)[1]).not.toBe(split(second)[1]);
@@ -50,7 +52,7 @@ describe('createTokenCipher', () => {
   it('should produce a v1:<iv>:<tag>:<ciphertext> payload without the plaintext', () => {
     const plaintext = 'my-refresh-token-in-clear';
 
-    const payload = createTokenCipher(key).encrypt(plaintext);
+    const payload = createTokenCipher(key).encrypt(plaintext, AAD);
     const parts = split(payload);
 
     expect(payload.startsWith('v1:')).toBe(true);
@@ -69,17 +71,17 @@ describe('createTokenCipher', () => {
     ['ciphertext', 3],
   ])('should throw a TokenDecryptionError when the %s is altered', (_label, index) => {
     const cipher = createTokenCipher(key);
-    const payload = cipher.encrypt('secret-token');
+    const payload = cipher.encrypt('secret-token', AAD);
 
-    expect(() => cipher.decrypt(tamper(payload, index))).toThrow(TokenDecryptionError);
+    expect(() => cipher.decrypt(tamper(payload, index), AAD)).toThrow(TokenDecryptionError);
   });
 
   it('should throw a TokenDecryptionError when decrypting with another key', () => {
-    const payload = createTokenCipher(key).encrypt('secret-token');
+    const payload = createTokenCipher(key).encrypt('secret-token', AAD);
 
     let thrown: unknown;
     try {
-      createTokenCipher(randomBytes(32)).decrypt(payload);
+      createTokenCipher(randomBytes(32)).decrypt(payload, AAD);
     } catch (error) {
       thrown = error;
     }
@@ -90,11 +92,32 @@ describe('createTokenCipher', () => {
     expect((thrown as Error).message).not.toContain('secret-token');
   });
 
+  it('should throw a TokenDecryptionError when decrypting with another associated data', () => {
+    const cipher = createTokenCipher(key);
+    const payload = cipher.encrypt('secret-token', 'account-A');
+
+    expect(() => cipher.decrypt(payload, 'account-B')).toThrow(TokenDecryptionError);
+  });
+
+  it('should round-trip with the same associated data', () => {
+    const cipher = createTokenCipher(key);
+    const payload = cipher.encrypt('secret-token', 'account-B');
+
+    expect(cipher.decrypt(payload, 'account-B')).toBe('secret-token');
+  });
+
+  it('should throw a TokenDecryptionError when the associated data is empty instead of the original', () => {
+    const cipher = createTokenCipher(key);
+    const payload = cipher.encrypt('secret-token', 'account-A');
+
+    expect(() => cipher.decrypt(payload, '')).toThrow(TokenDecryptionError);
+  });
+
   describe('with a malformed payload', () => {
     let valid: string;
 
     beforeEach(() => {
-      valid = createTokenCipher(key).encrypt('secret-token');
+      valid = createTokenCipher(key).encrypt('secret-token', AAD);
     });
 
     it.each<[string, (payload: string) => string]>([
@@ -132,7 +155,7 @@ describe('createTokenCipher', () => {
     ])('should throw a TokenDecryptionError for %s', (_label, build) => {
       const cipher = createTokenCipher(key);
 
-      expect(() => cipher.decrypt(build(valid))).toThrow(TokenDecryptionError);
+      expect(() => cipher.decrypt(build(valid), AAD)).toThrow(TokenDecryptionError);
     });
   });
 

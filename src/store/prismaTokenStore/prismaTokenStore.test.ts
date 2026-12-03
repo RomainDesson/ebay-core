@@ -1,10 +1,46 @@
 import { randomBytes } from 'node:crypto';
 import { createTokenCipher, TokenDecryptionError } from '../../crypto/tokenCipher';
+import { Prisma } from '../../generated/prisma/client';
+import { StoreError } from '../prismaErrors';
 import type { AccountTokens } from '../tokenStore';
-import { PrismaTokenStore, type TokenStorePrisma } from '.';
+import { PrismaTokenStore } from '.';
+
+type StorePrisma = ConstructorParameters<typeof PrismaTokenStore>[0];
 
 const ACCOUNT_ID = '11111111-2222-4333-8444-555555555555';
+const OTHER_ACCOUNT_ID = '99999999-2222-4333-8444-555555555555';
 const REFRESH_TOKEN = 'v^1.1#i^1#refresh-token-in-clear';
+const ECHOED_CALL =
+  'Invalid `prisma.token.upsert()` invocation: { accessToken: "MARKER-ACCESS-123" }';
+
+/** Asserts that the thrown error carries nothing of the original message (message, JSON, own props). */
+const expectNoEcho = (error: Error) => {
+  expect(error.message).not.toContain('MARKER-ACCESS-123');
+  expect(String(error)).not.toContain('MARKER-ACCESS-123');
+  expect(String(error.stack)).not.toContain('MARKER-ACCESS-123');
+  expect(JSON.stringify(error)).not.toContain('MARKER-ACCESS-123');
+  for (const key of Object.getOwnPropertyNames(error)) {
+    const value = (error as unknown as Record<string, unknown>)[key];
+    expect(value).not.toBeInstanceOf(Error);
+    expect(JSON.stringify(value) ?? '').not.toContain('MARKER-ACCESS-123');
+  }
+};
+
+/** Runs the promise and returns the error it rejects with. */
+const rejectionOf = async (promise: Promise<unknown>): Promise<Error> => {
+  try {
+    await promise;
+  } catch (error) {
+    return error as Error;
+  }
+  throw new Error('expected the promise to reject');
+};
+
+/** Like a PrismaPromise: lazy, it only rejects once awaited (never an unhandled rejection). */
+const lazyRejection = (error: unknown): PromiseLike<never> => ({
+  // biome-ignore lint/suspicious/noThenProperty: mimics the lazy PrismaPromise thenable
+  then: (onFulfilled, onRejected) => Promise.reject(error).then(onFulfilled, onRejected),
+});
 
 const tokens = (overrides: Partial<AccountTokens> = {}): AccountTokens => ({
   accessToken: 'access-token',
@@ -14,20 +50,15 @@ const tokens = (overrides: Partial<AccountTokens> = {}): AccountTokens => ({
   ...overrides,
 });
 
+/** Only `token` is given: any access to `account` or `$transaction` would throw. */
 const createFakePrisma = () => {
-  const upsertResult = { kind: 'upsert-promise' };
-  const updateResult = { kind: 'update-promise' };
   const fake = {
     token: {
-      upsert: jest.fn().mockReturnValue(upsertResult),
+      upsert: jest.fn().mockResolvedValue({}),
       findUnique: jest.fn(),
     },
-    account: {
-      update: jest.fn().mockReturnValue(updateResult),
-    },
-    $transaction: jest.fn().mockResolvedValue([{}, {}]),
   };
-  return { fake, prisma: fake as unknown as TokenStorePrisma, upsertResult, updateResult };
+  return { fake, prisma: fake as unknown as StorePrisma };
 };
 
 /** Every string found (recursively) in the arguments of the given mock calls. */
@@ -36,6 +67,16 @@ const collectStrings = (value: unknown): string[] => {
   if (value instanceof Date || value === null || typeof value !== 'object') return [];
   return Object.values(value).flatMap(collectStrings);
 };
+
+const storedRow = (refreshTokenEncrypted: string, overrides: Record<string, unknown> = {}) => ({
+  accountId: ACCOUNT_ID,
+  accessToken: 'access-token',
+  accessTokenExpiresAt: new Date('2026-12-03T12:00:00.000Z'),
+  refreshTokenEncrypted,
+  refreshTokenExpiresAt: new Date('2028-06-03T12:00:00.000Z'),
+  updatedAt: new Date('2026-12-01T00:00:00.000Z'),
+  ...overrides,
+});
 
 describe('PrismaTokenStore', () => {
   let key: Buffer;
@@ -46,12 +87,13 @@ describe('PrismaTokenStore', () => {
   });
 
   describe('save', () => {
-    it('should upsert the token and mark the account connected in one transaction', async () => {
-      const { fake, prisma, upsertResult, updateResult } = createFakePrisma();
+    it('should only upsert the token of the account', async () => {
+      const { fake, prisma } = createFakePrisma();
       const store = new PrismaTokenStore(prisma, createTokenCipher(key));
 
       await expect(store.save(ACCOUNT_ID, tokens())).resolves.toBeUndefined();
 
+      expect(fake.token.findUnique).not.toHaveBeenCalled();
       expect(fake.token.upsert).toHaveBeenCalledTimes(1);
       expect(fake.token.upsert).toHaveBeenCalledWith({
         where: { accountId: ACCOUNT_ID },
@@ -69,15 +111,6 @@ describe('PrismaTokenStore', () => {
           refreshTokenExpiresAt: new Date('2028-06-03T12:00:00.000Z'),
         },
       });
-      expect(fake.account.update).toHaveBeenCalledTimes(1);
-      expect(fake.account.update).toHaveBeenCalledWith({
-        where: { id: ACCOUNT_ID },
-        data: { status: 'CONNECTED' },
-      });
-      expect(fake.$transaction).toHaveBeenCalledTimes(1);
-      expect(fake.$transaction).toHaveBeenCalledWith([upsertResult, updateResult]);
-      expect(fake.$transaction.mock.calls[0][0][0]).toBe(upsertResult);
-      expect(fake.$transaction.mock.calls[0][0][1]).toBe(updateResult);
     });
 
     it('should never send the refresh token in clear to prisma', async () => {
@@ -86,18 +119,25 @@ describe('PrismaTokenStore', () => {
 
       await new PrismaTokenStore(prisma, cipher).save(ACCOUNT_ID, tokens());
 
-      const allArgs = [
-        ...fake.token.upsert.mock.calls,
-        ...fake.account.update.mock.calls,
-        ...fake.$transaction.mock.calls,
-      ];
-      for (const text of collectStrings(allArgs)) {
+      for (const text of collectStrings(fake.token.upsert.mock.calls)) {
         expect(text).not.toContain(REFRESH_TOKEN);
       }
       const { create, update } = fake.token.upsert.mock.calls[0][0];
       expect(create.refreshTokenEncrypted).toMatch(/^v1:/);
-      expect(cipher.decrypt(create.refreshTokenEncrypted)).toBe(REFRESH_TOKEN);
-      expect(cipher.decrypt(update.refreshTokenEncrypted)).toBe(REFRESH_TOKEN);
+      expect(cipher.decrypt(create.refreshTokenEncrypted, ACCOUNT_ID)).toBe(REFRESH_TOKEN);
+      expect(cipher.decrypt(update.refreshTokenEncrypted, ACCOUNT_ID)).toBe(REFRESH_TOKEN);
+    });
+
+    it('should bind the encrypted refresh token to the account id', async () => {
+      const { fake, prisma } = createFakePrisma();
+      const cipher = createTokenCipher(key);
+
+      await new PrismaTokenStore(prisma, cipher).save(ACCOUNT_ID, tokens());
+
+      const { create } = fake.token.upsert.mock.calls[0][0];
+      expect(() => cipher.decrypt(create.refreshTokenEncrypted, OTHER_ACCOUNT_ID)).toThrow(
+        TokenDecryptionError,
+      );
     });
 
     it('should store a null refreshTokenExpiresAt as null', async () => {
@@ -113,14 +153,66 @@ describe('PrismaTokenStore', () => {
       expect(update.refreshTokenExpiresAt).toBeNull();
     });
 
-    it('should propagate a rejected transaction', async () => {
+    it('should reject with a redacted StoreError when the upsert rejects with a known request error', async () => {
       const { fake, prisma } = createFakePrisma();
-      const failure = new Error('database unreachable');
-      fake.$transaction.mockRejectedValue(failure);
+      fake.token.upsert.mockReturnValue(
+        lazyRejection(
+          new Prisma.PrismaClientKnownRequestError(ECHOED_CALL, {
+            code: 'P2003',
+            clientVersion: '7.10.1',
+            meta: { accessToken: 'MARKER-ACCESS-123' },
+          }),
+        ),
+      );
 
-      await expect(
+      const error = await rejectionOf(
         new PrismaTokenStore(prisma, createTokenCipher(key)).save(ACCOUNT_ID, tokens()),
-      ).rejects.toBe(failure);
+      );
+
+      expect(error).toBeInstanceOf(StoreError);
+      expect((error as StoreError).operation).toBe('save tokens');
+      expect((error as StoreError).prisma).toStrictEqual({
+        name: 'PrismaClientKnownRequestError',
+        code: 'P2003',
+      });
+      expect(error.message).toBe(
+        'Database operation failed: save tokens (PrismaClientKnownRequestError P2003)',
+      );
+      expectNoEcho(error);
+    });
+
+    it('should reject with a redacted StoreError when the upsert rejects with a validation error', async () => {
+      const { fake, prisma } = createFakePrisma();
+      fake.token.upsert.mockReturnValue(
+        lazyRejection(
+          new Prisma.PrismaClientValidationError(ECHOED_CALL, { clientVersion: '7.10.1' }),
+        ),
+      );
+
+      const error = await rejectionOf(
+        new PrismaTokenStore(prisma, createTokenCipher(key)).save(ACCOUNT_ID, tokens()),
+      );
+
+      expect(error).toBeInstanceOf(StoreError);
+      expect((error as StoreError).operation).toBe('save tokens');
+      expect((error as StoreError).prisma).toStrictEqual({ name: 'PrismaClientValidationError' });
+      expectNoEcho(error);
+    });
+
+    it('should reject with a StoreError when the upsert rejects with any other error', async () => {
+      const { fake, prisma } = createFakePrisma();
+      fake.token.upsert.mockReturnValue(
+        lazyRejection(new Error(`database unreachable ${ECHOED_CALL}`)),
+      );
+
+      const error = await rejectionOf(
+        new PrismaTokenStore(prisma, createTokenCipher(key)).save(ACCOUNT_ID, tokens()),
+      );
+
+      expect(error).toBeInstanceOf(StoreError);
+      expect((error as StoreError).operation).toBe('save tokens');
+      expect((error as StoreError).prisma).toStrictEqual({ name: 'Error' });
+      expectNoEcho(error);
     });
   });
 
@@ -139,14 +231,7 @@ describe('PrismaTokenStore', () => {
     it('should return exactly the stored tokens with the refresh token decrypted', async () => {
       const { fake, prisma } = createFakePrisma();
       const cipher = createTokenCipher(key);
-      fake.token.findUnique.mockResolvedValue({
-        accountId: ACCOUNT_ID,
-        accessToken: 'access-token',
-        accessTokenExpiresAt: new Date('2026-12-03T12:00:00.000Z'),
-        refreshTokenEncrypted: cipher.encrypt(REFRESH_TOKEN),
-        refreshTokenExpiresAt: new Date('2028-06-03T12:00:00.000Z'),
-        updatedAt: new Date('2026-12-01T00:00:00.000Z'),
-      });
+      fake.token.findUnique.mockResolvedValue(storedRow(cipher.encrypt(REFRESH_TOKEN, ACCOUNT_ID)));
 
       const result = await new PrismaTokenStore(prisma, cipher).get(ACCOUNT_ID);
 
@@ -156,14 +241,9 @@ describe('PrismaTokenStore', () => {
     it('should return a null refreshTokenExpiresAt as null', async () => {
       const { fake, prisma } = createFakePrisma();
       const cipher = createTokenCipher(key);
-      fake.token.findUnique.mockResolvedValue({
-        accountId: ACCOUNT_ID,
-        accessToken: 'access-token',
-        accessTokenExpiresAt: new Date('2026-12-03T12:00:00.000Z'),
-        refreshTokenEncrypted: cipher.encrypt(REFRESH_TOKEN),
-        refreshTokenExpiresAt: null,
-        updatedAt: new Date('2026-12-01T00:00:00.000Z'),
-      });
+      fake.token.findUnique.mockResolvedValue(
+        storedRow(cipher.encrypt(REFRESH_TOKEN, ACCOUNT_ID), { refreshTokenExpiresAt: null }),
+      );
 
       const result = await new PrismaTokenStore(prisma, cipher).get(ACCOUNT_ID);
 
@@ -182,20 +262,53 @@ describe('PrismaTokenStore', () => {
       await expect(store.get(ACCOUNT_ID)).resolves.toStrictEqual(tokens());
     });
 
-    it('should reject with a TokenDecryptionError when the row was encrypted with another key', async () => {
+    it('should reject with a redacted StoreError when findUnique rejects', async () => {
       const { fake, prisma } = createFakePrisma();
-      fake.token.findUnique.mockResolvedValue({
-        accountId: ACCOUNT_ID,
-        accessToken: 'access-token',
-        accessTokenExpiresAt: new Date('2026-12-03T12:00:00.000Z'),
-        refreshTokenEncrypted: createTokenCipher(randomBytes(32)).encrypt(REFRESH_TOKEN),
-        refreshTokenExpiresAt: null,
-        updatedAt: new Date('2026-12-01T00:00:00.000Z'),
-      });
+      fake.token.findUnique.mockRejectedValue(
+        new Prisma.PrismaClientKnownRequestError(ECHOED_CALL, {
+          code: 'P1001',
+          clientVersion: '7.10.1',
+        }),
+      );
 
-      await expect(
+      const error = await rejectionOf(
         new PrismaTokenStore(prisma, createTokenCipher(key)).get(ACCOUNT_ID),
-      ).rejects.toBeInstanceOf(TokenDecryptionError);
+      );
+
+      expect(error).toBeInstanceOf(StoreError);
+      expect((error as StoreError).operation).toBe('get tokens');
+      expect((error as StoreError).prisma).toStrictEqual({
+        name: 'PrismaClientKnownRequestError',
+        code: 'P1001',
+      });
+      expectNoEcho(error);
+    });
+
+    it('should reject with a TokenDecryptionError, not a StoreError, when the row was encrypted with another key', async () => {
+      const { fake, prisma } = createFakePrisma();
+      fake.token.findUnique.mockResolvedValue(
+        storedRow(createTokenCipher(randomBytes(32)).encrypt(REFRESH_TOKEN, ACCOUNT_ID)),
+      );
+
+      const error = await rejectionOf(
+        new PrismaTokenStore(prisma, createTokenCipher(key)).get(ACCOUNT_ID),
+      );
+
+      expect(error).toBeInstanceOf(TokenDecryptionError);
+      expect(error).not.toBeInstanceOf(StoreError);
+    });
+
+    it('should reject with a TokenDecryptionError when the row was encrypted for another account', async () => {
+      const { fake, prisma } = createFakePrisma();
+      const cipher = createTokenCipher(key);
+      fake.token.findUnique.mockResolvedValue(
+        storedRow(cipher.encrypt(REFRESH_TOKEN, OTHER_ACCOUNT_ID)),
+      );
+
+      const error = await rejectionOf(new PrismaTokenStore(prisma, cipher).get(ACCOUNT_ID));
+
+      expect(error).toBeInstanceOf(TokenDecryptionError);
+      expect(error).not.toBeInstanceOf(StoreError);
     });
   });
 });

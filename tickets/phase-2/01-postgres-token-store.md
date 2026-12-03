@@ -28,7 +28,10 @@ Remplacer le stockage fichier (`tokens.json`, effacé à chaque déploiement Rai
 
 - **Tests du `TokenStore` : Prisma mocké** (faux client `jest.fn`) avec le vrai chiffrement, pour garder `npm test` sans base. La base réelle a été vérifiée à la main (`db:up`, `db:migrate`, démarrage, sauvegarde puis redémarrage).
 - Client Prisma 7 (`prisma-client`) généré dans `src/generated/prisma` (ignoré par git, regénéré par `postinstall`), avec l'adaptateur `@prisma/adapter-pg`. `prisma.config.ts` sert uniquement à la CLI Prisma.
-- Compte par défaut à id fixe `00000000-0000-4000-8000-000000000001` (label `default`), créé au démarrage s'il manque ; l'ancien flux OAuth y rattache ses tokens. `TokenStore.save` passe le compte en `CONNECTED`.
-- Format chiffré : `v1:<iv>:<tag>:<texte chiffré>` (base64), IV aléatoire de 12 octets.
+- Compte par défaut à id fixe `00000000-0000-4000-8000-000000000001` (label `default`), créé au démarrage s'il manque ; l'ancien flux OAuth y rattache ses tokens.
+- `TokenStore` ne gère que les tokens ; les statuts passent par `AccountStore` (`ensureDefaultAccount`, `setStatus`). Après l'OAuth, `EbayService` sauvegarde les tokens puis passe le compte en `CONNECTED`. Pour p2-02 : prévoir `connect(accountId, tokens, identity)` en une transaction.
+- Format chiffré : `v1:<iv>:<tag>:<texte chiffré>` (base64), IV aléatoire de 12 octets, `accountId` en donnée authentifiée (AAD) : un token chiffré pour un compte ne se déchiffre pas pour un autre.
+- Tokens chargés à la demande (premier appel eBay), jamais au démarrage. Un token illisible (clé changée, ligne altérée) n'affecte que son compte, qui répond `EBAY_AUTH_REQUIRED`. Conséquence : `/status` indique `hasToken: false` tant qu'aucun appel n'a chargé les tokens.
+- Erreurs Prisma expurgées dans `store/prismaErrors` (`StoreError` : nom + code P20xx, jamais le message, qui recopie les arguments de l'appel).
 - Le refresh grant eBay ne renvoie en général pas de nouveau refresh token : l'ancien (et son expiration) est conservé.
 - Reste pour le ticket 05 : `TokenStorage`, `STORAGE_PATH` et `tokens.json` existent encore mais ne sont plus utilisés.

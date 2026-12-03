@@ -1,46 +1,49 @@
 import type { TokenCipher } from '../../crypto/tokenCipher';
 import type { PrismaClient } from '../../generated/prisma/client';
-import { AccountStatus } from '../../generated/prisma/enums';
+import { toStoreError } from '../prismaErrors';
 import type { AccountTokens, TokenStore } from '../tokenStore';
 
-/** Subset of the Prisma client used by the store (easy to mock in tests). */
-export type TokenStorePrisma = Pick<PrismaClient, '$transaction' | 'token' | 'account'>;
-
-/** Postgres token store; the refresh token is only ever stored encrypted. */
+/**
+ * Postgres token store. The refresh token is only ever stored encrypted, bound to its account id
+ * (AES-GCM associated data). Database errors come out as redacted StoreErrors.
+ */
 export class PrismaTokenStore implements TokenStore {
   constructor(
-    private readonly prisma: TokenStorePrisma,
+    private readonly prisma: Pick<PrismaClient, 'token'>,
     private readonly cipher: TokenCipher,
   ) {}
 
-  /** Saves the tokens and marks the account CONNECTED, in one transaction. */
   async save(accountId: string, tokens: AccountTokens): Promise<void> {
     const data = {
       accessToken: tokens.accessToken,
       accessTokenExpiresAt: tokens.accessTokenExpiresAt,
-      refreshTokenEncrypted: this.cipher.encrypt(tokens.refreshToken),
+      refreshTokenEncrypted: this.cipher.encrypt(tokens.refreshToken, accountId),
       refreshTokenExpiresAt: tokens.refreshTokenExpiresAt,
     };
-    await this.prisma.$transaction([
-      this.prisma.token.upsert({
+    try {
+      await this.prisma.token.upsert({
         where: { accountId },
         create: { accountId, ...data },
         update: data,
-      }),
-      this.prisma.account.update({
-        where: { id: accountId },
-        data: { status: AccountStatus.CONNECTED },
-      }),
-    ]);
+      });
+    } catch (error) {
+      throw toStoreError('save tokens', error);
+    }
   }
 
+  /** Rejects with TokenDecryptionError when the stored refresh token cannot be decrypted. */
   async get(accountId: string): Promise<AccountTokens | null> {
-    const row = await this.prisma.token.findUnique({ where: { accountId } });
+    let row: Awaited<ReturnType<typeof this.prisma.token.findUnique>>;
+    try {
+      row = await this.prisma.token.findUnique({ where: { accountId } });
+    } catch (error) {
+      throw toStoreError('get tokens', error);
+    }
     if (!row) return null;
     return {
       accessToken: row.accessToken,
       accessTokenExpiresAt: row.accessTokenExpiresAt,
-      refreshToken: this.cipher.decrypt(row.refreshTokenEncrypted),
+      refreshToken: this.cipher.decrypt(row.refreshTokenEncrypted, accountId),
       refreshTokenExpiresAt: row.refreshTokenExpiresAt,
     };
   }

@@ -1,6 +1,8 @@
 import axios from 'axios';
 import type { EbayConfig } from '../../config/env';
+import { TokenDecryptionError } from '../../crypto/tokenCipher';
 import { AppError, fromEbayError } from '../../errors';
+import type { AccountStore } from '../../store/accountStore';
 import type { TokenStore } from '../../store/tokenStore';
 
 interface EbayTokenResponse {
@@ -27,6 +29,13 @@ export interface InitialTokens {
 /** Access tokens are considered expired 5 minutes before eBay's deadline. */
 const EXPIRY_MARGIN_MS = 5 * 60 * 1000;
 
+export interface EbayServiceDependencies {
+  tokenStore: TokenStore;
+  accountStore: AccountStore;
+  /** Seller account whose tokens this service uses. */
+  accountId: string;
+}
+
 const authRequired = (cause?: unknown) =>
   new AppError('EBAY_AUTH_REQUIRED', 401, 'eBay authentication required', { cause });
 
@@ -34,26 +43,43 @@ export class EbayService {
   readonly config: EbayConfig;
   readonly baseUrl: string;
   private readonly tokenStore: TokenStore;
+  private readonly accountStore: AccountStore;
   private readonly accountId: string;
+  /** Tokens are read from the store on first use, never at startup. */
+  private tokensLoaded = false;
 
   accessToken: string | null = null;
   refreshToken: string | null = null;
   tokenExpiration: number | null = null;
   private refreshTokenExpiresAt: Date | null = null;
 
-  constructor(config: EbayConfig, tokenStore: TokenStore, accountId: string) {
+  constructor(
+    config: EbayConfig,
+    { tokenStore, accountStore, accountId }: EbayServiceDependencies,
+  ) {
     this.config = config;
     this.tokenStore = tokenStore;
+    this.accountStore = accountStore;
     this.accountId = accountId;
     this.baseUrl = this.config.sandbox ? 'https://api.sandbox.ebay.com' : 'https://api.ebay.com';
-
-    // Not awaited on purpose for now (behavior kept as is, fixed in ticket 04).
-    void this.loadTokens();
   }
 
   // Token management
+  /**
+   * Reads the account tokens from the store. Unreadable tokens (key changed, row altered) only
+   * disable this account: it then answers EBAY_AUTH_REQUIRED. Other store errors propagate and the
+   * next call retries.
+   */
   async loadTokens(): Promise<void> {
-    const savedTokens = await this.tokenStore.get(this.accountId);
+    let savedTokens: Awaited<ReturnType<TokenStore['get']>>;
+    try {
+      savedTokens = await this.tokenStore.get(this.accountId);
+    } catch (error) {
+      if (!(error instanceof TokenDecryptionError)) throw error;
+      console.warn(`Unreadable tokens for account ${this.accountId}: re-authorization required`);
+      savedTokens = null;
+    }
+    this.tokensLoaded = true;
     if (savedTokens) {
       this.accessToken = savedTokens.accessToken;
       this.refreshToken = savedTokens.refreshToken;
@@ -82,6 +108,7 @@ export class EbayService {
     }
     this.accessToken = data.access_token;
     this.tokenExpiration = accessTokenExpiresAt.getTime() - EXPIRY_MARGIN_MS;
+    this.tokensLoaded = true;
 
     await this.tokenStore.save(this.accountId, {
       accessToken: this.accessToken,
@@ -120,6 +147,7 @@ export class EbayService {
   }
 
   async ensureValidToken(): Promise<string> {
+    if (!this.tokensLoaded) await this.loadTokens();
     if (!this.accessToken || !this.refreshToken) {
       throw authRequired();
     }
@@ -192,6 +220,7 @@ export class EbayService {
     }
 
     await this.storeTokens(data);
+    await this.accountStore.setStatus(this.accountId, 'CONNECTED');
 
     return {
       accessToken: this.accessToken,

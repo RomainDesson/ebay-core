@@ -1,6 +1,9 @@
 import axios, { AxiosError, AxiosHeaders, type InternalAxiosRequestConfig } from 'axios';
 import type { EbayConfig } from '../../config/env';
+import { TokenDecryptionError } from '../../crypto/tokenCipher';
 import { AppError } from '../../errors';
+import type { AccountStore } from '../../store/accountStore';
+import { StoreError } from '../../store/prismaErrors';
 import type { AccountTokens, TokenStore } from '../../store/tokenStore';
 import { EBAY_SCOPES, EbayService } from '.';
 
@@ -56,11 +59,27 @@ const makeStore = (tokens: AccountTokens | null = null): jest.Mocked<TokenStore>
   save: jest.fn().mockResolvedValue(undefined),
 });
 
-/** Builds the service and waits for the (not awaited) initial token load. */
+const makeAccountStore = (): jest.Mocked<AccountStore> => ({
+  ensureDefaultAccount: jest.fn().mockResolvedValue(ACCOUNT_ID),
+  setStatus: jest.fn().mockResolvedValue(undefined),
+});
+
+/** Builds the service without loading anything (tokens are loaded lazily). */
+const makeLazyService = (store = makeStore(), serviceConfig = config) => {
+  const accountStore = makeAccountStore();
+  const service = new EbayService(serviceConfig, {
+    tokenStore: store,
+    accountStore,
+    accountId: ACCOUNT_ID,
+  });
+  return { service, store, accountStore };
+};
+
+/** Builds the service and loads its tokens explicitly. */
 const makeService = async (store = makeStore(), serviceConfig = config) => {
-  const service = new EbayService(serviceConfig, store, ACCOUNT_ID);
-  await service.loadTokens();
-  return { service, store };
+  const built = makeLazyService(store, serviceConfig);
+  await built.service.loadTokens();
+  return built;
 };
 
 const withValidTokens = (service: EbayService) => {
@@ -102,11 +121,13 @@ const freezeTime = () => {
 describe('EbayService', () => {
   let getSpy: jest.SpyInstance;
   let postSpy: jest.SpyInstance;
+  let warnSpy: jest.SpyInstance;
 
   beforeEach(() => {
     jest.clearAllMocks();
     jest.spyOn(console, 'log').mockImplementation(() => {});
     jest.spyOn(console, 'error').mockImplementation(() => {});
+    warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
     getSpy = jest.spyOn(axios, 'get').mockRejectedValue(new Error('unexpected axios.get'));
     postSpy = jest.spyOn(axios, 'post').mockRejectedValue(new Error('unexpected axios.post'));
   });
@@ -448,19 +469,17 @@ describe('EbayService', () => {
   describe('loadTokens', () => {
     freezeTime();
 
-    it('should load the tokens of its account from the store on construction', () => {
-      const store = makeStore(storedTokens());
+    it('should not touch the stores on construction', () => {
+      const { store, accountStore } = makeLazyService(makeStore(storedTokens()));
 
-      new EbayService(config, store, ACCOUNT_ID);
-
-      expect(store.get).toHaveBeenCalledTimes(1);
-      expect(store.get).toHaveBeenCalledWith(ACCOUNT_ID);
+      expect(store.get).not.toHaveBeenCalled();
+      expect(store.save).not.toHaveBeenCalled();
+      expect(accountStore.ensureDefaultAccount).not.toHaveBeenCalled();
+      expect(accountStore.setStatus).not.toHaveBeenCalled();
     });
 
     it('should restore the saved tokens with a 5-minute expiry margin', async () => {
-      const store = makeStore();
-      const service = new EbayService(config, store, ACCOUNT_ID);
-      store.get.mockResolvedValue(storedTokens());
+      const { service, store } = makeLazyService(makeStore(storedTokens()));
 
       await service.loadTokens();
 
@@ -476,6 +495,155 @@ describe('EbayService', () => {
       expect(service.accessToken).toBeNull();
       expect(service.refreshToken).toBeNull();
       expect(service.tokenExpiration).toBeNull();
+    });
+  });
+
+  describe('lazy token loading', () => {
+    freezeTime();
+
+    it('should load the tokens of its account on the first ensureValidToken', async () => {
+      const { service, store } = makeLazyService(makeStore(storedTokens()));
+
+      await expect(service.ensureValidToken()).resolves.toBe('stored-access');
+
+      expect(store.get).toHaveBeenCalledTimes(1);
+      expect(store.get).toHaveBeenCalledWith(ACCOUNT_ID);
+    });
+
+    it('should not load the tokens again after a successful load', async () => {
+      const { service, store } = makeLazyService(makeStore(storedTokens()));
+
+      await service.ensureValidToken();
+      await service.ensureValidToken();
+
+      expect(store.get).toHaveBeenCalledTimes(1);
+    });
+
+    it('should not load again after a successful load that found no tokens', async () => {
+      const { service, store } = makeLazyService(makeStore(null));
+
+      await captureAppError(service.ensureValidToken());
+      const error = await captureAppError(service.ensureValidToken());
+
+      expect(error.code).toBe('EBAY_AUTH_REQUIRED');
+      expect(store.get).toHaveBeenCalledTimes(1);
+    });
+
+    it('should not load again after an explicit loadTokens', async () => {
+      const { service, store } = await makeService(makeStore(storedTokens()));
+
+      await expect(service.ensureValidToken()).resolves.toBe('stored-access');
+
+      expect(store.get).toHaveBeenCalledTimes(1);
+    });
+
+    it('should load the tokens before fetching the listings', async () => {
+      const { service, store } = makeLazyService(makeStore(storedTokens()));
+      getSpy.mockResolvedValue({ data: { total: 0 } });
+
+      await expect(service.getActiveListings()).resolves.toEqual({ total: 0 });
+
+      expect(store.get).toHaveBeenCalledWith(ACCOUNT_ID);
+      expect(getSpy.mock.calls[0][1].headers.Authorization).toBe('Bearer stored-access');
+    });
+
+    it('should propagate a store error as is and retry the load on the next call', async () => {
+      const store = makeStore();
+      const storeError = new StoreError('get tokens', { name: 'PrismaClientInitializationError' });
+      store.get.mockRejectedValueOnce(storeError).mockResolvedValueOnce(storedTokens());
+      const { service } = makeLazyService(store);
+
+      await expect(service.ensureValidToken()).rejects.toBe(storeError);
+      await expect(service.ensureValidToken()).resolves.toBe('stored-access');
+
+      expect(store.get).toHaveBeenCalledTimes(2);
+    });
+
+    it('should propagate a store error from getActiveListings without calling eBay', async () => {
+      const store = makeStore();
+      const storeError = new StoreError('get tokens', { name: 'PrismaClientInitializationError' });
+      store.get.mockRejectedValue(storeError);
+      const { service } = makeLazyService(store);
+
+      await expect(service.getActiveListings()).rejects.toBe(storeError);
+      expect(getSpy).not.toHaveBeenCalled();
+    });
+
+    describe('when the stored tokens cannot be decrypted', () => {
+      const unreadableStore = () => {
+        const store = makeStore();
+        store.get.mockRejectedValue(new TokenDecryptionError());
+        return store;
+      };
+
+      it('should reject ensureValidToken with EBAY_AUTH_REQUIRED / 401', async () => {
+        const { service } = makeLazyService(unreadableStore());
+
+        const error = await captureAppError(service.ensureValidToken());
+
+        expect(error.code).toBe('EBAY_AUTH_REQUIRED');
+        expect(error.status).toBe(401);
+        expect(service.accessToken).toBeNull();
+        expect(service.refreshToken).toBeNull();
+        expect(service.tokenExpiration).toBeNull();
+      });
+
+      it('should warn with strings only, naming the account', async () => {
+        const { service } = makeLazyService(unreadableStore());
+
+        await captureAppError(service.ensureValidToken());
+
+        expect(warnSpy).toHaveBeenCalled();
+        const args = warnSpy.mock.calls.flat();
+        for (const arg of args) {
+          expect(typeof arg).toBe('string');
+        }
+        expect(args.join(' ')).toContain(ACCOUNT_ID);
+      });
+
+      it('should count as loaded and not retry', async () => {
+        const store = unreadableStore();
+        const { service } = makeLazyService(store);
+
+        await captureAppError(service.ensureValidToken());
+        const error = await captureAppError(service.ensureValidToken());
+
+        expect(error.code).toBe('EBAY_AUTH_REQUIRED');
+        expect(store.get).toHaveBeenCalledTimes(1);
+      });
+
+      it('should resolve loadTokens and leave the tokens empty', async () => {
+        const store = unreadableStore();
+        const { service } = makeLazyService(store);
+
+        await expect(service.loadTokens()).resolves.toBeUndefined();
+
+        expect(service.accessToken).toBeNull();
+        expect(service.refreshToken).toBeNull();
+        expect(warnSpy).toHaveBeenCalled();
+        await captureAppError(service.ensureValidToken());
+        expect(store.get).toHaveBeenCalledTimes(1);
+      });
+
+      it('should reject getActiveListings with EBAY_AUTH_REQUIRED without calling eBay', async () => {
+        const { service } = makeLazyService(unreadableStore());
+
+        const error = await captureAppError(service.getActiveListings());
+
+        expect(error.code).toBe('EBAY_AUTH_REQUIRED');
+        expect(error.status).toBe(401);
+        expect(getSpy).not.toHaveBeenCalled();
+      });
+    });
+
+    it('should reject loadTokens with a store error as is', async () => {
+      const store = makeStore();
+      const storeError = new StoreError('get tokens', { name: 'PrismaClientInitializationError' });
+      store.get.mockRejectedValue(storeError);
+      const { service } = makeLazyService(store);
+
+      await expect(service.loadTokens()).rejects.toBe(storeError);
+      expect(warnSpy).not.toHaveBeenCalled();
     });
   });
 
@@ -544,6 +712,38 @@ describe('EbayService', () => {
       store.save.mockRejectedValue(storeError);
 
       await expect(service.getInitialTokens('auth-code')).rejects.toBe(storeError);
+    });
+
+    it('should mark the account connected once the tokens are saved', async () => {
+      const { service, store, accountStore } = await makeService();
+      postSpy.mockResolvedValue(tokenResponse());
+
+      await service.getInitialTokens('auth-code');
+
+      expect(accountStore.setStatus).toHaveBeenCalledTimes(1);
+      expect(accountStore.setStatus).toHaveBeenCalledWith(ACCOUNT_ID, 'CONNECTED');
+      expect(store.save.mock.invocationCallOrder[0]).toBeLessThan(
+        accountStore.setStatus.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('should not mark the account connected when the tokens cannot be saved', async () => {
+      const { service, store, accountStore } = await makeService();
+      postSpy.mockResolvedValue(tokenResponse());
+      store.save.mockRejectedValue(new StoreError('save tokens', { name: 'Error' }));
+
+      await expect(service.getInitialTokens('auth-code')).rejects.toBeInstanceOf(StoreError);
+      expect(accountStore.setStatus).not.toHaveBeenCalled();
+    });
+
+    it('should count the obtained tokens as loaded', async () => {
+      const { service, store } = makeLazyService(makeStore(storedTokens()));
+      postSpy.mockResolvedValue(tokenResponse());
+
+      await service.getInitialTokens('auth-code');
+
+      await expect(service.ensureValidToken()).resolves.toBe('new-access');
+      expect(store.get).not.toHaveBeenCalled();
     });
   });
 });
