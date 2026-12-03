@@ -17,7 +17,7 @@ npm run dev
 | `npm run dev` | Serveur en watch (tsx) |
 | `npm run build` | Compile TypeScript → `dist/` |
 | `npm start` | Lance `dist/index.js` (Railway : `build` est exécuté avant) |
-| `npm test` | Tests Jest (ts-jest + supertest) |
+| `npm test` | Tests Jest (swc + supertest), sans vérification de types |
 | `npm run typecheck` | Vérification des types (`tsc --noEmit`) |
 | `npm run lint` / `npm run format` | Biome (lint + format) |
 

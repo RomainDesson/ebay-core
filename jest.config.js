@@ -1,10 +1,20 @@
 /** @type {import('jest').Config} */
 module.exports = {
-  preset: 'ts-jest',
   // HTTP server tests (supertest) need Node, not jsdom.
   testEnvironment: 'node',
   roots: ['<rootDir>/src'],
   testMatch: ['**/__tests__/**/*.ts', '**/*.test.ts'],
+  // TypeScript 7 has no JS API, so ts-jest cannot run: swc only transpiles,
+  // type checking is done by `npm run typecheck` (tsc).
+  transform: {
+    '^.+\\.ts$': [
+      '@swc/jest',
+      {
+        jsc: { parser: { syntax: 'typescript' }, target: 'es2022' },
+        module: { type: 'commonjs' },
+      },
+    ],
+  },
   moduleNameMapper: {
     '^@/(.*)$': '<rootDir>/src/$1',
   },
