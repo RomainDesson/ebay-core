@@ -3,6 +3,26 @@ import { z } from 'zod';
 
 const requiredString = z.string().min(1, 'obligatoire, ne doit pas être vide');
 
+const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
+const ENCRYPTION_KEY_BYTES = 32;
+
+// One issue per variable: each check runs only if the previous one passed.
+const requiredStringFirst = z
+  .string()
+  .min(1, { error: 'obligatoire, ne doit pas être vide', abort: true });
+
+const databaseUrl = requiredStringFirst.refine((value) => /^postgres(ql)?:\/\//.test(value), {
+  error: 'doit être une URL postgres:// ou postgresql://',
+  abort: true,
+});
+
+const tokenEncryptionKey = requiredStringFirst
+  .refine((value) => BASE64.test(value), { error: 'doit être encodée en base64', abort: true })
+  .transform((value) => Buffer.from(value, 'base64'))
+  .refine((key) => key.length === ENCRYPTION_KEY_BYTES, {
+    error: `doit faire ${ENCRYPTION_KEY_BYTES} octets une fois décodée du base64`,
+  });
+
 const envSchema = z.object({
   EBAY_APP_ID: requiredString,
   EBAY_CERT_ID: requiredString,
@@ -18,6 +38,8 @@ const envSchema = z.object({
     .default('3000')
     .transform(Number),
   STORAGE_PATH: z.string().optional(),
+  DATABASE_URL: databaseUrl,
+  TOKEN_ENCRYPTION_KEY: tokenEncryptionKey,
 });
 
 export interface EbayConfig {
@@ -32,6 +54,9 @@ export interface EbayConfig {
 export interface AppConfig {
   port: number;
   storagePath: string | undefined;
+  databaseUrl: string;
+  /** 32-byte AES-256-GCM key encrypting the refresh tokens. */
+  tokenEncryptionKey: Buffer;
   ebay: EbayConfig;
 }
 
@@ -58,6 +83,8 @@ export function parseConfig(env: Record<string, string | undefined>): AppConfig 
   return {
     port: vars.PORT,
     storagePath: vars.STORAGE_PATH,
+    databaseUrl: vars.DATABASE_URL,
+    tokenEncryptionKey: vars.TOKEN_ENCRYPTION_KEY,
     ebay: {
       appId: vars.EBAY_APP_ID,
       certId: vars.EBAY_CERT_ID,

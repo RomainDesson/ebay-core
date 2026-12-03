@@ -4,6 +4,8 @@ import { ConfigError, loadConfig, parseConfig } from '.';
 // Never read the real .env file from tests.
 jest.mock('dotenv');
 
+const VALID_KEY = Buffer.alloc(32, 7);
+
 const validEnv = (overrides: Record<string, string | undefined> = {}) => ({
   EBAY_APP_ID: 'App-123',
   EBAY_CERT_ID: 'Cert-456',
@@ -13,6 +15,8 @@ const validEnv = (overrides: Record<string, string | undefined> = {}) => ({
   EBAY_MARKETPLACE_ID: 'EBAY_DE',
   PORT: '8080',
   STORAGE_PATH: '/data',
+  DATABASE_URL: 'postgresql://ebay:secret@localhost:5432/ebay_core',
+  TOKEN_ENCRYPTION_KEY: VALID_KEY.toString('base64'),
   ...overrides,
 });
 
@@ -33,6 +37,8 @@ const REQUIRED_VARS = [
   'EBAY_DEV_ID',
   'EBAY_RUNAME',
   'EBAY_SANDBOX',
+  'DATABASE_URL',
+  'TOKEN_ENCRYPTION_KEY',
 ] as const;
 
 describe('parseConfig', () => {
@@ -44,6 +50,8 @@ describe('parseConfig', () => {
     expect(parseConfig(validEnv())).toEqual({
       port: 8080,
       storagePath: '/data',
+      databaseUrl: 'postgresql://ebay:secret@localhost:5432/ebay_core',
+      tokenEncryptionKey: VALID_KEY,
       ebay: {
         appId: 'App-123',
         certId: 'Cert-456',
@@ -117,6 +125,63 @@ describe('parseConfig', () => {
     expect(error.issues).toHaveLength(1);
     expect(error.issues[0]).toContain('PORT');
     expect(error.message).toContain('PORT');
+  });
+
+  it.each([
+    'postgres://ebay:secret@db:5432/ebay_core',
+    'postgresql://ebay:secret@localhost:5432/ebay_core?schema=public',
+  ])('should accept DATABASE_URL=%p', (value) => {
+    expect(parseConfig(validEnv({ DATABASE_URL: value })).databaseUrl).toBe(value);
+  });
+
+  it.each(['mysql://x', 'localhost:5432', 'http://localhost:5432/db', 'postgres:/x'])(
+    'should reject DATABASE_URL=%p with an error naming DATABASE_URL',
+    (value) => {
+      const error = captureConfigError(validEnv({ DATABASE_URL: value }));
+
+      expect(error.issues).toHaveLength(1);
+      expect(error.issues[0]).toContain('DATABASE_URL');
+      expect(error.message).toContain('DATABASE_URL');
+    },
+  );
+
+  it('should decode TOKEN_ENCRYPTION_KEY into a 32-byte Buffer', () => {
+    const key = parseConfig(validEnv()).tokenEncryptionKey;
+
+    expect(Buffer.isBuffer(key)).toBe(true);
+    expect(key).toHaveLength(32);
+    expect(key.equals(VALID_KEY)).toBe(true);
+  });
+
+  it.each([
+    ['a 16-byte key', Buffer.alloc(16, 1).toString('base64')],
+    ['a 31-byte key', Buffer.alloc(31, 1).toString('base64')],
+    ['a 33-byte key', Buffer.alloc(33, 1).toString('base64')],
+    ['a 64-byte key', Buffer.alloc(64, 1).toString('base64')],
+  ])(
+    'should reject TOKEN_ENCRYPTION_KEY as %s with an error mentioning 32 octets',
+    (_label, value) => {
+      const error = captureConfigError(validEnv({ TOKEN_ENCRYPTION_KEY: value }));
+
+      expect(error.issues).toHaveLength(1);
+      expect(error.issues[0]).toContain('TOKEN_ENCRYPTION_KEY');
+      expect(error.issues[0]).toContain('32 octets');
+    },
+  );
+
+  it.each([
+    ['not base64', 'not base64!!'],
+    ['a 44-char string with invalid chars', `${'*'.repeat(43)}=`],
+    [
+      'a 44-char string with an inner space',
+      `${VALID_KEY.toString('base64').slice(0, 20)} ${VALID_KEY.toString('base64').slice(21)}`,
+    ],
+  ])('should reject TOKEN_ENCRYPTION_KEY as %s', (_label, value) => {
+    const error = captureConfigError(validEnv({ TOKEN_ENCRYPTION_KEY: value }));
+
+    expect(error.issues).toHaveLength(1);
+    expect(error.issues[0]).toContain('TOKEN_ENCRYPTION_KEY');
+    expect(error.message).toContain('TOKEN_ENCRYPTION_KEY');
   });
 
   it('should list every invalid variable at once', () => {

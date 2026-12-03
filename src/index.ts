@@ -1,7 +1,10 @@
 import { type AppConfig, ConfigError, loadConfig } from './config/env';
+import { createTokenCipher } from './crypto/tokenCipher';
 import { createApp } from './http/app';
-import { EbayService } from './services/ebayService';
-import { TokenStorage } from './store/tokenStorage';
+import { EBAY_SCOPES, EbayService } from './services/ebayService';
+import { ensureDefaultAccount } from './store/defaultAccount';
+import { createPrismaClient } from './store/prismaClient';
+import { PrismaTokenStore } from './store/prismaTokenStore';
 
 function readConfigOrExit(): AppConfig {
   try {
@@ -15,11 +18,32 @@ function readConfigOrExit(): AppConfig {
   }
 }
 
-const config = readConfigOrExit();
-const ebayService = new EbayService(config.ebay, new TokenStorage(config.storagePath));
-const app = createApp({ ebayService });
+async function bootstrap(): Promise<void> {
+  const config = readConfigOrExit();
 
-app.listen(config.port, () => {
-  console.log(`Serveur démarré sur le port ${config.port}`);
-  console.log(`Endpoint disponible: GET http://localhost:${config.port}/api/listings`);
-});
+  const prisma = createPrismaClient(config.databaseUrl);
+  const tokenStore = new PrismaTokenStore(prisma, createTokenCipher(config.tokenEncryptionKey));
+
+  let accountId: string;
+  try {
+    // The legacy single-account OAuth flow stores its tokens on a default account.
+    accountId = await ensureDefaultAccount(prisma, {
+      marketplaceId: config.ebay.marketplaceId,
+      scopes: EBAY_SCOPES,
+    });
+  } catch (error) {
+    console.error(`Impossible de joindre la base de données : ${(error as Error).message}`);
+    process.exit(1);
+  }
+
+  const ebayService = new EbayService(config.ebay, tokenStore, accountId);
+  const app = createApp({ ebayService });
+
+  app.listen(config.port, () => {
+    console.log(`Serveur démarré sur le port ${config.port}`);
+    console.log(`Endpoint disponible: GET http://localhost:${config.port}/api/listings`);
+  });
+}
+
+/** Bootstrap promise (awaited by tests). */
+export const ready = bootstrap();

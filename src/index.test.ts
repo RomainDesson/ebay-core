@@ -5,12 +5,22 @@ jest.mock('./config/env', () => ({
   loadConfig: jest.fn(),
 }));
 jest.mock('./http/app', () => ({ createApp: jest.fn() }));
-jest.mock('./services/ebayService', () => ({ EbayService: jest.fn() }));
-jest.mock('./store/tokenStorage', () => ({ TokenStorage: jest.fn() }));
+jest.mock('./services/ebayService', () => ({
+  EbayService: jest.fn(),
+  EBAY_SCOPES: ['scope-a', 'scope-b'],
+}));
+jest.mock('./store/prismaClient', () => ({ createPrismaClient: jest.fn() }));
+jest.mock('./crypto/tokenCipher', () => ({ createTokenCipher: jest.fn() }));
+jest.mock('./store/prismaTokenStore', () => ({ PrismaTokenStore: jest.fn() }));
+jest.mock('./store/defaultAccount', () => ({ ensureDefaultAccount: jest.fn() }));
+
+const ACCOUNT_ID = '00000000-0000-4000-8000-000000000001';
 
 const config: AppConfig = {
   port: 4321,
   storagePath: '/data/tokens',
+  databaseUrl: 'postgresql://ebay:secret@localhost:5432/ebay_core',
+  tokenEncryptionKey: Buffer.alloc(32, 7),
   ebay: {
     appId: 'App',
     certId: 'Cert',
@@ -23,40 +33,68 @@ const config: AppConfig = {
 
 const EXIT = new Error('process.exit called');
 
+interface Mocks {
+  env: typeof import('./config/env');
+  createApp: jest.Mock;
+  EbayService: jest.Mock;
+  createPrismaClient: jest.Mock;
+  createTokenCipher: jest.Mock;
+  PrismaTokenStore: jest.Mock;
+  ensureDefaultAccount: jest.Mock;
+  listen: jest.Mock;
+  prisma: object;
+  cipher: object;
+}
+
+let setup: (mocks: Mocks) => void;
+
 /**
  * Loads src/index.ts in an isolated registry; returns the mocks of that registry
- * (the mocked modules are re-created for each isolated load).
+ * (the mocked modules are re-created for each isolated load) and the `ready` promise.
  */
 const startServer = () => {
-  let mocks!: {
-    env: typeof import('./config/env');
-    createApp: jest.Mock;
-    EbayService: jest.Mock;
-    TokenStorage: jest.Mock;
-    listen: jest.Mock;
-    app: object;
-  };
-  let thrown: unknown;
+  let mocks!: Mocks;
+  let ready!: Promise<void>;
   jest.isolateModules(() => {
     const env = require('./config/env') as typeof import('./config/env');
     const { createApp } = require('./http/app') as { createApp: jest.Mock };
     const { EbayService } = require('./services/ebayService') as { EbayService: jest.Mock };
-    const { TokenStorage } = require('./store/tokenStorage') as { TokenStorage: jest.Mock };
+    const { createPrismaClient } = require('./store/prismaClient') as {
+      createPrismaClient: jest.Mock;
+    };
+    const { createTokenCipher } = require('./crypto/tokenCipher') as {
+      createTokenCipher: jest.Mock;
+    };
+    const { PrismaTokenStore } = require('./store/prismaTokenStore') as {
+      PrismaTokenStore: jest.Mock;
+    };
+    const { ensureDefaultAccount } = require('./store/defaultAccount') as {
+      ensureDefaultAccount: jest.Mock;
+    };
     const listen = jest.fn();
-    const app = { listen };
-    createApp.mockReturnValue(app);
-    mocks = { env, createApp, EbayService, TokenStorage, listen, app };
-    setup(mocks.env);
-    try {
-      require('.');
-    } catch (error) {
-      thrown = error;
-    }
+    const prisma = { kind: 'prisma' };
+    const cipher = { kind: 'cipher' };
+    createApp.mockReturnValue({ listen });
+    createPrismaClient.mockReturnValue(prisma);
+    createTokenCipher.mockReturnValue(cipher);
+    ensureDefaultAccount.mockResolvedValue(ACCOUNT_ID);
+    mocks = {
+      env,
+      createApp,
+      EbayService,
+      createPrismaClient,
+      createTokenCipher,
+      PrismaTokenStore,
+      ensureDefaultAccount,
+      listen,
+      prisma,
+      cipher,
+    };
+    setup(mocks);
+    ({ ready } = require('.') as { ready: Promise<void> });
   });
-  return { ...mocks, thrown };
+  return { ...mocks, ready };
 };
-
-let setup: (env: typeof import('./config/env')) => void;
 
 describe('src/index (server bootstrap)', () => {
   let logSpy: jest.SpyInstance;
@@ -78,29 +116,75 @@ describe('src/index (server bootstrap)', () => {
 
   describe('with a valid config', () => {
     beforeEach(() => {
-      setup = (env) => jest.mocked(env.loadConfig).mockReturnValue(config);
+      setup = ({ env }) => jest.mocked(env.loadConfig).mockReturnValue(config);
     });
 
-    it('should wire TokenStorage and EbayService from the config', () => {
-      const { thrown, TokenStorage, EbayService } = startServer();
+    it('should export a ready promise that resolves once the server is started', async () => {
+      const { ready } = startServer();
 
-      expect(thrown).toBeUndefined();
-      expect(TokenStorage).toHaveBeenCalledTimes(1);
-      expect(TokenStorage).toHaveBeenCalledWith('/data/tokens');
-      expect(EbayService).toHaveBeenCalledTimes(1);
-      expect(EbayService).toHaveBeenCalledWith(config.ebay, TokenStorage.mock.instances[0]);
-    });
-
-    it('should create the app with the service and listen on the configured port', () => {
-      const { createApp, EbayService, listen } = startServer();
-
-      expect(createApp).toHaveBeenCalledWith({ ebayService: EbayService.mock.instances[0] });
-      expect(listen).toHaveBeenCalledWith(4321, expect.any(Function));
+      expect(ready).toBeInstanceOf(Promise);
+      await expect(ready).resolves.toBeUndefined();
       expect(exitSpy).not.toHaveBeenCalled();
     });
 
-    it('should log the port once listening', () => {
-      const { listen } = startServer();
+    it('should connect prisma and build the encrypted token store from the config', async () => {
+      const { ready, createPrismaClient, createTokenCipher, PrismaTokenStore, prisma, cipher } =
+        startServer();
+      await ready;
+
+      expect(createPrismaClient).toHaveBeenCalledTimes(1);
+      expect(createPrismaClient).toHaveBeenCalledWith(config.databaseUrl);
+      expect(createTokenCipher).toHaveBeenCalledTimes(1);
+      expect(createTokenCipher).toHaveBeenCalledWith(config.tokenEncryptionKey);
+      expect(PrismaTokenStore).toHaveBeenCalledTimes(1);
+      expect(PrismaTokenStore).toHaveBeenCalledWith(prisma, cipher);
+    });
+
+    it('should ensure the default account exists with the marketplace and eBay scopes', async () => {
+      const { ready, ensureDefaultAccount, prisma } = startServer();
+      await ready;
+
+      expect(ensureDefaultAccount).toHaveBeenCalledTimes(1);
+      expect(ensureDefaultAccount).toHaveBeenCalledWith(prisma, {
+        marketplaceId: 'EBAY_FR',
+        scopes: ['scope-a', 'scope-b'],
+      });
+    });
+
+    it('should wire EbayService to the token store and the default account', async () => {
+      const { ready, EbayService, PrismaTokenStore } = startServer();
+      await ready;
+
+      expect(EbayService).toHaveBeenCalledTimes(1);
+      expect(EbayService).toHaveBeenCalledWith(
+        config.ebay,
+        PrismaTokenStore.mock.instances[0],
+        ACCOUNT_ID,
+      );
+    });
+
+    it('should use the account id returned by ensureDefaultAccount', async () => {
+      setup = ({ env, ensureDefaultAccount }) => {
+        jest.mocked(env.loadConfig).mockReturnValue(config);
+        ensureDefaultAccount.mockResolvedValue('another-account-id');
+      };
+      const { ready, EbayService } = startServer();
+      await ready;
+
+      expect(EbayService.mock.calls[0][2]).toBe('another-account-id');
+    });
+
+    it('should create the app with the service and listen on the configured port', async () => {
+      const { ready, createApp, EbayService, listen } = startServer();
+      await ready;
+
+      expect(createApp).toHaveBeenCalledWith({ ebayService: EbayService.mock.instances[0] });
+      expect(listen).toHaveBeenCalledWith(4321, expect.any(Function));
+    });
+
+    it('should log the port once listening', async () => {
+      const { ready, listen } = startServer();
+      await ready;
       const onListening = listen.mock.calls[0][1] as () => void;
 
       onListening();
@@ -109,32 +193,51 @@ describe('src/index (server bootstrap)', () => {
     });
   });
 
+  describe('when the database is unreachable', () => {
+    it('should print an error about the database and exit with code 1', async () => {
+      setup = ({ env, ensureDefaultAccount }) => {
+        jest.mocked(env.loadConfig).mockReturnValue(config);
+        ensureDefaultAccount.mockRejectedValue(new Error('connect ECONNREFUSED 127.0.0.1:5432'));
+      };
+
+      const { ready, createApp, listen, EbayService } = startServer();
+
+      await expect(ready).rejects.toBe(EXIT);
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('base de données'));
+      expect(exitSpy).toHaveBeenCalledWith(1);
+      expect(EbayService).not.toHaveBeenCalled();
+      expect(createApp).not.toHaveBeenCalled();
+      expect(listen).not.toHaveBeenCalled();
+    });
+  });
+
   describe('with an invalid config', () => {
-    it('should print the ConfigError message and exit with code 1', () => {
-      setup = (env) =>
+    it('should print the ConfigError message and exit with code 1', async () => {
+      setup = ({ env }) =>
         jest.mocked(env.loadConfig).mockImplementation(() => {
           throw new env.ConfigError(['EBAY_APP_ID: required']);
         });
 
-      const { thrown, createApp, listen } = startServer();
+      const { ready, createApp, listen, createPrismaClient } = startServer();
 
-      expect(thrown).toBe(EXIT);
+      await expect(ready).rejects.toBe(EXIT);
       expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('EBAY_APP_ID'));
       expect(exitSpy).toHaveBeenCalledWith(1);
+      expect(createPrismaClient).not.toHaveBeenCalled();
       expect(createApp).not.toHaveBeenCalled();
       expect(listen).not.toHaveBeenCalled();
     });
 
-    it('should rethrow any other error without exiting', () => {
+    it('should reject ready with any other error without exiting', async () => {
       const boom = new Error('boom');
-      setup = (env) =>
+      setup = ({ env }) =>
         jest.mocked(env.loadConfig).mockImplementation(() => {
           throw boom;
         });
 
-      const { thrown, createApp } = startServer();
+      const { ready, createApp } = startServer();
 
-      expect(thrown).toBe(boom);
+      await expect(ready).rejects.toBe(boom);
       expect(exitSpy).not.toHaveBeenCalled();
       expect(errorSpy).not.toHaveBeenCalled();
       expect(createApp).not.toHaveBeenCalled();

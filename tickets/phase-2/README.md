@@ -4,7 +4,7 @@ Tickets locaux (pas d'issues GitHub). Source : [PLAN.md](../../PLAN.md), phase 2
 
 | # | Ticket | Type | Bloqué par | Statut |
 |---|---|---|---|---|
-| 01 | [Postgres, Prisma et stockage chiffré des tokens](01-postgres-token-store.md) | AFK | phase 1 | À faire |
+| 01 | [Postgres, Prisma et stockage chiffré des tokens](01-postgres-token-store.md) | AFK | phase 1 | Fait (branche non mergée) |
 | 02 | [Connexion d'un compte avec state signé](02-connexion-compte.md) | AFK | 01 | À faire |
 | 03 | [Client eBay par compte et refresh automatique](03-client-ebay-refresh.md) | AFK* | 02 | À faire |
 | 04 | [Gestion des comptes](04-gestion-comptes.md) | AFK* | 02 | À faire |

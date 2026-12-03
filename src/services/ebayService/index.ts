@@ -1,12 +1,24 @@
 import axios, { type AxiosError } from 'axios';
-import type { EbayConfig } from '../config/env';
-import type { TokenStorage } from '../store/tokenStorage';
+import type { EbayConfig } from '../../config/env';
+import type { TokenStore } from '../../store/tokenStore';
 
 interface EbayTokenResponse {
   access_token: string;
-  refresh_token: string;
+  /** Absent from most refresh_token grant responses: the previous one stays valid. */
+  refresh_token?: string;
   expires_in: number;
+  refresh_token_expires_in?: number;
 }
+
+/** OAuth scopes requested for every seller account. */
+export const EBAY_SCOPES = [
+  'https://api.ebay.com/oauth/api_scope',
+  'https://api.ebay.com/oauth/api_scope/sell.inventory',
+  'https://api.ebay.com/oauth/api_scope/sell.inventory.readonly',
+];
+
+/** Safety margin: the access token is considered expired 5 minutes early. */
+const EXPIRATION_MARGIN_MS = 300000;
 
 export interface InitialTokens {
   accessToken: string | null;
@@ -17,15 +29,18 @@ export interface InitialTokens {
 export class EbayService {
   readonly config: EbayConfig;
   readonly baseUrl: string;
-  private readonly tokenStorage: TokenStorage;
+  private readonly tokenStore: TokenStore;
+  private readonly accountId: string;
 
   accessToken: string | null = null;
   refreshToken: string | null = null;
   tokenExpiration: number | null = null;
+  private refreshTokenExpiresAt: Date | null = null;
 
-  constructor(config: EbayConfig, tokenStorage: TokenStorage) {
+  constructor(config: EbayConfig, tokenStore: TokenStore, accountId: string) {
     this.config = config;
-    this.tokenStorage = tokenStorage;
+    this.tokenStore = tokenStore;
+    this.accountId = accountId;
     this.baseUrl = this.config.sandbox ? 'https://api.sandbox.ebay.com' : 'https://api.ebay.com';
 
     // Not awaited on purpose for now (behavior kept as is, fixed in ticket 04).
@@ -33,17 +48,36 @@ export class EbayService {
   }
 
   // Token management
-  private get storageKey(): string {
-    return this.config.appId;
-  }
-
   async loadTokens(): Promise<void> {
-    const savedTokens = await this.tokenStorage.getTokens(this.storageKey);
+    const savedTokens = await this.tokenStore.get(this.accountId);
     if (savedTokens) {
       this.accessToken = savedTokens.accessToken;
       this.refreshToken = savedTokens.refreshToken;
-      this.tokenExpiration = savedTokens.tokenExpiration;
+      this.tokenExpiration = savedTokens.accessTokenExpiresAt.getTime() - EXPIRATION_MARGIN_MS;
+      this.refreshTokenExpiresAt = savedTokens.refreshTokenExpiresAt;
     }
+  }
+
+  /** Keeps the eBay response in memory and saves it; a missing refresh token keeps the previous one. */
+  private async storeTokens(data: EbayTokenResponse): Promise<void> {
+    const now = Date.now();
+    const accessTokenExpiresAt = new Date(now + data.expires_in * 1000);
+
+    if (data.refresh_token) {
+      this.refreshToken = data.refresh_token;
+      this.refreshTokenExpiresAt = data.refresh_token_expires_in
+        ? new Date(now + data.refresh_token_expires_in * 1000)
+        : null;
+    }
+    this.accessToken = data.access_token;
+    this.tokenExpiration = accessTokenExpiresAt.getTime() - EXPIRATION_MARGIN_MS;
+
+    await this.tokenStore.save(this.accountId, {
+      accessToken: this.accessToken,
+      accessTokenExpiresAt,
+      refreshToken: this.refreshToken as string,
+      refreshTokenExpiresAt: this.refreshTokenExpiresAt,
+    });
   }
 
   async refreshAccessToken(): Promise<void> {
@@ -63,15 +97,7 @@ export class EbayService {
         },
       );
 
-      this.accessToken = response.data.access_token;
-      this.refreshToken = response.data.refresh_token;
-      this.tokenExpiration = Date.now() + response.data.expires_in * 1000 - 300000;
-
-      await this.tokenStorage.saveTokens(this.storageKey, {
-        accessToken: this.accessToken,
-        refreshToken: this.refreshToken,
-        tokenExpiration: this.tokenExpiration,
-      });
+      await this.storeTokens(response.data);
     } catch (error) {
       console.error('Erreur refresh token:', (error as AxiosError).response?.data);
       throw new Error('Impossible de rafraîchir le token');
@@ -79,11 +105,7 @@ export class EbayService {
   }
 
   getRequiredScopes(): string {
-    return [
-      'https://api.ebay.com/oauth/api_scope',
-      'https://api.ebay.com/oauth/api_scope/sell.inventory',
-      'https://api.ebay.com/oauth/api_scope/sell.inventory.readonly',
-    ].join(' ');
+    return EBAY_SCOPES.join(' ');
   }
 
   async ensureValidToken(): Promise<string> {
@@ -178,15 +200,7 @@ export class EbayService {
         },
       );
 
-      this.accessToken = response.data.access_token;
-      this.refreshToken = response.data.refresh_token;
-      this.tokenExpiration = Date.now() + response.data.expires_in * 1000 - 300000;
-
-      await this.tokenStorage.saveTokens(this.storageKey, {
-        accessToken: this.accessToken,
-        refreshToken: this.refreshToken,
-        tokenExpiration: this.tokenExpiration,
-      });
+      await this.storeTokens(response.data);
 
       return {
         accessToken: this.accessToken,
@@ -199,5 +213,3 @@ export class EbayService {
     }
   }
 }
-
-export default EbayService;

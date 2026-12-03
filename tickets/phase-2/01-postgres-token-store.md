@@ -23,3 +23,12 @@ Remplacer le stockage fichier (`tokens.json`, effacé à chaque déploiement Rai
 - [ ] Tests du chiffrement : aller-retour, deux chiffrements du même texte diffèrent, texte altéré ou mauvaise clé → erreur.
 - [ ] Tests du `TokenStore` (Prisma mocké ou base de test, au choix documenté).
 - [ ] Démarrage refusé si `TOKEN_ENCRYPTION_KEY` manque ou n'a pas 32 octets.
+
+## Notes de réalisation
+
+- **Tests du `TokenStore` : Prisma mocké** (faux client `jest.fn`) avec le vrai chiffrement, pour garder `npm test` sans base. La base réelle a été vérifiée à la main (`db:up`, `db:migrate`, démarrage, sauvegarde puis redémarrage).
+- Client Prisma 7 (`prisma-client`) généré dans `src/generated/prisma` (ignoré par git, regénéré par `postinstall`), avec l'adaptateur `@prisma/adapter-pg`. `prisma.config.ts` sert uniquement à la CLI Prisma.
+- Compte par défaut à id fixe `00000000-0000-4000-8000-000000000001` (label `default`), créé au démarrage s'il manque ; l'ancien flux OAuth y rattache ses tokens. `TokenStore.save` passe le compte en `CONNECTED`.
+- Format chiffré : `v1:<iv>:<tag>:<texte chiffré>` (base64), IV aléatoire de 12 octets.
+- Le refresh grant eBay ne renvoie en général pas de nouveau refresh token : l'ancien (et son expiration) est conservé.
+- Reste pour le ticket 05 : `TokenStorage`, `STORAGE_PATH` et `tokens.json` existent encore mais ne sont plus utilisés.
