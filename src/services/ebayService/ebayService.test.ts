@@ -59,7 +59,9 @@ const makeStore = (tokens: AccountTokens | null = null): jest.Mocked<TokenStore>
   save: jest.fn().mockResolvedValue(undefined),
 });
 
-const makeAccountStore = (): jest.Mocked<AccountStore> => ({
+const makeAccountStore = (): jest.Mocked<
+  Pick<AccountStore, 'ensureDefaultAccount' | 'setStatus'>
+> => ({
   ensureDefaultAccount: jest.fn().mockResolvedValue(ACCOUNT_ID),
   setStatus: jest.fn().mockResolvedValue(undefined),
 });

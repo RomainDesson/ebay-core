@@ -5,6 +5,7 @@ import type { EbayConfig } from '../../config/env';
 import { createTokenCipher } from '../../crypto/tokenCipher';
 import { createApp } from '../../http/app';
 import { HTTP_STATUS_BY_CODE } from '../../http/errorStatus';
+import type { AccountServicePort } from '../../http/routes/types';
 import { PrismaTokenStore } from '../../store/prismaTokenStore';
 import { EbayService } from '.';
 
@@ -120,7 +121,7 @@ describe('an account whose stored token cannot be decrypted', () => {
     it('should answer EBAY_AUTH_REQUIRED on the listings and keep /health up', async () => {
       const { serviceA } = setUp(unreadablePayloadForA);
       const app = createApp({
-        services: { ebayService: serviceA },
+        services: { ebayService: serviceA, accountService: {} as AccountServicePort },
         http: { apiKey: API_KEY, rateLimit: { windowMs: 60_000, max: 1000 } },
       });
 

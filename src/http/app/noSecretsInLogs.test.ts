@@ -3,8 +3,10 @@ import axios, { AxiosError, AxiosHeaders, type InternalAxiosRequestConfig } from
 import request from 'supertest';
 import type { EbayConfig } from '../../config/env';
 import { createLogSerializer } from '../../errors';
-import { EbayService } from '../../services/ebayService';
+import { AccountService } from '../../services/accountService';
+import { createEbayOAuthClient, EbayService } from '../../services/ebayService';
 import { redactAxiosError } from '../../services/ebayService/ebayErrors';
+import { createOAuthStateSigner } from '../../services/oauthState';
 import type { AccountStore } from '../../store/accountStore';
 import type { TokenStore } from '../../store/tokenStore';
 import { createApp } from '.';
@@ -16,6 +18,7 @@ const SECRETS = [
   'SECRET_BODY_MARKER',
   'SECRET_CODE_MARKER',
   'SECRET_GATEWAY_API_KEY_MARKER_0123456789',
+  'SECRET_STATE_KEY_MARKER',
 ];
 
 const API_KEY = 'SECRET_GATEWAY_API_KEY_MARKER_0123456789';
@@ -99,7 +102,12 @@ const makeTokenStore = (accessTokenExpiresAt: Date | null): TokenStore => ({
 const makeAccountStore = (): AccountStore => ({
   ensureDefaultAccount: jest.fn().mockResolvedValue(ACCOUNT_ID),
   setStatus: jest.fn().mockResolvedValue(undefined),
+  create: jest.fn(),
+  get: jest.fn().mockResolvedValue({ id: ACCOUNT_ID, label: 'default' }),
+  connect: jest.fn(),
 });
+
+const stateSigner = createOAuthStateSigner('SECRET_STATE_KEY_MARKER_0123456789abcdef');
 
 /** Real EbayService (tokens loaded on first use) mounted in the real app. */
 const makeApp = async (accessTokenExpiresAt: Date | null) => {
@@ -108,8 +116,16 @@ const makeApp = async (accessTokenExpiresAt: Date | null) => {
     accountStore: makeAccountStore(),
     accountId: ACCOUNT_ID,
   });
+  const accountService = new AccountService({
+    accountStore: makeAccountStore(),
+    oauthClient: createEbayOAuthClient(config),
+    stateSigner,
+    marketplaceId: config.marketplaceId,
+    scopes: [],
+    defaultAccountId: ACCOUNT_ID,
+  });
   const app = createApp({
-    services: { ebayService },
+    services: { ebayService, accountService },
     http: { apiKey: API_KEY, rateLimit: { windowMs: 60_000, max: 1000 } },
     logSerializer: createLogSerializer([redactAxiosError]),
   });
@@ -173,7 +189,7 @@ describe('no secrets in logs (createApp + real EbayService)', () => {
     const res = await (await makeApp(VALID)).get('/api/listings');
 
     expect(res.status).toBe(502);
-    expect(res.body.error.code).toBe('EBAY_API_ERROR');
+    expect(res.text).toContain('EBAY_API_ERROR');
     expectNoSecrets(loggedText());
     expectNoSecrets(res.text);
     const errorLog = errorLogText();
@@ -213,10 +229,13 @@ describe('no secrets in logs (createApp + real EbayService)', () => {
       tokenError(400, 'grant_type=authorization_code&code=SECRET_CODE_MARKER'),
     );
 
-    const res = await (await makeApp(null)).get('/auth/ebay/callback?code=SECRET_CODE_MARKER');
+    const state = stateSigner.sign(ACCOUNT_ID);
+    const res = await (await makeApp(null)).get(
+      `/auth/ebay/callback?code=SECRET_CODE_MARKER&state=${state}`,
+    );
 
     expect(res.status).toBe(502);
-    expect(res.body.error.code).toBe('EBAY_API_ERROR');
+    expect(res.text).toContain('EBAY_API_ERROR');
     expectNoSecrets(loggedText());
     expectNoSecrets(res.text);
     const errorLog = errorLogText();

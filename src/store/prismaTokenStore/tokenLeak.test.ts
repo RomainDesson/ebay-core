@@ -5,7 +5,10 @@ import type { EbayConfig } from '../../config/env';
 import { createTokenCipher } from '../../crypto/tokenCipher';
 import { Prisma } from '../../generated/prisma/client';
 import { createApp } from '../../http/app';
-import { EbayService } from '../../services/ebayService';
+import { AccountService } from '../../services/accountService';
+import { createEbayOAuthClient, EbayService } from '../../services/ebayService';
+import { createOAuthStateSigner } from '../../services/oauthState';
+import { PrismaAccountStore } from '../prismaAccountStore';
 import { PrismaTokenStore } from '.';
 
 const API_KEY = 'test-gateway-api-key-0123456789abcdef';
@@ -33,21 +36,18 @@ const lazyRejection = (error: unknown): PromiseLike<never> => ({
   then: (onFulfilled, onRejected) => Promise.reject(error).then(onFulfilled, onRejected),
 });
 
-/** The token upsert rejects with the given error, as Prisma would. */
+/** The account update (nested token upsert) rejects with the given error, as Prisma would. */
 const createFakePrisma = (failure: Error) => {
   const fake = {
-    token: {
-      upsert: jest.fn().mockReturnValue(lazyRejection(failure)),
-      findUnique: jest.fn().mockResolvedValue(null),
+    account: {
+      findUnique: jest.fn().mockResolvedValue({ id: ACCOUNT_ID, label: 'Shop' }),
+      update: jest.fn().mockReturnValue(lazyRejection(failure)),
     },
+    token: { findUnique: jest.fn().mockResolvedValue(null) },
   };
-  return fake as unknown as ConstructorParameters<typeof PrismaTokenStore>[0];
+  return fake as unknown as ConstructorParameters<typeof PrismaAccountStore>[0] &
+    ConstructorParameters<typeof PrismaTokenStore>[0];
 };
-
-const createAccountStore = () => ({
-  ensureDefaultAccount: jest.fn().mockResolvedValue(ACCOUNT_ID),
-  setStatus: jest.fn().mockResolvedValue(undefined),
-});
 
 /** Deep, cycle-safe text dump of a value, including Error message, stack, cause and own props. */
 const serialize = (value: unknown, seen = new Set<unknown>()): string => {
@@ -77,6 +77,7 @@ describe('token leak through Prisma errors (OAuth callback)', () => {
     jest.spyOn(axios, 'post').mockResolvedValue({
       data: { access_token: ACCESS_MARKER, refresh_token: REFRESH_MARKER, expires_in: 7200 },
     });
+    jest.spyOn(axios, 'get').mockResolvedValue({ data: { userId: 'ebay-user-1' } });
   });
 
   afterEach(() => {
@@ -84,21 +85,28 @@ describe('token leak through Prisma errors (OAuth callback)', () => {
   });
 
   const callCallback = async (failure: Error) => {
-    const store = new PrismaTokenStore(
-      createFakePrisma(failure),
-      createTokenCipher(randomBytes(32)),
-    );
-    const accountStore = createAccountStore();
+    const prisma = createFakePrisma(failure);
+    const cipher = createTokenCipher(randomBytes(32));
+    const accountStore = new PrismaAccountStore(prisma, cipher);
     const ebayService = new EbayService(config, {
-      tokenStore: store,
+      tokenStore: new PrismaTokenStore(prisma, cipher),
       accountStore,
       accountId: ACCOUNT_ID,
     });
+    const stateSigner = createOAuthStateSigner('test-oauth-state-secret-0123456789abcdef');
+    const accountService = new AccountService({
+      accountStore,
+      oauthClient: createEbayOAuthClient(config),
+      stateSigner,
+      marketplaceId: config.marketplaceId,
+      scopes: [],
+      defaultAccountId: ACCOUNT_ID,
+    });
     const app = createApp({
-      services: { ebayService },
+      services: { ebayService, accountService },
       http: { apiKey: API_KEY, rateLimit: { windowMs: 60_000, max: 1000 } },
     });
-    return request(app).get('/auth/ebay/callback?code=abc');
+    return request(app).get(`/auth/ebay/callback?code=abc&state=${stateSigner.sign(ACCOUNT_ID)}`);
   };
 
   const expectNoMarkerAnywhere = (response: request.Response) => {

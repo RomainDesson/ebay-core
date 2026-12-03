@@ -3,6 +3,16 @@ import type { PrismaClient } from '../../generated/prisma/client';
 import { toStoreError } from '../prismaErrors';
 import { type AccountTokens, type TokenStore, UnreadableTokenError } from '../tokenStore';
 
+/** Token row of an account: the refresh token is encrypted, bound to the account id. */
+export function toTokenRow(cipher: TokenCipher, accountId: string, tokens: AccountTokens) {
+  return {
+    accessToken: tokens.accessToken,
+    accessTokenExpiresAt: tokens.accessTokenExpiresAt,
+    refreshTokenEncrypted: cipher.encrypt(tokens.refreshToken, accountId),
+    refreshTokenExpiresAt: tokens.refreshTokenExpiresAt,
+  };
+}
+
 /**
  * Postgres token store. The refresh token is only ever stored encrypted, bound to its account id
  * (AES-GCM associated data). Database errors come out as redacted StoreErrors.
@@ -14,12 +24,7 @@ export class PrismaTokenStore implements TokenStore {
   ) {}
 
   async save(accountId: string, tokens: AccountTokens): Promise<void> {
-    const data = {
-      accessToken: tokens.accessToken,
-      accessTokenExpiresAt: tokens.accessTokenExpiresAt,
-      refreshTokenEncrypted: this.cipher.encrypt(tokens.refreshToken, accountId),
-      refreshTokenExpiresAt: tokens.refreshTokenExpiresAt,
-    };
+    const data = toTokenRow(this.cipher, accountId, tokens);
     try {
       await this.prisma.token.upsert({
         where: { accountId },

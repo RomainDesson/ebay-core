@@ -27,6 +27,7 @@ const config: AppConfig = {
   storage: { path: '/data/tokens' },
   database: { url: 'postgresql://ebay:secret@localhost:5432/ebay_core' },
   tokenEncryption: { key: Buffer.alloc(32, 7) },
+  oauth: { stateSecret: 'test-oauth-state-secret-0123456789abcdef' },
   ebay: {
     appId: 'App',
     certId: 'Cert',
@@ -198,11 +199,11 @@ describe('src/index (server bootstrap)', () => {
     });
 
     it('should build the account store from the prisma client', async () => {
-      const { PrismaAccountStore, prisma } = startServer(validSetup);
+      const { PrismaAccountStore, prisma, cipher } = startServer(validSetup);
       await flush();
 
       expect(PrismaAccountStore).toHaveBeenCalledTimes(1);
-      expect(PrismaAccountStore).toHaveBeenCalledWith(prisma);
+      expect(PrismaAccountStore).toHaveBeenCalledWith(prisma, cipher);
     });
 
     it('should ensure the default account exists with the marketplace and eBay scopes', async () => {
@@ -252,7 +253,10 @@ describe('src/index (server bootstrap)', () => {
       await flush();
 
       expect(createApp).toHaveBeenCalledWith({
-        services: { ebayService: EbayService.mock.instances[0] },
+        services: {
+          ebayService: EbayService.mock.instances[0],
+          accountService: expect.any(Object),
+        },
         http: config.http,
         logSerializer: expect.any(Function),
       });
