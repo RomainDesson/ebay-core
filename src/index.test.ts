@@ -19,8 +19,8 @@ const ACCOUNT_ID = '00000000-0000-4000-8000-000000000001';
 const config: AppConfig = {
   port: 4321,
   storagePath: '/data/tokens',
-  databaseUrl: 'postgresql://ebay:secret@localhost:5432/ebay_core',
-  tokenEncryptionKey: Buffer.alloc(32, 7),
+  database: { url: 'postgresql://ebay:secret@localhost:5432/ebay_core' },
+  security: { tokenEncryptionKey: Buffer.alloc(32, 7) },
   ebay: {
     appId: 'App',
     certId: 'Cert',
@@ -133,9 +133,9 @@ describe('src/index (server bootstrap)', () => {
       await ready;
 
       expect(createPrismaClient).toHaveBeenCalledTimes(1);
-      expect(createPrismaClient).toHaveBeenCalledWith(config.databaseUrl);
+      expect(createPrismaClient).toHaveBeenCalledWith(config.database.url);
       expect(createTokenCipher).toHaveBeenCalledTimes(1);
-      expect(createTokenCipher).toHaveBeenCalledWith(config.tokenEncryptionKey);
+      expect(createTokenCipher).toHaveBeenCalledWith(config.security.tokenEncryptionKey);
       expect(PrismaTokenStore).toHaveBeenCalledTimes(1);
       expect(PrismaTokenStore).toHaveBeenCalledWith(prisma, cipher);
     });

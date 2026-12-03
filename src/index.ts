@@ -21,8 +21,11 @@ function readConfigOrExit(): AppConfig {
 async function bootstrap(): Promise<void> {
   const config = readConfigOrExit();
 
-  const prisma = createPrismaClient(config.databaseUrl);
-  const tokenStore = new PrismaTokenStore(prisma, createTokenCipher(config.tokenEncryptionKey));
+  const prisma = createPrismaClient(config.database.url);
+  const tokenStore = new PrismaTokenStore(
+    prisma,
+    createTokenCipher(config.security.tokenEncryptionKey),
+  );
 
   let accountId: string;
   try {

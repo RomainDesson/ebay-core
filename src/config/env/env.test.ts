@@ -50,8 +50,8 @@ describe('parseConfig', () => {
     expect(parseConfig(validEnv())).toEqual({
       port: 8080,
       storagePath: '/data',
-      databaseUrl: 'postgresql://ebay:secret@localhost:5432/ebay_core',
-      tokenEncryptionKey: VALID_KEY,
+      database: { url: 'postgresql://ebay:secret@localhost:5432/ebay_core' },
+      security: { tokenEncryptionKey: VALID_KEY },
       ebay: {
         appId: 'App-123',
         certId: 'Cert-456',
@@ -131,7 +131,7 @@ describe('parseConfig', () => {
     'postgres://ebay:secret@db:5432/ebay_core',
     'postgresql://ebay:secret@localhost:5432/ebay_core?schema=public',
   ])('should accept DATABASE_URL=%p', (value) => {
-    expect(parseConfig(validEnv({ DATABASE_URL: value })).databaseUrl).toBe(value);
+    expect(parseConfig(validEnv({ DATABASE_URL: value })).database.url).toBe(value);
   });
 
   it.each(['mysql://x', 'localhost:5432', 'http://localhost:5432/db', 'postgres:/x'])(
@@ -146,7 +146,7 @@ describe('parseConfig', () => {
   );
 
   it('should decode TOKEN_ENCRYPTION_KEY into a 32-byte Buffer', () => {
-    const key = parseConfig(validEnv()).tokenEncryptionKey;
+    const key = parseConfig(validEnv()).security.tokenEncryptionKey;
 
     expect(Buffer.isBuffer(key)).toBe(true);
     expect(key).toHaveLength(32);

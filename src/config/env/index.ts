@@ -54,9 +54,11 @@ export interface EbayConfig {
 export interface AppConfig {
   port: number;
   storagePath: string | undefined;
-  databaseUrl: string;
-  /** 32-byte AES-256-GCM key encrypting the refresh tokens. */
-  tokenEncryptionKey: Buffer;
+  database: { url: string };
+  security: {
+    /** 32-byte AES-256-GCM key encrypting the refresh tokens. */
+    tokenEncryptionKey: Buffer;
+  };
   ebay: EbayConfig;
 }
 
@@ -83,8 +85,8 @@ export function parseConfig(env: Record<string, string | undefined>): AppConfig 
   return {
     port: vars.PORT,
     storagePath: vars.STORAGE_PATH,
-    databaseUrl: vars.DATABASE_URL,
-    tokenEncryptionKey: vars.TOKEN_ENCRYPTION_KEY,
+    database: { url: vars.DATABASE_URL },
+    security: { tokenEncryptionKey: vars.TOKEN_ENCRYPTION_KEY },
     ebay: {
       appId: vars.EBAY_APP_ID,
       certId: vars.EBAY_CERT_ID,
