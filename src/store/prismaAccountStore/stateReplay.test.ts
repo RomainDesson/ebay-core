@@ -1,13 +1,12 @@
 import { randomBytes } from 'node:crypto';
-import axios from 'axios';
 import request from 'supertest';
 import type { EbayConfig } from '../../config/env';
 import { createTokenCipher } from '../../crypto/tokenCipher';
+import { createEbayOAuthClient, type EbayHttpRequest } from '../../ebay';
 import { Prisma } from '../../generated/prisma/client';
 import { createApp } from '../../http/app';
 import type { EbayServicePort } from '../../http/routes/types';
 import { AccountService } from '../../services/accountService';
-import { createEbayOAuthClient } from '../../services/ebayService';
 import { createOAuthStateSigner } from '../../services/oauthState';
 import { PrismaAccountStore } from '.';
 
@@ -19,6 +18,19 @@ const config: EbayConfig = {
   sandbox: true,
   marketplaceId: 'EBAY_FR',
   ruName: 'Test-RuName',
+};
+
+/** Fake HTTP layer under ebay-api: nothing reaches eBay. */
+const fakeRequest = () => {
+  const request = {
+    instance: {},
+    get: jest.fn().mockRejectedValue(new Error('unexpected get')),
+    post: jest.fn().mockRejectedValue(new Error('unexpected post')),
+    postForm: jest.fn().mockRejectedValue(new Error('unexpected postForm')),
+    put: jest.fn().mockRejectedValue(new Error('unexpected put')),
+    delete: jest.fn().mockRejectedValue(new Error('unexpected delete')),
+  };
+  return request as typeof request & EbayHttpRequest;
 };
 
 interface Row {
@@ -83,23 +95,23 @@ describe('OAuth state replay', () => {
 
   it('should refuse a second callback with the same state and keep tokens and ebayUserId', async () => {
     jest.spyOn(console, 'error').mockImplementation(() => {});
-    jest
-      .spyOn(axios, 'post')
+    const ebayRequest = fakeRequest();
+    ebayRequest.postForm
       .mockResolvedValueOnce({
         data: { access_token: 'victim-access', refresh_token: 'victim-refresh', expires_in: 7200 },
       })
       .mockResolvedValueOnce({
         data: { access_token: 'attacker-access', refresh_token: 'attacker-ref', expires_in: 7200 },
       });
-    jest
-      .spyOn(axios, 'get')
+    ebayRequest.get
       .mockResolvedValueOnce({ data: { userId: 'victim-ebay-user' } })
       .mockResolvedValueOnce({ data: { userId: 'attacker-ebay-user' } });
     const { row, prisma } = createStatefulPrisma();
     const stateSigner = createOAuthStateSigner('test-oauth-state-secret-0123456789abcdef');
     const accountService = new AccountService({
       accountStore: new PrismaAccountStore(prisma, createTokenCipher(randomBytes(32))),
-      oauthClient: createEbayOAuthClient(config),
+      oauthClient: createEbayOAuthClient(config, ebayRequest),
+      ebay: { getSellerIdentity: jest.fn() },
       stateSigner,
       marketplaceId: 'EBAY_FR',
       scopes: [],

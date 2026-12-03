@@ -1,15 +1,15 @@
 import { randomBytes } from 'node:crypto';
-import axios from 'axios';
 import request from 'supertest';
 import type { EbayConfig } from '../../config/env';
 import { createTokenCipher } from '../../crypto/tokenCipher';
+import { createEbayOAuthClient, type EbayHttpRequest } from '../../ebay';
 import { Prisma } from '../../generated/prisma/client';
 import { createApp } from '../../http/app';
+import type { EbayServicePort } from '../../http/routes/types';
 import { AccountService } from '../../services/accountService';
-import { createEbayOAuthClient, EbayService } from '../../services/ebayService';
 import { createOAuthStateSigner } from '../../services/oauthState';
 import { PrismaAccountStore } from '../prismaAccountStore';
-import { PrismaTokenStore } from '.';
+import type { PrismaTokenStore } from '.';
 
 const API_KEY = 'test-gateway-api-key-0123456789abcdef';
 const ACCOUNT_ID = '00000000-0000-4000-8000-000000000001';
@@ -29,6 +29,21 @@ const config: EbayConfig = {
   marketplaceId: 'EBAY_FR',
   ruName: 'Test-RuName',
 };
+
+/** Fake HTTP layer under ebay-api: nothing reaches eBay. */
+const fakeRequest = () => {
+  const request = {
+    instance: {},
+    get: jest.fn().mockRejectedValue(new Error('unexpected get')),
+    post: jest.fn().mockRejectedValue(new Error('unexpected post')),
+    postForm: jest.fn().mockRejectedValue(new Error('unexpected postForm')),
+    put: jest.fn().mockRejectedValue(new Error('unexpected put')),
+    delete: jest.fn().mockRejectedValue(new Error('unexpected delete')),
+  };
+  return request as typeof request & EbayHttpRequest;
+};
+
+let ebayRequest: ReturnType<typeof fakeRequest>;
 
 /** Like a PrismaPromise: lazy, it only rejects once awaited (never an unhandled rejection). */
 const lazyRejection = (error: unknown): PromiseLike<never> => ({
@@ -74,10 +89,11 @@ describe('token leak through Prisma errors (OAuth callback)', () => {
     consoleSpies = (['error', 'log', 'warn'] as const).map((method) =>
       jest.spyOn(console, method).mockImplementation(() => {}),
     );
-    jest.spyOn(axios, 'post').mockResolvedValue({
+    ebayRequest = fakeRequest();
+    ebayRequest.postForm.mockResolvedValue({
       data: { access_token: ACCESS_MARKER, refresh_token: REFRESH_MARKER, expires_in: 7200 },
     });
-    jest.spyOn(axios, 'get').mockResolvedValue({ data: { userId: 'ebay-user-1' } });
+    ebayRequest.get.mockResolvedValue({ data: { userId: 'ebay-user-1' } });
   });
 
   afterEach(() => {
@@ -88,22 +104,18 @@ describe('token leak through Prisma errors (OAuth callback)', () => {
     const prisma = createFakePrisma(failure);
     const cipher = createTokenCipher(randomBytes(32));
     const accountStore = new PrismaAccountStore(prisma, cipher);
-    const ebayService = new EbayService(config, {
-      tokenStore: new PrismaTokenStore(prisma, cipher),
-      accountStore,
-      accountId: ACCOUNT_ID,
-    });
     const stateSigner = createOAuthStateSigner('test-oauth-state-secret-0123456789abcdef');
     const accountService = new AccountService({
       accountStore,
-      oauthClient: createEbayOAuthClient(config),
+      oauthClient: createEbayOAuthClient(config, ebayRequest),
+      ebay: { getSellerIdentity: jest.fn() },
       stateSigner,
       marketplaceId: config.marketplaceId,
       scopes: [],
       defaultAccountId: ACCOUNT_ID,
     });
     const app = createApp({
-      services: { ebayService, accountService },
+      services: { ebayService: {} as EbayServicePort, accountService },
       http: {
         apiKey: API_KEY,
         rateLimit: { windowMs: 60_000, max: 1000, publicMax: 1000 },
@@ -135,7 +147,7 @@ describe('token leak through Prisma errors (OAuth callback)', () => {
       new Prisma.PrismaClientValidationError(ECHOED_CALL, { clientVersion: '7.10.1' }),
     );
 
-    expect(axios.post).toHaveBeenCalledTimes(1);
+    expect(ebayRequest.postForm).toHaveBeenCalledTimes(1);
     expectNoMarkerAnywhere(response);
   });
 
@@ -148,7 +160,7 @@ describe('token leak through Prisma errors (OAuth callback)', () => {
       }),
     );
 
-    expect(axios.post).toHaveBeenCalledTimes(1);
+    expect(ebayRequest.postForm).toHaveBeenCalledTimes(1);
     expectNoMarkerAnywhere(response);
   });
 });

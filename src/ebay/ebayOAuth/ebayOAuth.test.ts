@@ -1,0 +1,233 @@
+import { AxiosError, AxiosHeaders, type InternalAxiosRequestConfig } from 'axios';
+import type { EbayConfig } from '../../config/env';
+import { AppError } from '../../errors';
+import type { EbayHttpRequest } from '../ebayApi';
+import { EBAY_SCOPES } from '../scopes';
+import { createEbayOAuthClient } from '.';
+
+const config: EbayConfig = {
+  appId: 'TestApp-1234567890',
+  certId: 'cert',
+  devId: 'dev',
+  sandbox: true,
+  marketplaceId: 'EBAY_FR',
+  ruName: 'Test-RuName',
+};
+const NOW = 1_800_000_000_000;
+
+/** Fake HTTP layer given to ebay-api: no network, calls recorded. */
+const fakeRequest = () => {
+  const request = {
+    instance: {},
+    get: jest.fn().mockRejectedValue(new Error('unexpected get')),
+    post: jest.fn().mockRejectedValue(new Error('unexpected post')),
+    postForm: jest.fn().mockRejectedValue(new Error('unexpected postForm')),
+    put: jest.fn().mockRejectedValue(new Error('unexpected put')),
+    delete: jest.fn().mockRejectedValue(new Error('unexpected delete')),
+  };
+  return request as typeof request & EbayHttpRequest;
+};
+
+const httpError = (status: number, data: unknown = {}) => {
+  const requestConfig = { headers: new AxiosHeaders() } as InternalAxiosRequestConfig;
+  return new AxiosError(
+    'failed',
+    'ERR_BAD_REQUEST',
+    requestConfig,
+    {},
+    {
+      status,
+      statusText: '',
+      headers: {},
+      config: requestConfig,
+      data,
+    },
+  );
+};
+
+const rejectionOf = async (promise: Promise<unknown>): Promise<AppError> => {
+  try {
+    await promise;
+  } catch (error) {
+    return error as AppError;
+  }
+  throw new Error('expected the promise to reject');
+};
+
+describe('createEbayOAuthClient', () => {
+  let request: ReturnType<typeof fakeRequest>;
+
+  beforeEach(() => {
+    request = fakeRequest();
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  describe('authorizationUrl', () => {
+    it.each([
+      [true, 'https://auth.sandbox.ebay.com/oauth2/authorize'],
+      [false, 'https://auth.ebay.com/oauth2/authorize'],
+    ])('should point directly at the eBay authorize endpoint (sandbox=%s)', (sandbox, base) => {
+      const url = new URL(
+        createEbayOAuthClient({ ...config, sandbox }, request).authorizationUrl('st'),
+      );
+
+      expect(`${url.origin}${url.pathname}`).toBe(base);
+    });
+
+    it('should encode client id, redirect uri, the single scope list, state and force the login', () => {
+      const state = 'a&b=c#d+e f';
+      const url = new URL(
+        createEbayOAuthClient({ ...config, ruName: 'Ru&Name' }, request).authorizationUrl(state),
+      );
+
+      expect(Object.fromEntries(url.searchParams)).toEqual({
+        client_id: config.appId,
+        response_type: 'code',
+        redirect_uri: 'Ru&Name',
+        scope: EBAY_SCOPES.join(' '),
+        state,
+        prompt: 'login',
+      });
+    });
+
+    it('should work with the default ebay-api HTTP layer (no request given)', () => {
+      expect(createEbayOAuthClient(config).authorizationUrl('st')).toContain('state=st');
+    });
+  });
+
+  describe('exchangeCode', () => {
+    it('should post an authorization_code grant to the token endpoint with the app credentials', async () => {
+      request.postForm.mockResolvedValue({
+        data: { access_token: 'acc', refresh_token: 'ref', expires_in: 7200 },
+      });
+
+      await createEbayOAuthClient(config, request).exchangeCode('a&b=c#d', NOW);
+
+      expect(request.postForm).toHaveBeenCalledTimes(1);
+      const [url, body, options] = request.postForm.mock.calls[0];
+      expect(url).toBe('https://api.sandbox.ebay.com/identity/v1/oauth2/token');
+      expect(body).toEqual({
+        grant_type: 'authorization_code',
+        code: 'a&b=c#d',
+        redirect_uri: config.ruName,
+      });
+      expect(options.auth).toEqual({ username: config.appId, password: config.certId });
+    });
+
+    it('should use the production token endpoint outside the sandbox', async () => {
+      request.postForm.mockResolvedValue({
+        data: { access_token: 'acc', refresh_token: 'ref', expires_in: 7200 },
+      });
+
+      await createEbayOAuthClient({ ...config, sandbox: false }, request).exchangeCode('c', NOW);
+
+      expect(request.postForm.mock.calls[0][0]).toBe(
+        'https://api.ebay.com/identity/v1/oauth2/token',
+      );
+    });
+
+    it('should return the tokens with absolute expiry dates', async () => {
+      request.postForm.mockResolvedValue({
+        data: {
+          access_token: 'acc',
+          refresh_token: 'ref',
+          expires_in: 7200,
+          refresh_token_expires_in: 1000,
+        },
+      });
+
+      await expect(
+        createEbayOAuthClient(config, request).exchangeCode('code', NOW),
+      ).resolves.toEqual({
+        accessToken: 'acc',
+        accessTokenExpiresAt: new Date(NOW + 7200 * 1000),
+        refreshToken: 'ref',
+        refreshTokenExpiresAt: new Date(NOW + 1000 * 1000),
+      });
+    });
+
+    it('should leave the refresh token expiry null when eBay does not give it', async () => {
+      request.postForm.mockResolvedValue({
+        data: { access_token: 'acc', refresh_token: 'ref', expires_in: 7200 },
+      });
+
+      const tokens = await createEbayOAuthClient(config, request).exchangeCode('code', NOW);
+
+      expect(tokens.refreshTokenExpiresAt).toBeNull();
+    });
+
+    it('should default to the current time', async () => {
+      jest.spyOn(Date, 'now').mockReturnValue(NOW);
+      request.postForm.mockResolvedValue({
+        data: { access_token: 'acc', refresh_token: 'ref', expires_in: 10 },
+      });
+
+      const tokens = await createEbayOAuthClient(config, request).exchangeCode('code');
+
+      expect(tokens.accessTokenExpiresAt).toEqual(new Date(NOW + 10_000));
+    });
+
+    it('should translate an eBay failure into an AppError', async () => {
+      request.postForm.mockRejectedValue(httpError(400, { error: 'invalid_request' }));
+
+      const error = await rejectionOf(createEbayOAuthClient(config, request).exchangeCode('bad'));
+
+      expect(error).toBeInstanceOf(AppError);
+      expect(error.code).toBe('EBAY_API_ERROR');
+    });
+
+    it.each([
+      ['no refresh token', { access_token: 'SECRET_ACC', expires_in: 7200 }],
+      ['no access token', { refresh_token: 'SECRET_REF', expires_in: 7200 }],
+      ['no expiry', { access_token: 'SECRET_ACC', refresh_token: 'SECRET_REF' }],
+      ['no body', undefined],
+    ])('should reject a response with %s, without echoing it', async (_label, data) => {
+      request.postForm.mockResolvedValue({ data });
+
+      const error = await rejectionOf(createEbayOAuthClient(config, request).exchangeCode('code'));
+
+      expect(error.code).toBe('EBAY_API_ERROR');
+      expect(error.message).not.toContain('SECRET');
+    });
+  });
+
+  describe('fetchUserId', () => {
+    it.each([
+      [true, 'https://apiz.sandbox.ebay.com/commerce/identity/v1/user/'],
+      [false, 'https://apiz.ebay.com/commerce/identity/v1/user/'],
+    ])('should call getUser with the access token (sandbox=%s)', async (sandbox, url) => {
+      request.get.mockResolvedValue({ data: { userId: 'ebay-user-1', username: 'seller' } });
+
+      await expect(
+        createEbayOAuthClient({ ...config, sandbox }, request).fetchUserId('acc'),
+      ).resolves.toBe('ebay-user-1');
+
+      const [calledUrl, options] = request.get.mock.calls[0];
+      expect(calledUrl).toBe(url);
+      expect(options.headers.Authorization).toBe('Bearer acc');
+    });
+
+    it('should translate an eBay failure into an AppError', async () => {
+      request.get.mockRejectedValue(httpError(500));
+
+      const error = await rejectionOf(createEbayOAuthClient(config, request).fetchUserId('acc'));
+
+      expect(error.code).toBe('EBAY_API_ERROR');
+    });
+
+    it.each([
+      ['no user id', {}],
+      ['an empty user id', { userId: '' }],
+      ['no body', undefined],
+    ])('should reject a response with %s', async (_label, data) => {
+      request.get.mockResolvedValue({ data });
+
+      const error = await rejectionOf(createEbayOAuthClient(config, request).fetchUserId('acc'));
+
+      expect(error.code).toBe('EBAY_API_ERROR');
+    });
+  });
+});

@@ -1,10 +1,10 @@
+import type { EbayGateway, EbayOAuthClient, SellerIdentity } from '../../ebay';
 import { AppError } from '../../errors';
 import {
   type Account,
   AccountNotConnectableError,
   type AccountStore,
 } from '../../store/accountStore';
-import type { EbayOAuthClient } from '../ebayService';
 import { createOAuthStateSigner } from '../oauthState';
 import { AccountService } from '.';
 
@@ -31,6 +31,14 @@ const tokens = {
   refreshTokenExpiresAt: null,
 };
 
+const IDENTITY: SellerIdentity = {
+  accountId: ACCOUNT_ID,
+  ebayUserId: 'ebay-user-1',
+  username: 'seller',
+  accountType: 'INDIVIDUAL',
+  registrationMarketplaceId: 'EBAY_FR',
+};
+
 const signer = createOAuthStateSigner('test-oauth-state-secret-0123456789abcdef');
 
 const setup = () => {
@@ -48,15 +56,19 @@ const setup = () => {
     exchangeCode: jest.fn().mockResolvedValue(tokens),
     fetchUserId: jest.fn().mockResolvedValue('ebay-user-1'),
   };
+  const ebay: jest.Mocked<Pick<EbayGateway, 'getSellerIdentity'>> = {
+    getSellerIdentity: jest.fn().mockResolvedValue(IDENTITY),
+  };
   const service = new AccountService({
     accountStore,
     oauthClient,
+    ebay,
     stateSigner: signer,
     marketplaceId: 'EBAY_FR',
     scopes: SCOPES,
     defaultAccountId: DEFAULT_ID,
   });
-  return { service, accountStore, oauthClient };
+  return { service, accountStore, oauthClient, ebay };
 };
 
 const rejectionOf = async (promise: Promise<unknown>): Promise<AppError> => {
@@ -69,6 +81,24 @@ const rejectionOf = async (promise: Promise<unknown>): Promise<AppError> => {
 };
 
 describe('AccountService', () => {
+  describe('getSellerIdentity', () => {
+    it('should return the seller identity read from eBay for the account', async () => {
+      const { service, ebay } = setup();
+
+      await expect(service.getSellerIdentity(ACCOUNT_ID)).resolves.toEqual(IDENTITY);
+
+      expect(ebay.getSellerIdentity).toHaveBeenCalledWith(ACCOUNT_ID);
+    });
+
+    it('should propagate the eBay layer errors (unknown account, re-authorization)', async () => {
+      const { service, ebay } = setup();
+      const failure = new AppError('NOT_FOUND', 'Account not found');
+      ebay.getSellerIdentity.mockRejectedValue(failure);
+
+      await expect(service.getSellerIdentity(ACCOUNT_ID)).rejects.toBe(failure);
+    });
+  });
+
   describe('createAccount', () => {
     it('should create a pending account and return it with a signed authorization URL', async () => {
       const { service, accountStore, oauthClient } = setup();

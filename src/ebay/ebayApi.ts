@@ -1,0 +1,98 @@
+import eBayApi from 'ebay-api';
+import type { MarketplaceId } from 'ebay-api/lib/enums';
+import type { IEBayApiRequest } from 'ebay-api/lib/request.js';
+import type { EbayConfig } from '../config/env';
+import { AppError } from '../errors';
+import { fromEbayError } from './ebayErrors';
+import { EBAY_SCOPES } from './scopes';
+
+/** HTTP layer used by ebay-api; injectable so tests never reach eBay. */
+export type EbayHttpRequest = IEBayApiRequest;
+
+/** An ebay-api client; never leaves src/ebay with eBay data (see SellerIdentity…). */
+export type EbayApiClient = eBayApi;
+
+export interface EbayApiOptions {
+  marketplaceId?: string;
+  scopes?: string[];
+  request?: EbayHttpRequest;
+}
+
+/**
+ * Builds an ebay-api client for this instance's application (sandbox or production).
+ * Its own token auto-refresh is off: refreshes go through the per-account lock (ebayClient).
+ */
+export function createEbayApi(
+  config: EbayConfig,
+  { marketplaceId = config.marketplaceId, scopes = EBAY_SCOPES, request }: EbayApiOptions,
+): EbayApiClient {
+  return new eBayApi(
+    {
+      appId: config.appId,
+      certId: config.certId,
+      devId: config.devId,
+      ruName: config.ruName,
+      sandbox: config.sandbox,
+      marketplaceId: marketplaceId as MarketplaceId,
+      scope: scopes,
+      autoRefreshToken: false,
+    },
+    request,
+  );
+}
+
+export const invalidResponse = (what: string): AppError =>
+  new AppError('EBAY_API_ERROR', `Unexpected eBay response: ${what}`);
+
+/** Token endpoint answer, checked. Values are never echoed in errors. */
+export interface TokenResponse {
+  accessToken: string;
+  expiresIn: number;
+  refreshToken?: string;
+  refreshTokenExpiresIn?: number;
+}
+
+const isFilledString = (value: unknown): value is string =>
+  typeof value === 'string' && value !== '';
+
+export function parseTokenResponse(data: unknown): TokenResponse {
+  const token = (typeof data === 'object' && data !== null ? data : {}) as Record<string, unknown>;
+  if (!isFilledString(token.access_token)) throw invalidResponse('no access token');
+  if (typeof token.expires_in !== 'number') throw invalidResponse('no access token expiry');
+  return {
+    accessToken: token.access_token,
+    expiresIn: token.expires_in,
+    refreshToken: isFilledString(token.refresh_token) ? token.refresh_token : undefined,
+    refreshTokenExpiresIn:
+      typeof token.refresh_token_expires_in === 'number'
+        ? token.refresh_token_expires_in
+        : undefined,
+  };
+}
+
+/** eBay user owning the client's access token (commerce.identity getUser), fields checked. */
+export interface EbayUser {
+  userId: string;
+  username: string | null;
+  accountType: string | null;
+  registrationMarketplaceId: string | null;
+}
+
+const optionalString = (value: unknown): string | null => (isFilledString(value) ? value : null);
+
+export async function fetchEbayUser(client: EbayApiClient): Promise<EbayUser> {
+  let data: unknown;
+  try {
+    data = await client.commerce.identity.getUser();
+  } catch (error) {
+    throw fromEbayError(error);
+  }
+  const user = (typeof data === 'object' && data !== null ? data : {}) as Record<string, unknown>;
+  if (!isFilledString(user.userId)) throw invalidResponse('no user id');
+  return {
+    userId: user.userId,
+    username: optionalString(user.username),
+    accountType: optionalString(user.accountType),
+    registrationMarketplaceId: optionalString(user.registrationMarketplaceId),
+  };
+}

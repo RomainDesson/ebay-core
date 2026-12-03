@@ -9,6 +9,7 @@ const STORE_DIR = path.join(SRC_DIR, 'store');
 const CRYPTO_DIR = path.join(SRC_DIR, 'crypto');
 const SERVICES_DIR = path.join(SRC_DIR, 'services');
 const HTTP_DIR = path.join(SRC_DIR, 'http');
+const EBAY_DIR = path.join(SRC_DIR, 'ebay');
 
 /** Production .ts files under `dir` (tests and src/generated excluded). */
 const listSourceFiles = (dir: string): string[] =>
@@ -89,6 +90,20 @@ const isPrismaOutsideStore = (specifier: string, file: string): boolean =>
 const forbiddenInStore = (specifier: string, file: string): boolean =>
   targetsAny(file, specifier, SERVICES_DIR, HTTP_DIR);
 
+/** eBay libraries (ebay-api, and axios it is built on) are reserved to src/ebay. */
+const isEbayLibOutsideEbay = (specifier: string, file: string): boolean =>
+  !isInside(file, EBAY_DIR) && (isPackage(specifier, 'ebay-api') || isPackage(specifier, 'axios'));
+
+/** src/ebay is an outgoing adapter: no inbound adapter, no use case, no Prisma. */
+const forbiddenInEbay = (specifier: string, file: string): boolean =>
+  targetsAny(file, specifier, HTTP_DIR, SERVICES_DIR, GENERATED_DIR) ||
+  isPackage(specifier, '@prisma/client') ||
+  isPackage(specifier, '@prisma/adapter-pg');
+
+/** src/http only reaches eBay and the database through the services. */
+const forbiddenInHttp = (specifier: string, file: string): boolean =>
+  targetsAny(file, specifier, STORE_DIR, EBAY_DIR);
+
 /** src/crypto stays standalone: packages and node: builtins only. */
 const isInternalImport = (specifier: string, file: string): boolean =>
   resolveRelative(file, specifier) !== undefined;
@@ -124,15 +139,24 @@ describe('architecture', () => {
     expect(offenders).toEqual([]);
   });
 
-  it('should not import store/, axios nor ebay-api from src/http', () => {
-    const offenders = forbiddenImports(sourceFilesIn('http'), (specifier, file) => {
-      if (resolveRelative(file, specifier) !== undefined) {
-        return targetsAny(file, specifier, STORE_DIR);
-      }
-      return isPackage(specifier, 'axios') || isPackage(specifier, 'ebay-api');
-    });
+  it('should not import src/store nor src/ebay from src/http', () => {
+    expect(forbiddenImports(sourceFilesIn('http'), forbiddenInHttp)).toEqual([]);
+  });
 
-    expect(offenders).toEqual([]);
+  it('should import ebay-api and axios only from src/ebay', () => {
+    const files = listSourceFiles(SRC_DIR);
+    // The scan sees the eBay adapter's own library imports (and accepts them).
+    const ebayImports = files.filter((file) => isInside(file, EBAY_DIR)).flatMap(importsOf);
+    expect(ebayImports).toContain('ebay-api');
+
+    expect(forbiddenImports(files, isEbayLibOutsideEbay)).toEqual([]);
+  });
+
+  it('should not import src/http, src/services nor Prisma from src/ebay', () => {
+    const files = sourceFilesIn('ebay');
+    expect(files.length).toBeGreaterThan(0);
+
+    expect(forbiddenImports(files, forbiddenInEbay)).toEqual([]);
   });
 
   it('should not import express nor src/crypto from src/services', () => {
@@ -258,6 +282,39 @@ describe('architecture', () => {
       expect(forbiddenInStore('@/http/errorStatus', file)).toBe(true);
       expect(forbiddenInStore('../tokenStore', file)).toBe(false);
       expect(forbiddenInStore('../../crypto/tokenCipher', file)).toBe(false);
+    });
+
+    it('should detect ebay-api or axios imported outside src/ebay', () => {
+      for (const file of [fileIn('http'), fileIn('services', 'ebayService'), fileIn()]) {
+        expect(isEbayLibOutsideEbay('ebay-api', file)).toBe(true);
+        expect(isEbayLibOutsideEbay('ebay-api/lib/errors', file)).toBe(true);
+        expect(isEbayLibOutsideEbay('axios', file)).toBe(true);
+      }
+      expect(isEbayLibOutsideEbay('ebay-api', fileIn('ebay', 'ebayClient'))).toBe(false);
+      expect(isEbayLibOutsideEbay('axios', fileIn('ebay', 'ebayErrors'))).toBe(false);
+      expect(isEbayLibOutsideEbay('axios-like', fileIn('services'))).toBe(false);
+    });
+
+    it('should detect src/http, src/services or Prisma imported from src/ebay', () => {
+      const file = fileIn('ebay', 'ebayClient');
+
+      expect(forbiddenInEbay('../../http/app', file)).toBe(true);
+      expect(forbiddenInEbay('@/services/accountService', file)).toBe(true);
+      expect(forbiddenInEbay('../../generated/prisma/client', file)).toBe(true);
+      expect(forbiddenInEbay('@prisma/client', file)).toBe(true);
+      expect(forbiddenInEbay('../../store/tokenStore', file)).toBe(false);
+      expect(forbiddenInEbay('../../errors', file)).toBe(false);
+      expect(forbiddenInEbay('ebay-api', file)).toBe(false);
+    });
+
+    it('should detect src/store or src/ebay imported from src/http', () => {
+      const file = fileIn('http', 'routes');
+
+      expect(forbiddenInHttp('../../store/tokenStore', file)).toBe(true);
+      expect(forbiddenInHttp('../../ebay', file)).toBe(true);
+      expect(forbiddenInHttp('@/ebay/ebayClient', file)).toBe(true);
+      expect(forbiddenInHttp('../../services/accountService', file)).toBe(false);
+      expect(forbiddenInHttp('../../errors', file)).toBe(false);
     });
 
     it('should detect any internal module imported from src/crypto', () => {

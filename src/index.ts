@@ -1,22 +1,23 @@
 import { ConfigError, loadConfig } from './config/env';
 import { createTokenCipher } from './crypto/tokenCipher';
+import {
+  createEbayClientFactory,
+  createEbayGateway,
+  createEbayOAuthClient,
+  EBAY_SCOPES,
+  redactEbayError,
+} from './ebay';
 import { createLogSerializer } from './errors';
 import { createApp } from './http/app';
 import { AccountService } from './services/accountService';
-import {
-  ACCOUNT_SCOPES,
-  createEbayOAuthClient,
-  EBAY_SCOPES,
-  EbayService,
-  redactAxiosError,
-} from './services/ebayService';
+import { EbayService } from './services/ebayService';
 import { createOAuthStateSigner } from './services/oauthState';
 import { PrismaAccountStore } from './store/prismaAccountStore';
 import { createPrismaClient } from './store/prismaClient';
 import { redactPrismaLog } from './store/prismaErrors';
 import { PrismaTokenStore } from './store/prismaTokenStore';
 
-const logSafe = createLogSerializer([redactAxiosError, redactPrismaLog]);
+const logSafe = createLogSerializer([redactEbayError, redactPrismaLog]);
 
 async function main(): Promise<void> {
   const config = loadConfig();
@@ -30,14 +31,19 @@ async function main(): Promise<void> {
     marketplaceId: config.ebay.marketplaceId,
     scopes: EBAY_SCOPES,
   });
-  // Tokens are read on first use: an unreadable account never blocks the startup.
-  const ebayService = new EbayService(config.ebay, { tokenStore, accountStore, accountId });
+  // Tokens are read on each eBay call, never at startup: an unreadable account blocks nothing.
+  const ebay = createEbayGateway({
+    clients: createEbayClientFactory({ config: config.ebay, tokenStore, accountStore }),
+    config: config.ebay,
+  });
+  const ebayService = new EbayService(config.ebay, { ebay, tokenStore, accountId });
   const accountService = new AccountService({
     accountStore,
     oauthClient: createEbayOAuthClient(config.ebay),
+    ebay,
     stateSigner: createOAuthStateSigner(config.oauth.stateSecret),
     marketplaceId: config.ebay.marketplaceId,
-    scopes: ACCOUNT_SCOPES,
+    scopes: EBAY_SCOPES,
     defaultAccountId: accountId,
   });
   const app = createApp({
