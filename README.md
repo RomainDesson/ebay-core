@@ -18,6 +18,7 @@ npm run dev
 | `npm run build` | Compile TypeScript → `dist/` |
 | `npm start` | Lance `dist/index.js` (Railway : `build` est exécuté avant) |
 | `npm test` | Tests Jest (swc + supertest), sans vérification de types |
+| `npm run test:coverage` | Tests + rapport de coverage (objectif 100 %) |
 | `npm run typecheck` | Vérification des types (`tsc --noEmit`) |
 | `npm run lint` / `npm run format` | Biome (lint + format) |
 

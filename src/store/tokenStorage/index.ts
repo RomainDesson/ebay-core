@@ -13,11 +13,10 @@ type TokenFile = Record<string, StoredTokens>;
 export class TokenStorage {
   private readonly filePath: string;
 
-  constructor() {
-    // src/store and dist/store are both two levels below the project root.
-    this.filePath = process.env.STORAGE_PATH
-      ? path.join(process.env.STORAGE_PATH, 'tokens.json')
-      : path.join(__dirname, '../../tokens.json');
+  /** @param storagePath folder holding tokens.json (defaults to the project root). */
+  constructor(storagePath?: string) {
+    // src/store/tokenStorage and dist/store/tokenStorage are three levels below the root.
+    this.filePath = path.join(storagePath ?? path.join(__dirname, '../../..'), 'tokens.json');
   }
 
   async saveTokens(accountId: string, tokens: StoredTokens): Promise<void> {
@@ -51,7 +50,3 @@ export class TokenStorage {
     }
   }
 }
-
-const tokenStorage = new TokenStorage();
-
-export default tokenStorage;

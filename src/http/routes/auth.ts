@@ -29,9 +29,9 @@ export function authRouter(ebayService: EbayServicePort): Router {
     // OAuth URL that gets encoded into the `ru` parameter
     const oauthUrl = `https://${config.sandbox ? 'auth.sandbox' : 'auth'}.ebay.com/oauth2/authorize`;
     const oauthParams = new URLSearchParams({
-      client_id: String(config.appId),
+      client_id: config.appId,
       response_type: 'code',
-      redirect_uri: String(config.ruName),
+      redirect_uri: config.ruName,
       scope: ebayService.getRequiredScopes(),
       prompt: 'login',
     });
