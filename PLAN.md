@@ -122,7 +122,6 @@ Corriger la récupération des annonces (l'endpoint actuel `/sell/marketplace/v1
 
 - Tests unitaires des services (client `ebay-api` mocké), du TokenStore (chiffrement/déchiffrement), du middleware clé API, du `state` OAuth.
 - Tests des routes avec `supertest` sur `createApp()`.
-- Validation par injection de bugs (conventions globales).
 
 ### Phase 7 — Déploiement & doc
 

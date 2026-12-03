@@ -20,7 +20,6 @@ Toutes les erreurs de l'API passent par un middleware central et ont le même fo
 
 - [ ] Toutes les routes existantes renvoient le format unifié en cas d'erreur.
 - [ ] Tests : `AppError` → bon status/code ; erreur eBay 401/429 → bon code ; erreur inconnue → 500 sans stack ; route inconnue → 404.
-- [ ] Tests validés par injection de bugs.
 
 ## Questions ouvertes (à poser à Romain avant de commencer)
 

@@ -15,7 +15,7 @@ Un module de configuration unique qui lit les variables d'environnement, les val
 - [ ] Démarrage sans `EBAY_APP_ID` (ou équivalent) → arrêt immédiat avec un message qui nomme la variable.
 - [ ] `EBAY_SANDBOX` invalide (ex. `"oui"`) → erreur explicite.
 - [ ] Le marketplace vient de la config (aujourd'hui `EBAY_FR` est codé en dur alors que `EBAY_MARKETPLACE_ID` existe).
-- [ ] Tests unitaires du schéma (valide, manquant, invalide), validés par injection de bugs.
+- [ ] Tests unitaires du schéma (valide, manquant, invalide).
 
 ## Décisions prises (modifiables)
 
