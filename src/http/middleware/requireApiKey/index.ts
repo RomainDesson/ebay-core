@@ -42,8 +42,8 @@ export function requireApiKey({ apiKey, publicRoutes }: RequireApiKeyOptions): R
     }
 
     // Same error whatever the reason (missing, malformed or wrong key): reveal nothing.
-    // Rendered by the central errorHandler, which does not log 4xx (the key never reaches logs).
+    // Rendered by the central error handler (401 from HTTP_STATUS_BY_CODE), which does not log 4xx (the key never reaches logs).
     res.set('WWW-Authenticate', 'Bearer');
-    next(new AppError('UNAUTHORIZED', 401, 'Missing or invalid API key'));
+    next(new AppError('UNAUTHORIZED', 'Missing or invalid API key'));
   };
 }

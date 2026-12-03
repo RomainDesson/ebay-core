@@ -205,13 +205,12 @@ describe('EbayService', () => {
   });
 
   describe('ensureValidToken', () => {
-    it('should reject with EBAY_AUTH_REQUIRED / 401 when there are no tokens', async () => {
+    it('should reject with EBAY_AUTH_REQUIRED when there are no tokens', async () => {
       const { service } = await makeService();
 
       const error = await captureAppError(service.ensureValidToken());
 
       expect(error.code).toBe('EBAY_AUTH_REQUIRED');
-      expect(error.status).toBe(401);
     });
 
     it('should return the current access token when it is still valid', async () => {
@@ -230,15 +229,22 @@ describe('EbayService', () => {
       const error = await captureAppError(service.getActiveListings());
 
       expect(error.code).toBe('EBAY_AUTH_REQUIRED');
-      expect(error.status).toBe(401);
       expect(getSpy).not.toHaveBeenCalled();
     });
 
+    it('should raise AppErrors without HTTP status', async () => {
+      const { service } = await makeService();
+
+      const error = await captureAppError(service.getActiveListings());
+
+      expect(error).not.toHaveProperty('status');
+    });
+
     it.each([
-      [401, 'EBAY_AUTH_EXPIRED', 401],
-      [429, 'EBAY_RATE_LIMIT', 429],
-      [500, 'EBAY_API_ERROR', 502],
-    ])('should map an eBay %i to %s / %i', async (ebayStatus, code, status) => {
+      [401, 'EBAY_AUTH_EXPIRED'],
+      [429, 'EBAY_RATE_LIMIT'],
+      [500, 'EBAY_API_ERROR'],
+    ])('should map an eBay %i to %s', async (ebayStatus, code) => {
       const { service } = await makeService();
       withValidTokens(service);
       const original = axiosError(ebayStatus);
@@ -247,11 +253,10 @@ describe('EbayService', () => {
       const error = await captureAppError(service.getActiveListings());
 
       expect(error.code).toBe(code);
-      expect(error.status).toBe(status);
       expect(error.cause).toBe(original);
     });
 
-    it('should map a network error to EBAY_API_ERROR / 502', async () => {
+    it('should map a network error to EBAY_API_ERROR', async () => {
       const { service } = await makeService();
       withValidTokens(service);
       getSpy.mockRejectedValue(axiosError());
@@ -259,7 +264,6 @@ describe('EbayService', () => {
       const error = await captureAppError(service.getActiveListings());
 
       expect(error.code).toBe('EBAY_API_ERROR');
-      expect(error.status).toBe(502);
     });
 
     it('should return the response data on success', async () => {
@@ -276,7 +280,7 @@ describe('EbayService', () => {
 
   describe('refreshAccessToken (expired token)', () => {
     it.each([400, 401])(
-      'should reject with EBAY_AUTH_REQUIRED / 401 when eBay refuses the refresh token (%i)',
+      'should reject with EBAY_AUTH_REQUIRED when eBay refuses the refresh token (%i)',
       async (ebayStatus) => {
         const { service } = await makeService();
         withExpiredTokens(service);
@@ -285,7 +289,6 @@ describe('EbayService', () => {
         const error = await captureAppError(service.ensureValidToken());
 
         expect(error.code).toBe('EBAY_AUTH_REQUIRED');
-        expect(error.status).toBe(401);
       },
     );
 
@@ -293,7 +296,7 @@ describe('EbayService', () => {
       ['a network error', undefined],
       ['a 500', 500],
       ['a 503', 503],
-    ])('should reject with EBAY_API_ERROR / 502 on %s', async (_label, ebayStatus) => {
+    ])('should reject with EBAY_API_ERROR on %s', async (_label, ebayStatus) => {
       const { service } = await makeService();
       withExpiredTokens(service);
       postSpy.mockRejectedValue(axiosError(ebayStatus));
@@ -301,10 +304,9 @@ describe('EbayService', () => {
       const error = await captureAppError(service.refreshAccessToken());
 
       expect(error.code).toBe('EBAY_API_ERROR');
-      expect(error.status).toBe(502);
     });
 
-    it('should reject with INTERNAL_ERROR / 500 on a non-axios error', async () => {
+    it('should reject with INTERNAL_ERROR on a non-axios error', async () => {
       const { service, storage } = await makeService();
       withExpiredTokens(service);
       const original = new Error('boom');
@@ -313,7 +315,6 @@ describe('EbayService', () => {
       const error = await captureAppError(service.refreshAccessToken());
 
       expect(error.code).toBe('INTERNAL_ERROR');
-      expect(error.status).toBe(500);
       expect(error.cause).toBe(original);
       expect(storage.saveTokens).not.toHaveBeenCalled();
     });
@@ -394,14 +395,13 @@ describe('EbayService', () => {
   });
 
   describe('getInitialTokens', () => {
-    it('should reject with EBAY_API_ERROR / 502 when eBay rejects the code (400)', async () => {
+    it('should reject with EBAY_API_ERROR when eBay rejects the code (400)', async () => {
       const { service, storage } = await makeService();
       postSpy.mockRejectedValue(axiosError(400));
 
       const error = await captureAppError(service.getInitialTokens('bad-code'));
 
       expect(error.code).toBe('EBAY_API_ERROR');
-      expect(error.status).toBe(502);
       expect(storage.saveTokens).not.toHaveBeenCalled();
     });
 

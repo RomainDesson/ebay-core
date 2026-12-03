@@ -2,7 +2,9 @@ import { inspect } from 'node:util';
 import axios, { AxiosError, AxiosHeaders, type InternalAxiosRequestConfig } from 'axios';
 import request from 'supertest';
 import type { EbayConfig } from '../../config/env';
+import { createLogSerializer } from '../../errors';
 import { EbayService } from '../../services/ebayService';
+import { redactAxiosError } from '../../services/ebayService/ebayErrors';
 import type { TokenStorage } from '../../store/tokenStorage';
 import { createApp } from '.';
 
@@ -94,7 +96,11 @@ const makeStorage = (tokens: { tokenExpiration: number } | null) =>
 /** Real EbayService (created through its factory) mounted in the real app. */
 const makeApp = async (tokens: { tokenExpiration: number } | null) => {
   const ebayService = await EbayService.create(config, makeStorage(tokens));
-  const app = createApp({ ebayService, apiKey: API_KEY });
+  const app = createApp({
+    services: { ebayService },
+    http: { apiKey: API_KEY, rateLimit: { windowMs: 60_000, max: 1000 } },
+    logSerializer: createLogSerializer([redactAxiosError]),
+  });
   // Every request carries the gateway key, which must not reach the logs either.
   const agent = request.agent(app);
   agent.set('Authorization', `Bearer ${API_KEY}`);
@@ -169,7 +175,7 @@ describe('no secrets in logs (createApp + real EbayService)', () => {
 
     const res = await (await makeApp(EXPIRED)).get('/api/listings');
 
-    expect(res.status).toBe(401);
+    expect(res.status).toBe(409);
     expect(res.body.error.code).toBe('EBAY_AUTH_REQUIRED');
     expectNoSecrets(loggedText());
     expectNoSecrets(res.text);

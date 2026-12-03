@@ -1,5 +1,6 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
+import { toLogSafe } from '../../errors';
 
 export interface StoredTokens {
   accessToken: string | null;
@@ -36,7 +37,7 @@ export class TokenStorage {
 
       await fs.writeFile(this.filePath, JSON.stringify(allTokens, null, 2));
     } catch (error) {
-      console.error('Failed to save tokens:', error);
+      console.error('Failed to save tokens:', toLogSafe(error));
     }
   }
 
