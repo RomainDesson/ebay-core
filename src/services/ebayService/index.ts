@@ -1,7 +1,10 @@
 import axios from 'axios';
 import type { EbayConfig } from '../../config/env';
-import { AppError, fromEbayError } from '../../errors';
+import { AppError } from '../../errors';
 import type { TokenStorage } from '../../store/tokenStorage';
+import { fromEbayError } from './ebayErrors';
+
+export { fromEbayError, redactAxiosError } from './ebayErrors';
 
 interface EbayTokenResponse {
   access_token: string;
@@ -19,7 +22,7 @@ export interface InitialTokens {
 const EXPIRY_MARGIN_MS = 5 * 60 * 1000;
 
 const authRequired = (cause?: unknown) =>
-  new AppError('EBAY_AUTH_REQUIRED', 401, 'eBay authentication required', { cause });
+  new AppError('EBAY_AUTH_REQUIRED', 'eBay authentication required', { cause });
 
 export class EbayService {
   readonly config: EbayConfig;
