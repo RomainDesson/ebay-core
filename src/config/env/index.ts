@@ -20,8 +20,8 @@ const envSchema = z.object({
   STORAGE_PATH: z.string().optional(),
   // Never echo the value in error messages: only its length requirement.
   GATEWAY_API_KEY: z
-    .string({ error: 'obligatoire, ne doit pas être vide' })
-    .min(32, 'doit contenir au moins 32 caractères (générer : openssl rand -base64 32)'),
+    .string({ error: 'required, must not be empty' })
+    .min(32, 'must be at least 32 characters long (generate one: openssl rand -base64 32)'),
 });
 
 export interface EbayConfig {
