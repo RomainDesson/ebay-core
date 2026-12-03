@@ -1,6 +1,6 @@
 import axios, { type AxiosError } from 'axios';
-import type { AccountConfig } from '../config/ebayConfig';
-import tokenStorage from '../store/tokenStorage';
+import type { EbayConfig } from '../config/env';
+import type { TokenStorage } from '../store/tokenStorage';
 
 interface EbayTokenResponse {
   access_token: string;
@@ -15,15 +15,17 @@ export interface InitialTokens {
 }
 
 export class EbayService {
-  readonly config: AccountConfig;
+  readonly config: EbayConfig;
   readonly baseUrl: string;
+  private readonly tokenStorage: TokenStorage;
 
   accessToken: string | null = null;
   refreshToken: string | null = null;
   tokenExpiration: number | null = null;
 
-  constructor(accountConfig: AccountConfig) {
-    this.config = accountConfig;
+  constructor(config: EbayConfig, tokenStorage: TokenStorage) {
+    this.config = config;
+    this.tokenStorage = tokenStorage;
     this.baseUrl = this.config.sandbox ? 'https://api.sandbox.ebay.com' : 'https://api.ebay.com';
 
     // Not awaited on purpose for now (behavior kept as is, fixed in ticket 04).
@@ -32,11 +34,11 @@ export class EbayService {
 
   // Token management
   private get storageKey(): string {
-    return String(this.config.appId);
+    return this.config.appId;
   }
 
   async loadTokens(): Promise<void> {
-    const savedTokens = await tokenStorage.getTokens(this.storageKey);
+    const savedTokens = await this.tokenStorage.getTokens(this.storageKey);
     if (savedTokens) {
       this.accessToken = savedTokens.accessToken;
       this.refreshToken = savedTokens.refreshToken;
@@ -65,7 +67,7 @@ export class EbayService {
       this.refreshToken = response.data.refresh_token;
       this.tokenExpiration = Date.now() + response.data.expires_in * 1000 - 300000;
 
-      await tokenStorage.saveTokens(this.storageKey, {
+      await this.tokenStorage.saveTokens(this.storageKey, {
         accessToken: this.accessToken,
         refreshToken: this.refreshToken,
         tokenExpiration: this.tokenExpiration,
@@ -180,7 +182,7 @@ export class EbayService {
       this.refreshToken = response.data.refresh_token;
       this.tokenExpiration = Date.now() + response.data.expires_in * 1000 - 300000;
 
-      await tokenStorage.saveTokens(this.storageKey, {
+      await this.tokenStorage.saveTokens(this.storageKey, {
         accessToken: this.accessToken,
         refreshToken: this.refreshToken,
         tokenExpiration: this.tokenExpiration,

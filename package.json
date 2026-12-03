@@ -8,6 +8,7 @@
     "start": "node dist/index.js",
     "typecheck": "tsc --noEmit",
     "test": "jest",
+    "test:coverage": "jest --coverage",
     "lint": "biome check .",
     "format": "biome check --write ."
   },
@@ -20,7 +21,8 @@
     "ebay-api": "^9.1.1",
     "express": "^4.21.2",
     "express-rate-limit": "^7.5.0",
-    "helmet": "^8.0.0"
+    "helmet": "^8.0.0",
+    "zod": "^4.6.7"
   },
   "engines": {
     "node": ">=20.0.0"

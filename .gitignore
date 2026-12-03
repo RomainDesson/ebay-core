@@ -13,3 +13,6 @@ dist/
 # Divers
 .DS_Store
 *.log
+
+# Tests
+coverage/

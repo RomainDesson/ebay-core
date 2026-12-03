@@ -15,6 +15,7 @@ module.exports = {
       },
     ],
   },
+  collectCoverageFrom: ['src/**/*.ts', '!src/**/*.test.ts'],
   moduleNameMapper: {
     '^@/(.*)$': '<rootDir>/src/$1',
   },

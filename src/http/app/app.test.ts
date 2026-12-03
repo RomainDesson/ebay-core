@@ -1,12 +1,12 @@
 import request from 'supertest';
-import type { AccountConfig } from '../../config/ebayConfig';
+import type { EbayConfig } from '../../config/env';
 import type { EbayServicePort } from '../routes/types';
 import { createApp } from '.';
 
 const SCOPES =
   'https://api.ebay.com/oauth/api_scope https://api.ebay.com/oauth/api_scope/sell.inventory';
 
-const makeConfig = (overrides: Partial<AccountConfig> = {}): AccountConfig => ({
+const makeConfig = (overrides: Partial<EbayConfig> = {}): EbayConfig => ({
   appId: 'TestApp-1234567890',
   certId: 'cert',
   devId: 'dev',
@@ -36,18 +36,26 @@ const parseAuthUrl = (authUrl: string) => {
 };
 
 describe('createApp', () => {
-  const originalSandbox = process.env.EBAY_SANDBOX;
-
   beforeEach(() => {
     jest.clearAllMocks();
     jest.spyOn(console, 'log').mockImplementation(() => {});
-    process.env.EBAY_SANDBOX = 'true';
   });
 
   afterEach(() => {
     jest.restoreAllMocks();
-    process.env.EBAY_SANDBOX = originalSandbox;
   });
+
+  /** Sets process.env.EBAY_SANDBOX for one test to prove routes ignore it. */
+  const withEnvSandbox = async (value: string, run: () => Promise<void>) => {
+    const original = process.env.EBAY_SANDBOX;
+    process.env.EBAY_SANDBOX = value;
+    try {
+      await run();
+    } finally {
+      if (original === undefined) delete process.env.EBAY_SANDBOX;
+      else process.env.EBAY_SANDBOX = original;
+    }
+  };
 
   describe('GET /health', () => {
     it('should return 200 with { status: "ok" }', async () => {
@@ -107,15 +115,30 @@ describe('createApp', () => {
     });
 
     it('should report production and no token', async () => {
-      process.env.EBAY_SANDBOX = 'false';
+      const ebayService = makeService({ config: makeConfig({ sandbox: false }) });
 
-      const res = await request(createApp({ ebayService: makeService() })).get('/status');
+      const res = await request(createApp({ ebayService })).get('/status');
 
       expect(res.body).toEqual({
         status: 'ok',
         environment: 'production',
         hasToken: false,
         tokenExpiration: null,
+      });
+    });
+
+    it('should derive the environment from the service config, not process.env', async () => {
+      await withEnvSandbox('true', async () => {
+        const ebayService = makeService({ config: makeConfig({ sandbox: false }) });
+
+        const res = await request(createApp({ ebayService })).get('/status');
+
+        expect(res.body.environment).toBe('production');
+      });
+      await withEnvSandbox('false', async () => {
+        const res = await request(createApp({ ebayService: makeService() })).get('/status');
+
+        expect(res.body.environment).toBe('sandbox');
       });
     });
   });
@@ -176,6 +199,29 @@ describe('createApp', () => {
       expect(res.status).toBe(200);
       expect(res.body.appIdPrefix).toBe('TestApp-12...');
       expect(res.body.marketplaceId).toBe('EBAY_FR');
+    });
+
+    it('should expose the marketplace from the service config', async () => {
+      const ebayService = makeService({ config: makeConfig({ marketplaceId: 'EBAY_DE' }) });
+
+      const res = await request(createApp({ ebayService })).get('/debug/config');
+
+      expect(res.body.marketplaceId).toBe('EBAY_DE');
+    });
+
+    it('should derive the environment from the service config, not process.env', async () => {
+      await withEnvSandbox('true', async () => {
+        const ebayService = makeService({ config: makeConfig({ sandbox: false }) });
+
+        const res = await request(createApp({ ebayService })).get('/debug/config');
+
+        expect(res.body.environment).toBe('production');
+      });
+      await withEnvSandbox('false', async () => {
+        const res = await request(createApp({ ebayService: makeService() })).get('/debug/config');
+
+        expect(res.body.environment).toBe('sandbox');
+      });
     });
   });
 });

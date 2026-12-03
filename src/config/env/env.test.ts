@@ -1,0 +1,193 @@
+import dotenv from 'dotenv';
+import { ConfigError, loadConfig, parseConfig } from '.';
+
+// Never read the real .env file from tests.
+jest.mock('dotenv');
+
+const validEnv = (overrides: Record<string, string | undefined> = {}) => ({
+  EBAY_APP_ID: 'App-123',
+  EBAY_CERT_ID: 'Cert-456',
+  EBAY_DEV_ID: 'Dev-789',
+  EBAY_RUNAME: 'My-RuName',
+  EBAY_SANDBOX: 'true',
+  EBAY_MARKETPLACE_ID: 'EBAY_DE',
+  PORT: '8080',
+  STORAGE_PATH: '/data',
+  ...overrides,
+});
+
+/** Runs parseConfig and returns the thrown ConfigError (fails if nothing / something else is thrown). */
+const captureConfigError = (env: Record<string, string | undefined>): ConfigError => {
+  try {
+    parseConfig(env);
+  } catch (error) {
+    expect(error).toBeInstanceOf(ConfigError);
+    return error as ConfigError;
+  }
+  throw new Error('Expected parseConfig to throw a ConfigError');
+};
+
+const REQUIRED_VARS = [
+  'EBAY_APP_ID',
+  'EBAY_CERT_ID',
+  'EBAY_DEV_ID',
+  'EBAY_RUNAME',
+  'EBAY_SANDBOX',
+] as const;
+
+describe('parseConfig', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('should map a complete valid environment to a typed config', () => {
+    expect(parseConfig(validEnv())).toEqual({
+      port: 8080,
+      storagePath: '/data',
+      ebay: {
+        appId: 'App-123',
+        certId: 'Cert-456',
+        devId: 'Dev-789',
+        ruName: 'My-RuName',
+        sandbox: true,
+        marketplaceId: 'EBAY_DE',
+      },
+    });
+  });
+
+  it('should parse EBAY_SANDBOX "false" as false', () => {
+    expect(parseConfig(validEnv({ EBAY_SANDBOX: 'false' })).ebay.sandbox).toBe(false);
+  });
+
+  it('should apply defaults for optional variables', () => {
+    const config = parseConfig(
+      validEnv({ PORT: undefined, STORAGE_PATH: undefined, EBAY_MARKETPLACE_ID: undefined }),
+    );
+
+    expect(config.port).toBe(3000);
+    expect(config.storagePath).toBeUndefined();
+    expect(config.ebay.marketplaceId).toBe('EBAY_FR');
+  });
+
+  it('should not read process.env', () => {
+    const original = process.env.EBAY_APP_ID;
+    process.env.EBAY_APP_ID = 'from-process-env';
+    try {
+      expect(parseConfig(validEnv()).ebay.appId).toBe('App-123');
+      const error = captureConfigError(validEnv({ EBAY_APP_ID: undefined }));
+      expect(error.message).toContain('EBAY_APP_ID');
+    } finally {
+      if (original === undefined) delete process.env.EBAY_APP_ID;
+      else process.env.EBAY_APP_ID = original;
+    }
+  });
+
+  describe.each(REQUIRED_VARS)('required variable %s', (name) => {
+    it('should throw a ConfigError naming the variable when missing', () => {
+      const error = captureConfigError(validEnv({ [name]: undefined }));
+
+      expect(error.message).toContain(name);
+      expect(error.issues).toHaveLength(1);
+      expect(error.issues[0]).toContain(name);
+    });
+
+    it('should throw a ConfigError naming the variable when empty', () => {
+      const error = captureConfigError(validEnv({ [name]: '' }));
+
+      expect(error.message).toContain(name);
+      expect(error.issues).toHaveLength(1);
+      expect(error.issues[0]).toContain(name);
+    });
+  });
+
+  it.each(['oui', '1', 'TRUE', 'yes', 'False'])(
+    'should reject EBAY_SANDBOX=%p with an error naming EBAY_SANDBOX',
+    (value) => {
+      const error = captureConfigError(validEnv({ EBAY_SANDBOX: value }));
+
+      expect(error.issues).toHaveLength(1);
+      expect(error.issues[0]).toContain('EBAY_SANDBOX');
+      expect(error.message).toContain('EBAY_SANDBOX');
+    },
+  );
+
+  it.each(['abc', '0', '-1', '3.5'])('should reject PORT=%p with an error naming PORT', (value) => {
+    const error = captureConfigError(validEnv({ PORT: value }));
+
+    expect(error.issues).toHaveLength(1);
+    expect(error.issues[0]).toContain('PORT');
+    expect(error.message).toContain('PORT');
+  });
+
+  it('should list every invalid variable at once', () => {
+    const error = captureConfigError(
+      validEnv({ EBAY_APP_ID: undefined, EBAY_RUNAME: '', EBAY_SANDBOX: 'oui', PORT: 'abc' }),
+    );
+
+    expect(error.issues).toHaveLength(4);
+    for (const name of ['EBAY_APP_ID', 'EBAY_RUNAME', 'EBAY_SANDBOX', 'PORT']) {
+      expect(error.issues.some((issue) => issue.includes(name))).toBe(true);
+      expect(error.message).toContain(name);
+    }
+  });
+
+  it('should report all required variables for an empty environment', () => {
+    const error = captureConfigError({});
+
+    expect(error.issues).toHaveLength(REQUIRED_VARS.length);
+    for (const name of REQUIRED_VARS) {
+      expect(error.message).toContain(name);
+    }
+  });
+
+  it('should ignore the legacy _1 suffixed variables', () => {
+    const error = captureConfigError({
+      EBAY_APP_ID_1: 'App-123',
+      EBAY_CERT_ID_1: 'Cert-456',
+      EBAY_DEV_ID_1: 'Dev-789',
+      EBAY_RUNAME_1: 'My-RuName',
+      EBAY_USERNAME_1: 'seller',
+      EBAY_SANDBOX: 'true',
+    });
+
+    for (const name of ['EBAY_APP_ID', 'EBAY_CERT_ID', 'EBAY_DEV_ID', 'EBAY_RUNAME']) {
+      expect(error.issues.some((issue) => issue.includes(name))).toBe(true);
+    }
+    expect(error.issues.some((issue) => issue.includes('EBAY_SANDBOX'))).toBe(false);
+  });
+});
+
+describe('loadConfig', () => {
+  const originalEnv = process.env;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    process.env = {};
+  });
+
+  afterEach(() => {
+    process.env = originalEnv;
+  });
+
+  it('should load .env with dotenv then validate process.env', () => {
+    jest.mocked(dotenv.config).mockImplementation(() => {
+      Object.assign(process.env, validEnv({ EBAY_SANDBOX: 'false', PORT: undefined }));
+      return { parsed: {} };
+    });
+
+    const config = loadConfig();
+
+    expect(dotenv.config).toHaveBeenCalledTimes(1);
+    expect(config.ebay.appId).toBe('App-123');
+    expect(config.ebay.sandbox).toBe(false);
+    expect(config.port).toBe(3000);
+  });
+
+  it('should throw a ConfigError when process.env is invalid', () => {
+    jest.mocked(dotenv.config).mockReturnValue({ parsed: {} });
+    Object.assign(process.env, validEnv({ EBAY_CERT_ID: undefined }));
+
+    expect(() => loadConfig()).toThrow(ConfigError);
+    expect(() => loadConfig()).toThrow(/EBAY_CERT_ID/);
+  });
+});
