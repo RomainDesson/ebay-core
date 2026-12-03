@@ -30,7 +30,12 @@ const makeService = (overrides: Partial<EbayServicePort> = {}): jest.Mocked<Ebay
 const API_KEY = 'test-gateway-api-key-0123456789abcdef';
 const AUTH = { Authorization: `Bearer ${API_KEY}` };
 
-const HTTP: HttpConfig = { apiKey: API_KEY, rateLimit: { windowMs: 60_000, max: 1000 } };
+const HTTP: HttpConfig = {
+  apiKey: API_KEY,
+  rateLimit: { windowMs: 60_000, max: 1000, publicMax: 1000 },
+  trustProxy: 1,
+  corsOrigins: [],
+};
 
 const ACCOUNT = {
   id: '11111111-2222-4333-8444-555555555555',
@@ -507,11 +512,11 @@ describe('createApp', () => {
   });
 
   describe('rate limiting', () => {
-    it('should answer 429 RATE_LIMITED in the unified format once the limit is reached', async () => {
-      const app = makeApp(makeService(), {
-        apiKey: API_KEY,
-        rateLimit: { windowMs: 60_000, max: 1 },
-      });
+    const limited = (rateLimit: Partial<HttpConfig['rateLimit']>) =>
+      makeApp(makeService(), { ...HTTP, rateLimit: { ...HTTP.rateLimit, ...rateLimit } });
+
+    it('should answer 429 RATE_LIMITED in the unified format on a public route over publicMax', async () => {
+      const app = limited({ publicMax: 1 });
 
       const first = await request(app).get('/health');
       const second = await request(app).get('/health');
@@ -522,10 +527,22 @@ describe('createApp', () => {
       expect(typeof second.body.error.message).toBe('string');
     });
 
+    it('should count the OAuth callback in the per-IP public counter, not per key', async () => {
+      const app = limited({ max: 100, publicMax: 1 });
+
+      const first = await request(app).get('/auth/ebay/callback?code=xyz&state=st');
+      const second = await request(app).get('/auth/ebay/callback?code=xyz&state=st');
+      const withKey = await request(app).get('/status').set(AUTH);
+
+      expect(first.status).toBe(200);
+      expect(second.status).toBe(429);
+      expect(second.body.error.code).toBe('RATE_LIMITED');
+      expect(withKey.status).toBe(200);
+    });
+
     it('should create a separate limiter for each app', async () => {
-      const http = { apiKey: API_KEY, rateLimit: { windowMs: 60_000, max: 1 } };
-      const first = makeApp(makeService(), http);
-      const second = makeApp(makeService(), http);
+      const first = limited({ publicMax: 1 });
+      const second = limited({ publicMax: 1 });
 
       await request(first).get('/health');
       const res = await request(second).get('/health');
@@ -533,19 +550,125 @@ describe('createApp', () => {
       expect(res.status).toBe(200);
     });
 
-    it('should take the limit from http.rateLimit', async () => {
-      const app = makeApp(makeService(), {
-        apiKey: API_KEY,
-        rateLimit: { windowMs: 60_000, max: 7 },
-      });
+    it('should expose standard RateLimit headers with the configured limit', async () => {
+      const res = await request(limited({ max: 7 }))
+        .get('/status')
+        .set(AUTH);
 
+      expect(res.headers['ratelimit-limit'] ?? res.headers['ratelimit-policy']).toContain('7');
+    });
+
+    it('should limit authenticated routes per API key with max', async () => {
+      const app = limited({ max: 2 });
+
+      const statuses = [];
+      for (let i = 0; i < 3; i++) {
+        statuses.push((await request(app).get('/status').set(AUTH)).status);
+      }
+
+      expect(statuses).toEqual([200, 200, 429]);
+    });
+
+    it('should count rejected (401) requests per IP, apart from authenticated ones', async () => {
+      const app = limited({ max: 100, publicMax: 2 });
+
+      const bad = { Authorization: 'Bearer wrong' };
+      const rejected = [];
+      for (let i = 0; i < 3; i++) {
+        rejected.push((await request(app).get('/status').set(bad)).status);
+      }
+      const authenticated = await request(app).get('/status').set(AUTH);
+
+      expect(rejected).toEqual([401, 401, 429]);
+      expect(authenticated.status).toBe(200);
+    });
+
+    it('should not count authenticated requests in the per-IP counter', async () => {
+      const app = limited({ max: 100, publicMax: 1 });
+
+      await request(app).get('/status').set(AUTH);
+      await request(app).get('/status').set(AUTH);
       const res = await request(app).get('/health');
 
-      const limit =
-        res.headers['ratelimit-limit'] ??
-        res.headers['x-ratelimit-limit'] ??
-        res.headers['ratelimit-policy']?.split(';')[0];
-      expect(limit).toBe('7');
+      expect(res.status).toBe(200);
+    });
+
+    it('should use X-Forwarded-For to tell clients apart behind a proxy', async () => {
+      const app = limited({ publicMax: 1 });
+
+      const a1 = await request(app).get('/health').set('X-Forwarded-For', '203.0.113.1');
+      const a2 = await request(app).get('/health').set('X-Forwarded-For', '203.0.113.1');
+      const b = await request(app).get('/health').set('X-Forwarded-For', '203.0.113.2');
+
+      expect([a1.status, a2.status, b.status]).toEqual([200, 429, 200]);
+    });
+
+    it('should ignore X-Forwarded-For when trustProxy is 0', async () => {
+      const app = makeApp(makeService(), {
+        ...HTTP,
+        trustProxy: 0,
+        rateLimit: { ...HTTP.rateLimit, publicMax: 1 },
+      });
+
+      await request(app).get('/health').set('X-Forwarded-For', '203.0.113.1');
+      const res = await request(app).get('/health').set('X-Forwarded-For', '203.0.113.2');
+
+      expect(res.status).toBe(429);
+    });
+  });
+
+  describe('CORS', () => {
+    const withOrigins = (corsOrigins: string[]) => makeApp(makeService(), { ...HTTP, corsOrigins });
+
+    it('should send no Access-Control-Allow-Origin by default', async () => {
+      const res = await request(withOrigins([])).get('/health').set('Origin', 'https://a.example');
+
+      expect(res.headers['access-control-allow-origin']).toBeUndefined();
+    });
+
+    it('should allow a listed origin only', async () => {
+      const app = withOrigins(['https://a.example']);
+
+      const allowed = await request(app).get('/health').set('Origin', 'https://a.example');
+      const other = await request(app).get('/health').set('Origin', 'https://b.example');
+
+      expect(allowed.headers['access-control-allow-origin']).toBe('https://a.example');
+      expect(other.headers['access-control-allow-origin']).toBeUndefined();
+    });
+
+    it('should never answer a wildcard', async () => {
+      const res = await request(withOrigins(['https://a.example']))
+        .get('/health')
+        .set('Origin', 'https://b.example');
+
+      expect(res.headers['access-control-allow-origin']).not.toBe('*');
+    });
+  });
+
+  describe('hardening', () => {
+    it('should not expose x-powered-by', async () => {
+      const res = await request(makeApp(makeService())).get('/health');
+
+      expect(res.headers['x-powered-by']).toBeUndefined();
+    });
+
+    it('should answer 413 in the unified format when the JSON body exceeds 100kb', async () => {
+      const res = await request(makeApp(makeService()))
+        .post('/anything')
+        .set(AUTH)
+        .send({ data: 'x'.repeat(200 * 1024) });
+
+      expect(res.status).toBe(413);
+      expect(res.body.error.code).toBe('PAYLOAD_TOO_LARGE');
+    });
+
+    it('should accept a JSON body under the limit', async () => {
+      const res = await request(makeApp(makeService()))
+        .post('/anything')
+        .set(AUTH)
+        .send({ data: 'x'.repeat(1024) });
+
+      expect(res.status).toBe(404);
     });
   });
 

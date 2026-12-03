@@ -31,6 +31,33 @@ const tokenEncryptionKey = requiredStringFirst
     error: `must decode to ${ENCRYPTION_KEY_BYTES} bytes of base64`,
   });
 
+/** Hops trusted by Express: a number, a boolean, or a list of addresses/subnets (Express syntax). */
+const trustProxy = z
+  .string()
+  .default('1')
+  .transform((value): number | boolean | string => {
+    const trimmed = value.trim();
+    if (/^\d+$/.test(trimmed)) return Number(trimmed);
+    if (trimmed === 'true') return true;
+    if (trimmed === 'false') return false;
+    return trimmed;
+  })
+  .refine((value) => value !== '', { error: 'must not be empty' });
+
+/** Comma-separated list of exact origins; empty by default (CORS closed). Never `*`. */
+const corsOrigins = z
+  .string()
+  .default('')
+  .transform((value) =>
+    value
+      .split(',')
+      .map((origin) => origin.trim())
+      .filter((origin) => origin !== ''),
+  )
+  .refine((origins) => !origins.includes('*'), {
+    error: 'must list exact origins, "*" is not allowed',
+  });
+
 const envSchema = z.object({
   EBAY_APP_ID: requiredString,
   EBAY_CERT_ID: requiredString,
@@ -43,6 +70,9 @@ const envSchema = z.object({
   PORT: positiveInteger(3000),
   RATE_LIMIT_WINDOW_MS: positiveInteger(15 * 60 * 1000),
   RATE_LIMIT_MAX: positiveInteger(100),
+  RATE_LIMIT_PUBLIC_MAX: positiveInteger(20),
+  TRUST_PROXY: trustProxy,
+  CORS_ORIGINS: corsOrigins,
   STORAGE_PATH: z.string().optional(),
   // Never echo the value in error messages: only its length requirement.
   GATEWAY_API_KEY: z
@@ -68,8 +98,15 @@ export interface EbayConfig {
 export interface HttpConfig {
   /** Gateway API key expected in `Authorization: Bearer <key>` (GATEWAY_API_KEY). */
   apiKey: string;
-  /** Requests allowed per client IP and window. */
-  rateLimit: { windowMs: number; max: number };
+  /**
+   * Rate limit window and maximums: `max` per API key on authenticated routes, `publicMax`
+   * (stricter) per client IP on public routes and rejected (401) requests.
+   */
+  rateLimit: { windowMs: number; max: number; publicMax: number };
+  /** Value of Express `trust proxy` (TRUST_PROXY): number of proxy hops in front of the app. */
+  trustProxy: number | boolean | string;
+  /** Origins allowed by CORS (CORS_ORIGINS); empty means CORS is closed. */
+  corsOrigins: string[];
 }
 
 /** Configuration split by section; each adapter only receives its own section. */
@@ -109,7 +146,13 @@ export function parseConfig(env: Record<string, string | undefined>): AppConfig 
     server: { port: vars.PORT },
     http: {
       apiKey: vars.GATEWAY_API_KEY,
-      rateLimit: { windowMs: vars.RATE_LIMIT_WINDOW_MS, max: vars.RATE_LIMIT_MAX },
+      rateLimit: {
+        windowMs: vars.RATE_LIMIT_WINDOW_MS,
+        max: vars.RATE_LIMIT_MAX,
+        publicMax: vars.RATE_LIMIT_PUBLIC_MAX,
+      },
+      trustProxy: vars.TRUST_PROXY,
+      corsOrigins: vars.CORS_ORIGINS,
     },
     storage: { path: vars.STORAGE_PATH },
     database: { url: vars.DATABASE_URL },

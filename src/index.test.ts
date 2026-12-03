@@ -23,7 +23,12 @@ const ACCOUNT_ID = '00000000-0000-4000-8000-000000000001';
 
 const config: AppConfig = {
   server: { port: 4321 },
-  http: { apiKey: 'test-gateway-api-key-0123456789abcdef', rateLimit: { windowMs: 1234, max: 56 } },
+  http: {
+    apiKey: 'test-gateway-api-key-0123456789abcdef',
+    rateLimit: { windowMs: 1234, max: 56, publicMax: 56 },
+    trustProxy: 1,
+    corsOrigins: [],
+  },
   storage: { path: '/data/tokens' },
   database: { url: 'postgresql://ebay:secret@localhost:5432/ebay_core' },
   tokenEncryption: { key: Buffer.alloc(32, 7) },

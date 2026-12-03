@@ -4,8 +4,8 @@ Tickets locaux (pas d'issues GitHub). Source : [PLAN.md](../../PLAN.md), phase 3
 
 | # | Ticket | Type | Bloqué par | Statut |
 |---|---|---|---|---|
-| 01 | [Clé API obligatoire](01-cle-api.md) | AFK | phase 1 | Fait (branche non mergée) |
-| 02 | [Durcissement HTTP derrière Railway](02-durcissement-http.md) | AFK | 01 | À faire |
+| 01 | [Clé API obligatoire](01-cle-api.md) | AFK | phase 1 | Fait |
+| 02 | [Durcissement HTTP derrière Railway](02-durcissement-http.md) | AFK | 01 | Fait (branche non mergée) |
 | 03 | [Test de non-fuite et documentation](03-non-fuite-doc.md) | HITL | 01, 02 | À faire |
 
 HITL : nécessite une action de Romain (variable sur Railway).

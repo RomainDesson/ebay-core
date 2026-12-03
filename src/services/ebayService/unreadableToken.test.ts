@@ -122,7 +122,12 @@ describe('an account whose stored token cannot be decrypted', () => {
       const { serviceA } = setUp(unreadablePayloadForA);
       const app = createApp({
         services: { ebayService: serviceA, accountService: {} as AccountServicePort },
-        http: { apiKey: API_KEY, rateLimit: { windowMs: 60_000, max: 1000 } },
+        http: {
+          apiKey: API_KEY,
+          rateLimit: { windowMs: 60_000, max: 1000, publicMax: 1000 },
+          trustProxy: 1,
+          corsOrigins: [],
+        },
       });
 
       const listings = await request(app).get('/api/listings').set(AUTH);
