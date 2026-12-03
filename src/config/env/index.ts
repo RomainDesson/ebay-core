@@ -18,6 +18,10 @@ const envSchema = z.object({
     .default('3000')
     .transform(Number),
   STORAGE_PATH: z.string().optional(),
+  // Never echo the value in error messages: only its length requirement.
+  GATEWAY_API_KEY: z
+    .string({ error: 'obligatoire, ne doit pas être vide' })
+    .min(32, 'doit contenir au moins 32 caractères (générer : openssl rand -base64 32)'),
 });
 
 export interface EbayConfig {
@@ -32,6 +36,7 @@ export interface EbayConfig {
 export interface AppConfig {
   port: number;
   storagePath: string | undefined;
+  gatewayApiKey: string;
   ebay: EbayConfig;
 }
 
@@ -58,6 +63,7 @@ export function parseConfig(env: Record<string, string | undefined>): AppConfig 
   return {
     port: vars.PORT,
     storagePath: vars.STORAGE_PATH,
+    gatewayApiKey: vars.GATEWAY_API_KEY,
     ebay: {
       appId: vars.EBAY_APP_ID,
       certId: vars.EBAY_CERT_ID,

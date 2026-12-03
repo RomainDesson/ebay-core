@@ -1,10 +1,13 @@
 import request from 'supertest';
 import type { EbayConfig } from '../../config/env';
 import type { EbayServicePort } from '../routes/types';
-import { createApp } from '.';
+import { createApp, PUBLIC_ROUTES } from '.';
 
 const SCOPES =
   'https://api.ebay.com/oauth/api_scope https://api.ebay.com/oauth/api_scope/sell.inventory';
+
+const API_KEY = 'test-gateway-api-key-0123456789abcdef';
+const AUTH = { Authorization: `Bearer ${API_KEY}` };
 
 const makeConfig = (overrides: Partial<EbayConfig> = {}): EbayConfig => ({
   appId: 'TestApp-1234567890',
@@ -27,6 +30,9 @@ const makeService = (overrides: Partial<EbayServicePort> = {}): jest.Mocked<Ebay
     getRequiredScopes: jest.fn().mockReturnValue(SCOPES),
     ...overrides,
   }) as jest.Mocked<EbayServicePort>;
+
+const makeApp = (ebayService: EbayServicePort = makeService()) =>
+  createApp({ ebayService, apiKey: API_KEY });
 
 /** Decodes the OAuth URL nested in the `ru` parameter of the sign-in URL. */
 const parseAuthUrl = (authUrl: string) => {
@@ -59,7 +65,7 @@ describe('createApp', () => {
 
   describe('GET /health', () => {
     it('should return 200 with { status: "ok" }', async () => {
-      const res = await request(createApp({ ebayService: makeService() })).get('/health');
+      const res = await request(makeApp()).get('/health');
 
       expect(res.status).toBe(200);
       expect(res.body).toEqual({ status: 'ok' });
@@ -70,7 +76,7 @@ describe('createApp', () => {
     it('should return a sandbox sign-in URL wrapping the OAuth authorize URL', async () => {
       const ebayService = makeService();
 
-      const res = await request(createApp({ ebayService })).get('/auth/ebay/url');
+      const res = await request(makeApp(ebayService)).get('/auth/ebay/url').set(AUTH);
 
       expect(res.status).toBe(200);
       const { signIn, oauth } = parseAuthUrl(res.body.authUrl);
@@ -91,7 +97,7 @@ describe('createApp', () => {
     it('should use production hosts when sandbox is disabled', async () => {
       const ebayService = makeService({ config: makeConfig({ sandbox: false }) });
 
-      const res = await request(createApp({ ebayService })).get('/auth/ebay/url');
+      const res = await request(makeApp(ebayService)).get('/auth/ebay/url').set(AUTH);
 
       const { signIn, oauth } = parseAuthUrl(res.body.authUrl);
       expect(signIn.host).toBe('signin.ebay.com');
@@ -103,7 +109,7 @@ describe('createApp', () => {
     it('should report sandbox environment and token state', async () => {
       const ebayService = makeService({ accessToken: 'abc', tokenExpiration: 1234 });
 
-      const res = await request(createApp({ ebayService })).get('/status');
+      const res = await request(makeApp(ebayService)).get('/status').set(AUTH);
 
       expect(res.status).toBe(200);
       expect(res.body).toEqual({
@@ -117,7 +123,7 @@ describe('createApp', () => {
     it('should report production and no token', async () => {
       const ebayService = makeService({ config: makeConfig({ sandbox: false }) });
 
-      const res = await request(createApp({ ebayService })).get('/status');
+      const res = await request(makeApp(ebayService)).get('/status').set(AUTH);
 
       expect(res.body).toEqual({
         status: 'ok',
@@ -131,12 +137,12 @@ describe('createApp', () => {
       await withEnvSandbox('true', async () => {
         const ebayService = makeService({ config: makeConfig({ sandbox: false }) });
 
-        const res = await request(createApp({ ebayService })).get('/status');
+        const res = await request(makeApp(ebayService)).get('/status').set(AUTH);
 
         expect(res.body.environment).toBe('production');
       });
       await withEnvSandbox('false', async () => {
-        const res = await request(createApp({ ebayService: makeService() })).get('/status');
+        const res = await request(makeApp()).get('/status').set(AUTH);
 
         expect(res.body.environment).toBe('sandbox');
       });
@@ -148,7 +154,7 @@ describe('createApp', () => {
       const ebayService = makeService();
       ebayService.getActiveListings.mockResolvedValue({ total: 1, items: [{ id: '1' }] });
 
-      const res = await request(createApp({ ebayService })).get('/api/listings');
+      const res = await request(makeApp(ebayService)).get('/api/listings').set(AUTH);
 
       expect(res.status).toBe(200);
       expect(res.body).toEqual({ total: 1, items: [{ id: '1' }] });
@@ -158,7 +164,7 @@ describe('createApp', () => {
       const ebayService = makeService();
       ebayService.getActiveListings.mockRejectedValue(new Error('boom'));
 
-      const res = await request(createApp({ ebayService })).get('/api/listings');
+      const res = await request(makeApp(ebayService)).get('/api/listings').set(AUTH);
 
       expect(res.status).toBe(500);
       expect(res.body).toEqual({ error: 'boom' });
@@ -174,7 +180,7 @@ describe('createApp', () => {
         expiresIn: 7200,
       });
 
-      const res = await request(createApp({ ebayService })).get('/auth/ebay/callback?code=xyz');
+      const res = await request(makeApp(ebayService)).get('/auth/ebay/callback?code=xyz');
 
       expect(res.status).toBe(200);
       expect(ebayService.getInitialTokens).toHaveBeenCalledWith('xyz');
@@ -184,7 +190,7 @@ describe('createApp', () => {
     it('should return 500 when the code is missing', async () => {
       const ebayService = makeService();
 
-      const res = await request(createApp({ ebayService })).get('/auth/ebay/callback');
+      const res = await request(makeApp(ebayService)).get('/auth/ebay/callback');
 
       expect(res.status).toBe(500);
       expect(res.body).toEqual({ error: "Code d'autorisation manquant" });
@@ -194,7 +200,7 @@ describe('createApp', () => {
 
   describe('GET /debug/config', () => {
     it('should only expose a truncated app id', async () => {
-      const res = await request(createApp({ ebayService: makeService() })).get('/debug/config');
+      const res = await request(makeApp()).get('/debug/config').set(AUTH);
 
       expect(res.status).toBe(200);
       expect(res.body.appIdPrefix).toBe('TestApp-12...');
@@ -204,7 +210,7 @@ describe('createApp', () => {
     it('should expose the marketplace from the service config', async () => {
       const ebayService = makeService({ config: makeConfig({ marketplaceId: 'EBAY_DE' }) });
 
-      const res = await request(createApp({ ebayService })).get('/debug/config');
+      const res = await request(makeApp(ebayService)).get('/debug/config').set(AUTH);
 
       expect(res.body.marketplaceId).toBe('EBAY_DE');
     });
@@ -213,15 +219,121 @@ describe('createApp', () => {
       await withEnvSandbox('true', async () => {
         const ebayService = makeService({ config: makeConfig({ sandbox: false }) });
 
-        const res = await request(createApp({ ebayService })).get('/debug/config');
+        const res = await request(makeApp(ebayService)).get('/debug/config').set(AUTH);
 
         expect(res.body.environment).toBe('production');
       });
       await withEnvSandbox('false', async () => {
-        const res = await request(createApp({ ebayService: makeService() })).get('/debug/config');
+        const res = await request(makeApp()).get('/debug/config').set(AUTH);
 
         expect(res.body.environment).toBe('sandbox');
       });
+    });
+  });
+  describe('API key', () => {
+    const UNAUTHORIZED_HEADERS: [string, Record<string, string>][] = [
+      ['no Authorization header', {}],
+      ['a Basic scheme', { Authorization: `Basic ${Buffer.from('u:p').toString('base64')}` }],
+      ['a wrong key', { Authorization: `Bearer ${'x'.repeat(API_KEY.length)}` }],
+    ];
+
+    it.each(UNAUTHORIZED_HEADERS)('should reject GET /status with %s', async (_label, headers) => {
+      const res = await request(makeApp()).get('/status').set(headers);
+
+      expect(res.status).toBe(401);
+      expect(res.headers['www-authenticate']).toBe('Bearer');
+      expect(res.body).toEqual({ error: { code: 'UNAUTHORIZED', message: expect.any(String) } });
+    });
+
+    it('should return an identical 401 whatever the rejection reason', async () => {
+      const responses = await Promise.all(
+        UNAUTHORIZED_HEADERS.map(([, headers]) => request(makeApp()).get('/status').set(headers)),
+      );
+
+      const shapes = responses.map((res) => ({
+        status: res.status,
+        body: res.body,
+        wwwAuthenticate: res.headers['www-authenticate'],
+      }));
+      expect(shapes[0].status).toBe(401);
+      for (const shape of shapes) {
+        expect(shape).toEqual(shapes[0]);
+      }
+    });
+
+    it('should accept GET /status with the right key', async () => {
+      const res = await request(makeApp()).get('/status').set(AUTH);
+
+      expect(res.status).toBe(200);
+    });
+
+    it('should not call the service when the key is missing', async () => {
+      const ebayService = makeService();
+
+      const res = await request(makeApp(ebayService)).get('/api/listings');
+
+      expect(res.status).toBe(401);
+      expect(ebayService.getActiveListings).not.toHaveBeenCalled();
+    });
+
+    it('should serve GET /health without a key', async () => {
+      const res = await request(makeApp()).get('/health');
+
+      expect(res.status).toBe(200);
+    });
+
+    it('should serve GET /auth/ebay/callback without a key', async () => {
+      const ebayService = makeService();
+      ebayService.getInitialTokens.mockResolvedValue({
+        accessToken: 'a',
+        refreshToken: 'r',
+        expiresIn: 1,
+      });
+
+      const res = await request(makeApp(ebayService)).get('/auth/ebay/callback?code=xyz');
+
+      expect(res.status).toBe(200);
+    });
+
+    it('should protect a route added after createApp', async () => {
+      const app = makeApp();
+      app.get('/brand-new', (_req, res) => {
+        res.json({ ok: true });
+      });
+
+      const denied = await request(app).get('/brand-new');
+      const allowed = await request(app).get('/brand-new').set(AUTH);
+
+      expect(denied.status).toBe(401);
+      expect(denied.body.ok).toBeUndefined();
+      expect(allowed.status).toBe(200);
+      expect(allowed.body).toEqual({ ok: true });
+    });
+
+    it('should return 401 on an unknown route without a key', async () => {
+      const res = await request(makeApp()).get('/unknown-route');
+
+      expect(res.status).toBe(401);
+    });
+
+    it('should use the key given to createApp', async () => {
+      const app = createApp({ ebayService: makeService(), apiKey: 'z'.repeat(32) });
+
+      expect((await request(app).get('/status').set(AUTH)).status).toBe(401);
+      expect(
+        (
+          await request(app)
+            .get('/status')
+            .set('Authorization', `Bearer ${'z'.repeat(32)}`)
+        ).status,
+      ).toBe(200);
+    });
+
+    it('should export exactly the public routes', () => {
+      expect(PUBLIC_ROUTES).toEqual([
+        { method: 'GET', path: '/health' },
+        { method: 'GET', path: '/auth/ebay/callback' },
+      ]);
     });
   });
 });

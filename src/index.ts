@@ -17,7 +17,7 @@ function readConfigOrExit(): AppConfig {
 
 const config = readConfigOrExit();
 const ebayService = new EbayService(config.ebay, new TokenStorage(config.storagePath));
-const app = createApp({ ebayService });
+const app = createApp({ ebayService, apiKey: config.gatewayApiKey });
 
 app.listen(config.port, () => {
   console.log(`Serveur démarré sur le port ${config.port}`);

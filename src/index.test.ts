@@ -11,6 +11,7 @@ jest.mock('./store/tokenStorage', () => ({ TokenStorage: jest.fn() }));
 const config: AppConfig = {
   port: 4321,
   storagePath: '/data/tokens',
+  gatewayApiKey: 'test-gateway-api-key-0123456789abcdef',
   ebay: {
     appId: 'App',
     certId: 'Cert',
@@ -94,7 +95,11 @@ describe('src/index (server bootstrap)', () => {
     it('should create the app with the service and listen on the configured port', () => {
       const { createApp, EbayService, listen } = startServer();
 
-      expect(createApp).toHaveBeenCalledWith({ ebayService: EbayService.mock.instances[0] });
+      expect(createApp).toHaveBeenCalledTimes(1);
+      expect(createApp).toHaveBeenCalledWith({
+        ebayService: EbayService.mock.instances[0],
+        apiKey: 'test-gateway-api-key-0123456789abcdef',
+      });
       expect(listen).toHaveBeenCalledWith(4321, expect.any(Function));
       expect(exitSpy).not.toHaveBeenCalled();
     });
@@ -106,6 +111,18 @@ describe('src/index (server bootstrap)', () => {
       onListening();
 
       expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('4321'));
+    });
+
+    it('should never log the gateway API key at startup', () => {
+      const { listen } = startServer();
+      const onListening = listen.mock.calls[0][1] as () => void;
+
+      onListening();
+
+      expect(logSpy).toHaveBeenCalled();
+      for (const args of [...logSpy.mock.calls, ...errorSpy.mock.calls]) {
+        expect(JSON.stringify(args)).not.toContain(config.gatewayApiKey);
+      }
     });
   });
 

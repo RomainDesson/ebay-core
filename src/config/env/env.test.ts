@@ -4,6 +4,8 @@ import { ConfigError, loadConfig, parseConfig } from '.';
 // Never read the real .env file from tests.
 jest.mock('dotenv');
 
+const GATEWAY_API_KEY = 'test-gateway-api-key-0123456789abcdef';
+
 const validEnv = (overrides: Record<string, string | undefined> = {}) => ({
   EBAY_APP_ID: 'App-123',
   EBAY_CERT_ID: 'Cert-456',
@@ -13,6 +15,7 @@ const validEnv = (overrides: Record<string, string | undefined> = {}) => ({
   EBAY_MARKETPLACE_ID: 'EBAY_DE',
   PORT: '8080',
   STORAGE_PATH: '/data',
+  GATEWAY_API_KEY,
   ...overrides,
 });
 
@@ -33,6 +36,7 @@ const REQUIRED_VARS = [
   'EBAY_DEV_ID',
   'EBAY_RUNAME',
   'EBAY_SANDBOX',
+  'GATEWAY_API_KEY',
 ] as const;
 
 describe('parseConfig', () => {
@@ -44,6 +48,7 @@ describe('parseConfig', () => {
     expect(parseConfig(validEnv())).toEqual({
       port: 8080,
       storagePath: '/data',
+      gatewayApiKey: GATEWAY_API_KEY,
       ebay: {
         appId: 'App-123',
         certId: 'Cert-456',
@@ -117,6 +122,37 @@ describe('parseConfig', () => {
     expect(error.issues).toHaveLength(1);
     expect(error.issues[0]).toContain('PORT');
     expect(error.message).toContain('PORT');
+  });
+
+  describe('GATEWAY_API_KEY', () => {
+    it('should accept a 32-character key and expose it as gatewayApiKey', () => {
+      const key = 'k'.repeat(32);
+
+      expect(parseConfig(validEnv({ GATEWAY_API_KEY: key })).gatewayApiKey).toBe(key);
+    });
+
+    it.each([
+      ['missing', undefined],
+      ['empty', ''],
+      ['31 characters long', 'k'.repeat(31)],
+    ])('should throw a ConfigError when %s', (_label, value) => {
+      const error = captureConfigError(validEnv({ GATEWAY_API_KEY: value }));
+
+      expect(error.issues).toHaveLength(1);
+      expect(error.issues[0].startsWith('GATEWAY_API_KEY')).toBe(true);
+      expect(error.message).toContain('GATEWAY_API_KEY');
+    });
+
+    it('should never include the key value in the error message', () => {
+      const tooShort = 'short-secret-value-xyz';
+
+      const error = captureConfigError(validEnv({ GATEWAY_API_KEY: tooShort }));
+
+      expect(error.message).not.toContain(tooShort);
+      for (const issue of error.issues) {
+        expect(issue).not.toContain(tooShort);
+      }
+    });
   });
 
   it('should list every invalid variable at once', () => {
