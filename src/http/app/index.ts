@@ -1,30 +1,27 @@
 import express, { type Express } from 'express';
-import { errorHandler, notFoundHandler } from '../middleware/errorHandler';
-import {
-  createRateLimiter,
-  DEFAULT_RATE_LIMIT,
-  helmet,
-  type RateLimitOptions,
-} from '../middleware/security';
+import type { HttpConfig } from '../../config/env';
+import { toLogSafe } from '../../errors';
+import { createErrorHandler, notFoundHandler } from '../middleware/errorHandler';
+import { createRateLimiter, helmet } from '../middleware/security';
 import { authRouter } from '../routes/auth';
 import { listingsRouter } from '../routes/listings';
 import { statusRouter } from '../routes/status';
 import type { EbayServicePort } from '../routes/types';
 
 export interface AppDependencies {
-  ebayService: EbayServicePort;
-  rateLimit?: RateLimitOptions;
+  services: { ebayService: EbayServicePort };
+  http: HttpConfig;
+  /** Serializer used to log errors >= 500 (defaults to the generic toLogSafe). */
+  logSerializer?: (error: unknown) => unknown;
 }
 
 /** Builds the Express app without listening, so it can be tested with supertest. */
-export function createApp({
-  ebayService,
-  rateLimit = DEFAULT_RATE_LIMIT,
-}: AppDependencies): Express {
+export function createApp({ services, http, logSerializer = toLogSafe }: AppDependencies): Express {
+  const { ebayService } = services;
   const app = express();
 
   app.use(helmet());
-  app.use(createRateLimiter(rateLimit));
+  app.use(createRateLimiter(http.rateLimit));
   app.use(express.json());
 
   app.use(statusRouter(ebayService));
@@ -32,7 +29,7 @@ export function createApp({
   app.use(authRouter(ebayService));
 
   app.use(notFoundHandler);
-  app.use(errorHandler);
+  app.use(createErrorHandler(logSerializer));
 
   return app;
 }

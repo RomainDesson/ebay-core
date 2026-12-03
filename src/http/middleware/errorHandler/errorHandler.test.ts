@@ -1,124 +1,30 @@
 import { inspect } from 'node:util';
-import { AxiosError, AxiosHeaders, type InternalAxiosRequestConfig } from 'axios';
-import express, { type Express } from 'express';
+import express, {
+  type ErrorRequestHandler,
+  type Express,
+  type Request,
+  type Response,
+} from 'express';
 import request from 'supertest';
-import { AppError, fromEbayError } from '../../../errors';
-import { errorHandler, notFoundHandler } from '.';
+import { AppError, type ErrorCode } from '../../../errors';
+import { createErrorHandler, notFoundHandler } from '.';
 
-const SECRETS = [
-  'SECRET_ACCESS_MARKER',
-  'SECRET_BASIC_MARKER',
-  'SECRET_REFRESH_MARKER',
-  'SECRET_BODY_MARKER',
-  'SECRET_QUERY_MARKER',
-];
-
-/** Real AxiosError carrying secrets in headers, request body, raw request, query and response body. */
-const secretAxiosError = (status: number): AxiosError => {
-  const config = {
-    method: 'post',
-    url: 'https://api.ebay.com/identity/v1/oauth2/token?token=SECRET_QUERY_MARKER',
-    headers: new AxiosHeaders({
-      Authorization: 'Bearer SECRET_ACCESS_MARKER',
-      'X-Basic': 'Basic SECRET_BASIC_MARKER',
-    }),
-    data: 'grant_type=refresh_token&refresh_token=SECRET_REFRESH_MARKER',
-  } as InternalAxiosRequestConfig;
-  const req = { _header: 'POST /token\r\nAuthorization: Bearer SECRET_ACCESS_MARKER' };
-  return new AxiosError(
-    `Request failed with status code ${status}`,
-    'ERR_BAD_RESPONSE',
-    config,
-    req,
-    {
-      status,
-      statusText: 'Server Error',
-      headers: { 'set-cookie': ['SECRET_BODY_MARKER'] },
-      config,
-      request: req,
-      data: { errors: [{ message: 'SECRET_BODY_MARKER' }] },
-    },
-  );
-};
-
-/** Minimal app with routes that fail in different ways, wired like createApp. */
-const buildApp = (): Express => {
+/** Minimal app throwing `error` on GET /fail, wired like createApp. */
+const buildApp = (error: unknown, serialize?: (e: unknown) => unknown): Express => {
   const app = express();
-  app.get('/app-error', () => {
-    throw new AppError('VALIDATION_ERROR', 400, 'Bad input');
-  });
-  app.get('/app-error-5xx', () => {
-    throw new AppError('EBAY_API_ERROR', 502, 'eBay is down');
-  });
-  app.get('/ebay-api-failure', () => {
-    throw fromEbayError(secretAxiosError(500));
-  });
-  app.get('/raw-axios', () => {
-    throw secretAxiosError(503);
-  });
-  app.get('/crash', () => {
-    throw new Error('secret internal detail');
+  app.get('/fail', () => {
+    throw error;
   });
   app.use(notFoundHandler);
-  app.use(errorHandler);
+  app.use(serialize ? createErrorHandler(serialize) : createErrorHandler());
   return app;
 };
 
-describe('errorHandler', () => {
-  let errorSpy: jest.SpyInstance;
+/** Shape of the errors raised by express.json() / body-parser (http-errors). */
+const parserError = (type: string, status: number, expose = true) =>
+  Object.assign(new Error(`parser: ${type}`), { type, status, statusCode: status, expose });
 
-  beforeEach(() => {
-    jest.clearAllMocks();
-    errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
-  });
-
-  afterEach(() => {
-    jest.restoreAllMocks();
-  });
-
-  it('should not log 4xx errors', async () => {
-    await request(buildApp()).get('/app-error');
-
-    expect(errorSpy).not.toHaveBeenCalled();
-  });
-
-  it('should log AppErrors with a 5xx status', async () => {
-    const res = await request(buildApp()).get('/app-error-5xx');
-
-    expect(res.status).toBe(502);
-    expect(res.body).toEqual({ error: { code: 'EBAY_API_ERROR', message: 'eBay is down' } });
-    expect(errorSpy).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({ code: 'EBAY_API_ERROR' }),
-    );
-  });
-
-  it('should hide unexpected errors behind a generic 500 INTERNAL_ERROR', async () => {
-    const res = await request(buildApp()).get('/crash');
-
-    expect(res.status).toBe(500);
-    expect(res.body).toEqual({
-      error: { code: 'INTERNAL_ERROR', message: 'Internal server error' },
-    });
-    expect(res.text).not.toContain('secret internal detail');
-    expect(res.text).not.toMatch(/at .*\(.*:\d+:\d+\)/);
-  });
-
-  it('should log unexpected errors with the original error', async () => {
-    await request(buildApp()).get('/crash');
-
-    expect(errorSpy).toHaveBeenCalled();
-    const output = errorSpy.mock.calls
-      .flat()
-      .map((arg) => inspect(arg, { depth: Infinity }))
-      .join('\n');
-    expect(output).toContain('secret internal detail');
-    // The stack trace is kept for diagnosis (a frame of this test file shows up).
-    expect(output).toContain('errorHandler.test.ts');
-  });
-});
-
-describe('errorHandler logs (no secret leaks)', () => {
+describe('createErrorHandler', () => {
   let errorSpy: jest.SpyInstance;
 
   const loggedText = () =>
@@ -136,28 +42,239 @@ describe('errorHandler logs (no secret leaks)', () => {
     jest.restoreAllMocks();
   });
 
-  it('should log a raw AxiosError without its secrets', async () => {
-    const res = await request(buildApp()).get('/raw-axios');
+  describe('AppError rendering', () => {
+    it.each<[ErrorCode, number]>([
+      ['UNAUTHORIZED', 401],
+      ['EBAY_AUTH_REQUIRED', 409],
+      ['EBAY_AUTH_EXPIRED', 502],
+      ['EBAY_RATE_LIMIT', 429],
+      ['VALIDATION_ERROR', 400],
+      ['INTERNAL_ERROR', 500],
+    ])('should render %s with status %i from the status table', async (code, status) => {
+      const res = await request(buildApp(new AppError(code, 'Something failed'))).get('/fail');
 
-    expect(res.status).toBe(500);
-    expect(res.body.error.code).toBe('INTERNAL_ERROR');
-    const output = loggedText();
-    for (const secret of SECRETS) expect(output).not.toContain(secret);
-    expect(output).toContain('503');
+      expect(res.status).toBe(status);
+      expect(res.headers['content-type']).toMatch(/json/);
+      expect(res.body).toEqual({ error: { code, message: 'Something failed' } });
+    });
+
+    it('should render the details of an AppError', async () => {
+      const details = [{ field: 'code', issue: 'required' }];
+
+      const res = await request(
+        buildApp(new AppError('VALIDATION_ERROR', 'Invalid input', { details })),
+      ).get('/fail');
+
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual({
+        error: { code: 'VALIDATION_ERROR', message: 'Invalid input', details },
+      });
+    });
   });
 
-  it('should not leak secrets in the response body', async () => {
-    const res = await request(buildApp()).get('/ebay-api-failure');
+  describe('body parser errors', () => {
+    it.each([
+      ['encoding.unsupported', 415, 'UNSUPPORTED_MEDIA_TYPE', 415],
+      ['request.aborted', 400, 'BAD_REQUEST', 400],
+      ['request.size.invalid', 400, 'BAD_REQUEST', 400],
+    ])('should map an exposed %s (%i) to %s / %i', async (type, parserStatus, code, status) => {
+      const res = await request(buildApp(parserError(type, parserStatus))).get('/fail');
 
-    for (const secret of SECRETS) expect(res.text).not.toContain(secret);
+      expect(res.status).toBe(status);
+      expect(res.body.error.code).toBe(code);
+      expect(typeof res.body.error.message).toBe('string');
+      expect(errorSpy).not.toHaveBeenCalled();
+    });
+
+    it('should accept errors only carrying statusCode', async () => {
+      const error = Object.assign(new Error('too big'), {
+        type: 'entity.too.large',
+        statusCode: 413,
+        expose: true,
+      });
+
+      const res = await request(buildApp(error)).get('/fail');
+
+      expect(res.status).toBe(413);
+      expect(res.body.error.code).toBe('PAYLOAD_TOO_LARGE');
+    });
+
+    it('should not trust a 4xx error that is not exposed', async () => {
+      const res = await request(buildApp(parserError('entity.parse.failed', 400, false))).get(
+        '/fail',
+      );
+
+      expect(res.status).toBe(500);
+      expect(res.body.error.code).toBe('INTERNAL_ERROR');
+    });
+
+    it('should not trust an exposed error with a 5xx status', async () => {
+      const res = await request(buildApp(parserError('server.failure', 503))).get('/fail');
+
+      expect(res.status).toBe(500);
+      expect(res.body.error.code).toBe('INTERNAL_ERROR');
+    });
+  });
+
+  describe('unexpected errors', () => {
+    it('should hide them behind a generic 500 INTERNAL_ERROR', async () => {
+      const res = await request(buildApp(new Error('secret internal detail'))).get('/fail');
+
+      expect(res.status).toBe(500);
+      expect(res.body).toEqual({
+        error: { code: 'INTERNAL_ERROR', message: 'Internal server error' },
+      });
+      expect(res.text).not.toContain('secret internal detail');
+      expect(res.text).not.toMatch(/at .*\(.*:\d+:\d+\)/);
+    });
+
+    it('should log them with message and stack', async () => {
+      await request(buildApp(new Error('secret internal detail'))).get('/fail');
+
+      const output = loggedText();
+      expect(output).toContain('secret internal detail');
+      expect(output).toContain('errorHandler.test.ts');
+    });
+
+    it('should handle thrown non-Error values without logging their content', async () => {
+      const res = await request(buildApp({ token: 'SECRET_VALUE_MARKER' })).get('/fail');
+
+      expect(res.status).toBe(500);
+      expect(res.body.error.code).toBe('INTERNAL_ERROR');
+      expect(loggedText()).not.toContain('SECRET_VALUE_MARKER');
+    });
+  });
+
+  describe('thrown primitives', () => {
+    it('should answer a thrown string with 500 INTERNAL_ERROR without leaking it', async () => {
+      const res = await request(buildApp('SECRET_STRING_MARKER')).get('/fail');
+
+      expect(res.status).toBe(500);
+      expect(res.body).toEqual({
+        error: { code: 'INTERNAL_ERROR', message: 'Internal server error' },
+      });
+      expect(res.text).not.toContain('SECRET_STRING_MARKER');
+      expect(errorSpy).toHaveBeenCalled();
+      expect(loggedText()).not.toContain('SECRET_STRING_MARKER');
+    });
+
+    it('should answer a null error with 500 INTERNAL_ERROR', () => {
+      const res = {
+        headersSent: false,
+        status: jest.fn().mockReturnThis(),
+        json: jest.fn().mockReturnThis(),
+      };
+      const next = jest.fn();
+
+      createErrorHandler()(
+        null,
+        { method: 'GET', path: '/x' } as Request,
+        res as unknown as Response,
+        next,
+      );
+
+      expect(res.status).toHaveBeenCalledWith(500);
+      expect(res.json).toHaveBeenCalledWith({
+        error: { code: 'INTERNAL_ERROR', message: 'Internal server error' },
+      });
+      expect(next).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('logging', () => {
+    it('should log errors with a status >= 500 through the default serializer (toLogSafe)', async () => {
+      const error = Object.assign(new Error('boom'), { password: 'SECRET_PASSWORD_MARKER' });
+
+      await request(buildApp(new AppError('EBAY_API_ERROR', 'eBay down', { cause: error }))).get(
+        '/fail',
+      );
+
+      const output = loggedText();
+      expect(output).toContain('EBAY_API_ERROR');
+      expect(output).toContain('boom');
+      expect(output).not.toContain('SECRET_PASSWORD_MARKER');
+    });
+
+    it('should not log 4xx errors', async () => {
+      await request(buildApp(new AppError('VALIDATION_ERROR', 'Bad input'))).get('/fail');
+      await request(buildApp(new AppError('EBAY_AUTH_REQUIRED', 'Login'))).get('/fail');
+
+      expect(errorSpy).not.toHaveBeenCalled();
+    });
+
+    it('should log through the injected serializer', async () => {
+      const error = new AppError('EBAY_API_ERROR', 'eBay down');
+      const serialize = jest.fn(() => ({ serialized: 'SERIALIZED_MARKER' }));
+
+      await request(buildApp(error, serialize)).get('/fail');
+
+      expect(serialize).toHaveBeenCalledWith(error);
+      expect(errorSpy).toHaveBeenCalledWith(expect.anything(), {
+        serialized: 'SERIALIZED_MARKER',
+      });
+    });
+
+    it('should never log the raw error object', async () => {
+      const error = new Error('boom');
+
+      await request(buildApp(error)).get('/fail');
+
+      expect(errorSpy.mock.calls.flat()).not.toContain(error);
+    });
+  });
+
+  describe('when the response has already started', () => {
+    it('should delegate to next(err) without writing anything', () => {
+      const handler = createErrorHandler();
+      const error = new AppError('INTERNAL_ERROR', 'late failure');
+      const res = {
+        headersSent: true,
+        status: jest.fn().mockReturnThis(),
+        json: jest.fn().mockReturnThis(),
+        send: jest.fn().mockReturnThis(),
+        end: jest.fn(),
+      };
+      const next = jest.fn();
+
+      handler(error, { method: 'GET', path: '/x' } as Request, res as unknown as Response, next);
+
+      expect(next).toHaveBeenCalledWith(error);
+      expect(res.status).not.toHaveBeenCalled();
+      expect(res.json).not.toHaveBeenCalled();
+      expect(res.send).not.toHaveBeenCalled();
+    });
+
+    it('should pass a streamed failure to the next error middleware', async () => {
+      // Express only treats 4-parameter functions as error middlewares.
+      const seen: unknown[] = [];
+      const witness: ErrorRequestHandler = (err, _req, res, _next) => {
+        seen.push(err);
+        res.end(' [aborted]');
+      };
+      const failure = new Error('stream broke');
+      const app = express();
+      app.get('/stream', (_req, res, next) => {
+        res.write('partial');
+        next(failure);
+      });
+      app.use(createErrorHandler());
+      app.use(witness);
+
+      const res = await request(app).get('/stream');
+
+      expect(seen).toHaveLength(1);
+      expect(seen[0]).toBe(failure);
+      expect(res.text).toBe('partial [aborted]');
+    });
   });
 });
 
 describe('notFoundHandler', () => {
-  it('should name the actual method and path in the 404 message', async () => {
-    const res = await request(buildApp()).delete('/missing/thing');
+  it('should answer unknown routes with 404 NOT_FOUND naming method and path', async () => {
+    const res = await request(buildApp(new Error('unused'))).delete('/missing/thing');
 
     expect(res.status).toBe(404);
+    expect(res.body.error.code).toBe('NOT_FOUND');
     expect(res.body.error.message).toContain('DELETE /missing/thing');
   });
 });

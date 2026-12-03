@@ -13,6 +13,8 @@ const validEnv = (overrides: Record<string, string | undefined> = {}) => ({
   EBAY_MARKETPLACE_ID: 'EBAY_DE',
   PORT: '8080',
   STORAGE_PATH: '/data',
+  RATE_LIMIT_WINDOW_MS: '60000',
+  RATE_LIMIT_MAX: '50',
   ...overrides,
 });
 
@@ -42,8 +44,9 @@ describe('parseConfig', () => {
 
   it('should map a complete valid environment to a typed config', () => {
     expect(parseConfig(validEnv())).toEqual({
-      port: 8080,
-      storagePath: '/data',
+      server: { port: 8080 },
+      http: { rateLimit: { windowMs: 60000, max: 50 } },
+      storage: { path: '/data' },
       ebay: {
         appId: 'App-123',
         certId: 'Cert-456',
@@ -61,12 +64,19 @@ describe('parseConfig', () => {
 
   it('should apply defaults for optional variables', () => {
     const config = parseConfig(
-      validEnv({ PORT: undefined, STORAGE_PATH: undefined, EBAY_MARKETPLACE_ID: undefined }),
+      validEnv({
+        PORT: undefined,
+        STORAGE_PATH: undefined,
+        EBAY_MARKETPLACE_ID: undefined,
+        RATE_LIMIT_WINDOW_MS: undefined,
+        RATE_LIMIT_MAX: undefined,
+      }),
     );
 
-    expect(config.port).toBe(3000);
-    expect(config.storagePath).toBeUndefined();
+    expect(config.server.port).toBe(3000);
+    expect(config.storage.path).toBeUndefined();
     expect(config.ebay.marketplaceId).toBe('EBAY_FR');
+    expect(config.http.rateLimit).toEqual({ windowMs: 900000, max: 100 });
   });
 
   it('should not read process.env', () => {
@@ -119,13 +129,29 @@ describe('parseConfig', () => {
     expect(error.message).toContain('PORT');
   });
 
+  describe.each(['RATE_LIMIT_WINDOW_MS', 'RATE_LIMIT_MAX'])('optional variable %s', (name) => {
+    it.each(['abc', '0', '-1', '3.5', ''])('should reject %p with an error naming it', (value) => {
+      const error = captureConfigError(validEnv({ [name]: value }));
+
+      expect(error.issues).toHaveLength(1);
+      expect(error.issues[0]).toContain(name);
+      expect(error.message).toContain(name);
+    });
+  });
+
   it('should list every invalid variable at once', () => {
     const error = captureConfigError(
-      validEnv({ EBAY_APP_ID: undefined, EBAY_RUNAME: '', EBAY_SANDBOX: 'oui', PORT: 'abc' }),
+      validEnv({
+        EBAY_APP_ID: undefined,
+        EBAY_RUNAME: '',
+        EBAY_SANDBOX: 'oui',
+        PORT: 'abc',
+        RATE_LIMIT_MAX: '0',
+      }),
     );
 
-    expect(error.issues).toHaveLength(4);
-    for (const name of ['EBAY_APP_ID', 'EBAY_RUNAME', 'EBAY_SANDBOX', 'PORT']) {
+    expect(error.issues).toHaveLength(5);
+    for (const name of ['EBAY_APP_ID', 'EBAY_RUNAME', 'EBAY_SANDBOX', 'PORT', 'RATE_LIMIT_MAX']) {
       expect(error.issues.some((issue) => issue.includes(name))).toBe(true);
       expect(error.message).toContain(name);
     }
@@ -180,7 +206,7 @@ describe('loadConfig', () => {
     expect(dotenv.config).toHaveBeenCalledTimes(1);
     expect(config.ebay.appId).toBe('App-123');
     expect(config.ebay.sandbox).toBe(false);
-    expect(config.port).toBe(3000);
+    expect(config.server.port).toBe(3000);
   });
 
   it('should throw a ConfigError when process.env is invalid', () => {
