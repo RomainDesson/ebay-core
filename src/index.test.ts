@@ -5,7 +5,9 @@ jest.mock('./config/env', () => ({
   loadConfig: jest.fn(),
 }));
 jest.mock('./http/app', () => ({ createApp: jest.fn() }));
-jest.mock('./services/ebayService', () => ({ EbayService: jest.fn() }));
+jest.mock('./services/ebayService', () => ({
+  EbayService: Object.assign(jest.fn(), { create: jest.fn() }),
+}));
 jest.mock('./store/tokenStorage', () => ({ TokenStorage: jest.fn() }));
 
 const config: AppConfig = {
@@ -22,42 +24,50 @@ const config: AppConfig = {
   },
 };
 
-const EXIT = new Error('process.exit called');
-
-/**
- * Loads src/index.ts in an isolated registry; returns the mocks of that registry
- * (the mocked modules are re-created for each isolated load).
- */
-const startServer = () => {
-  let mocks!: {
-    env: typeof import('./config/env');
-    createApp: jest.Mock;
-    EbayService: jest.Mock;
-    TokenStorage: jest.Mock;
-    listen: jest.Mock;
-    app: object;
-  };
-  let thrown: unknown;
-  jest.isolateModules(() => {
-    const env = require('./config/env') as typeof import('./config/env');
-    const { createApp } = require('./http/app') as { createApp: jest.Mock };
-    const { EbayService } = require('./services/ebayService') as { EbayService: jest.Mock };
-    const { TokenStorage } = require('./store/tokenStorage') as { TokenStorage: jest.Mock };
-    const listen = jest.fn();
-    const app = { listen };
-    createApp.mockReturnValue(app);
-    mocks = { env, createApp, EbayService, TokenStorage, listen, app };
-    setup(mocks.env);
-    try {
-      require('.');
-    } catch (error) {
-      thrown = error;
-    }
-  });
-  return { ...mocks, thrown };
+type EnvModule = typeof import('./config/env');
+type Mocks = {
+  env: EnvModule;
+  createApp: jest.Mock;
+  EbayService: jest.Mock & { create: jest.Mock };
+  TokenStorage: jest.Mock;
+  listen: jest.Mock;
 };
 
-let setup: (env: typeof import('./config/env')) => void;
+/** Lets the async bootstrap run until it settles. */
+const flush = async () => {
+  for (let i = 0; i < 10; i += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+};
+
+/**
+ * Loads src/index.ts in an isolated registry (mocked modules are re-created for each load).
+ * `setup` configures the fresh mocks before the module runs.
+ */
+const startServer = (setup: (mocks: Mocks) => void): Mocks => {
+  let mocks!: Mocks;
+  jest.isolateModules(() => {
+    const env = require('./config/env') as EnvModule;
+    const { createApp } = require('./http/app') as { createApp: jest.Mock };
+    const { EbayService } = require('./services/ebayService') as {
+      EbayService: Mocks['EbayService'];
+    };
+    const { TokenStorage } = require('./store/tokenStorage') as { TokenStorage: jest.Mock };
+    const listen = jest.fn();
+    createApp.mockReturnValue({ listen });
+    mocks = { env, createApp, EbayService, TokenStorage, listen };
+    setup(mocks);
+    require('.');
+  });
+  return mocks;
+};
+
+const fakeService = { fake: 'ebayService' };
+
+const validSetup = (mocks: Mocks) => {
+  jest.mocked(mocks.env.loadConfig).mockReturnValue(config);
+  mocks.EbayService.create.mockResolvedValue(fakeService);
+};
 
 describe('src/index (server bootstrap)', () => {
   let logSpy: jest.SpyInstance;
@@ -68,9 +78,8 @@ describe('src/index (server bootstrap)', () => {
     jest.clearAllMocks();
     logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
     errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
-    exitSpy = jest.spyOn(process, 'exit').mockImplementation(() => {
-      throw EXIT;
-    });
+    // Does not throw: an async bootstrap would turn a throw into an unhandled rejection.
+    exitSpy = jest.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
   });
 
   afterEach(() => {
@@ -78,34 +87,59 @@ describe('src/index (server bootstrap)', () => {
   });
 
   describe('with a valid config', () => {
-    beforeEach(() => {
-      setup = (env) => jest.mocked(env.loadConfig).mockReturnValue(config);
-    });
+    it('should create the EbayService through its async factory with a TokenStorage', async () => {
+      const { TokenStorage, EbayService } = startServer(validSetup);
+      await flush();
 
-    it('should wire TokenStorage and EbayService from the config', () => {
-      const { thrown, TokenStorage, EbayService } = startServer();
-
-      expect(thrown).toBeUndefined();
       expect(TokenStorage).toHaveBeenCalledTimes(1);
       expect(TokenStorage).toHaveBeenCalledWith('/data/tokens');
-      expect(EbayService).toHaveBeenCalledTimes(1);
-      expect(EbayService).toHaveBeenCalledWith(config.ebay, TokenStorage.mock.instances[0]);
+      expect(EbayService.create).toHaveBeenCalledTimes(1);
+      expect(EbayService.create).toHaveBeenCalledWith(config.ebay, TokenStorage.mock.instances[0]);
+      expect(EbayService).not.toHaveBeenCalled();
     });
 
-    it('should create the app with the service and listen on the configured port', () => {
-      const { createApp, EbayService, listen } = startServer();
+    it('should create the app with the created service and listen on the configured port', async () => {
+      const { createApp, listen } = startServer(validSetup);
+      await flush();
 
       expect(createApp).toHaveBeenCalledTimes(1);
       expect(createApp).toHaveBeenCalledWith({
-        ebayService: EbayService.mock.instances[0],
+        ebayService: fakeService,
         apiKey: 'test-gateway-api-key-0123456789abcdef',
       });
       expect(listen).toHaveBeenCalledWith(4321, expect.any(Function));
       expect(exitSpy).not.toHaveBeenCalled();
+      expect(errorSpy).not.toHaveBeenCalled();
     });
 
-    it('should log the port once listening', () => {
-      const { listen } = startServer();
+    it('should only build the app and listen once EbayService.create has resolved', async () => {
+      let resolveCreate!: (service: unknown) => void;
+      const { createApp, listen } = startServer((mocks) => {
+        jest.mocked(mocks.env.loadConfig).mockReturnValue(config);
+        mocks.EbayService.create.mockReturnValue(
+          new Promise((resolve) => {
+            resolveCreate = resolve;
+          }),
+        );
+      });
+      await flush();
+
+      expect(createApp).not.toHaveBeenCalled();
+      expect(listen).not.toHaveBeenCalled();
+
+      resolveCreate(fakeService);
+      await flush();
+
+      expect(createApp).toHaveBeenCalledWith({
+        ebayService: fakeService,
+        apiKey: config.gatewayApiKey,
+      });
+      expect(listen).toHaveBeenCalledTimes(1);
+    });
+
+    it('should log the port once listening', async () => {
+      const { listen } = startServer(validSetup);
+      await flush();
       const onListening = listen.mock.calls[0][1] as () => void;
 
       onListening();
@@ -113,8 +147,9 @@ describe('src/index (server bootstrap)', () => {
       expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('4321'));
     });
 
-    it('should never log the gateway API key at startup', () => {
-      const { listen } = startServer();
+    it('should never log the gateway API key at startup', async () => {
+      const { listen } = startServer(validSetup);
+      await flush();
       const onListening = listen.mock.calls[0][1] as () => void;
 
       onListening();
@@ -127,33 +162,47 @@ describe('src/index (server bootstrap)', () => {
   });
 
   describe('with an invalid config', () => {
-    it('should print the ConfigError message and exit with code 1', () => {
-      setup = (env) =>
-        jest.mocked(env.loadConfig).mockImplementation(() => {
-          throw new env.ConfigError(['EBAY_APP_ID: required']);
+    it('should print the ConfigError message and exit with code 1', async () => {
+      const { createApp, listen, EbayService } = startServer((mocks) => {
+        jest.mocked(mocks.env.loadConfig).mockImplementation(() => {
+          throw new mocks.env.ConfigError(['EBAY_APP_ID: required']);
         });
+      });
+      await flush();
 
-      const { thrown, createApp, listen } = startServer();
-
-      expect(thrown).toBe(EXIT);
       expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('EBAY_APP_ID'));
+      expect(exitSpy).toHaveBeenCalledWith(1);
+      expect(EbayService.create).not.toHaveBeenCalled();
+      expect(createApp).not.toHaveBeenCalled();
+      expect(listen).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('when the startup fails otherwise', () => {
+    it('should log the error and exit with code 1 when EbayService.create rejects', async () => {
+      const failure = new Error('storage unavailable');
+      const { createApp, listen } = startServer((mocks) => {
+        jest.mocked(mocks.env.loadConfig).mockReturnValue(config);
+        mocks.EbayService.create.mockRejectedValue(failure);
+      });
+      await flush();
+
+      expect(errorSpy).toHaveBeenCalled();
       expect(exitSpy).toHaveBeenCalledWith(1);
       expect(createApp).not.toHaveBeenCalled();
       expect(listen).not.toHaveBeenCalled();
     });
 
-    it('should rethrow any other error without exiting', () => {
-      const boom = new Error('boom');
-      setup = (env) =>
-        jest.mocked(env.loadConfig).mockImplementation(() => {
-          throw boom;
+    it('should log the error and exit with code 1 when loadConfig throws a non-config error', async () => {
+      const { createApp } = startServer((mocks) => {
+        jest.mocked(mocks.env.loadConfig).mockImplementation(() => {
+          throw new Error('boom');
         });
+      });
+      await flush();
 
-      const { thrown, createApp } = startServer();
-
-      expect(thrown).toBe(boom);
-      expect(exitSpy).not.toHaveBeenCalled();
-      expect(errorSpy).not.toHaveBeenCalled();
+      expect(errorSpy).toHaveBeenCalled();
+      expect(exitSpy).toHaveBeenCalledWith(1);
       expect(createApp).not.toHaveBeenCalled();
     });
   });

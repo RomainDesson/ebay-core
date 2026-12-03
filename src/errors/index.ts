@@ -47,3 +47,40 @@ export function fromEbayError(error: unknown): AppError {
     cause: error,
   });
 }
+
+const withoutQuery = (url: string | undefined): string | undefined => url?.split('?')[0];
+
+/**
+ * Returns a version of `error` that is safe to log: HTTP errors keep method, URL (no query)
+ * and status, but never headers, request/response bodies or tokens.
+ */
+export function toLogSafe(error: unknown): unknown {
+  if (error instanceof AppError) {
+    return {
+      name: error.name,
+      code: error.code,
+      status: error.status,
+      message: error.message,
+      cause: error.cause === undefined ? undefined : toLogSafe(error.cause),
+    };
+  }
+  if (axios.isAxiosError(error)) {
+    return {
+      type: 'HTTP request error',
+      message: error.message,
+      code: error.code,
+      method: error.config?.method?.toUpperCase(),
+      url: withoutQuery(error.config?.url),
+      status: error.response?.status,
+    };
+  }
+  if (error instanceof Error) {
+    return {
+      name: error.name,
+      message: error.message,
+      stack: error.stack,
+      ...(error.cause === undefined ? {} : { cause: toLogSafe(error.cause) }),
+    };
+  }
+  return error;
+}
