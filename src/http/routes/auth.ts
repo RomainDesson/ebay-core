@@ -1,23 +1,24 @@
 import { Router } from 'express';
+import { AppError } from '../../errors';
+import { asyncHandler } from '../asyncHandler';
 import type { EbayServicePort } from './types';
 
 export function authRouter(ebayService: EbayServicePort): Router {
   const router = Router();
 
   // OAuth callback
-  router.get('/auth/ebay/callback', async (req, res) => {
-    try {
+  router.get(
+    '/auth/ebay/callback',
+    asyncHandler(async (req, res) => {
       const { code } = req.query;
       if (!code) {
-        throw new Error("Code d'autorisation manquant");
+        throw new AppError('VALIDATION_ERROR', 400, 'Missing authorization code');
       }
 
-      await ebayService.getInitialTokens(code as string);
+      await ebayService.getInitialTokens(String(code));
       res.json({ message: 'Authentification réussie' });
-    } catch (error) {
-      res.status(500).json({ error: (error as Error).message });
-    }
-  });
+    }),
+  );
 
   // Builds the eBay authorization URL
   router.get('/auth/ebay/url', (_req, res) => {

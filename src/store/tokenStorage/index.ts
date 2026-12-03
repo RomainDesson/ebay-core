@@ -36,7 +36,7 @@ export class TokenStorage {
 
       await fs.writeFile(this.filePath, JSON.stringify(allTokens, null, 2));
     } catch (error) {
-      console.error('Erreur lors de la sauvegarde des tokens:', error);
+      console.error('Failed to save tokens:', error);
     }
   }
 
