@@ -10,6 +10,17 @@ cp .env.example .env   # puis remplir les identifiants eBay
 npm run dev
 ```
 
+## Scripts
+
+| Commande | Rôle |
+|---|---|
+| `npm run dev` | Serveur en watch (tsx) |
+| `npm run build` | Compile TypeScript → `dist/` |
+| `npm start` | Lance `dist/index.js` (Railway : `build` est exécuté avant) |
+| `npm test` | Tests Jest (ts-jest + supertest) |
+| `npm run typecheck` | Vérification des types (`tsc --noEmit`) |
+| `npm run lint` / `npm run format` | Biome (lint + format) |
+
 ## Connexion d'un compte eBay
 
 ```bash
@@ -27,6 +38,7 @@ ngrok http 3000
 ## Endpoints
 
 ```bash
+curl http://localhost:3000/health
 curl http://localhost:3000/status
 curl http://localhost:3000/api/listings
 ```
