@@ -4,6 +4,8 @@ import { ConfigError, loadConfig, parseConfig } from '.';
 // Never read the real .env file from tests.
 jest.mock('dotenv');
 
+const GATEWAY_API_KEY = 'test-gateway-api-key-0123456789abcdef';
+
 const validEnv = (overrides: Record<string, string | undefined> = {}) => ({
   EBAY_APP_ID: 'App-123',
   EBAY_CERT_ID: 'Cert-456',
@@ -15,6 +17,7 @@ const validEnv = (overrides: Record<string, string | undefined> = {}) => ({
   STORAGE_PATH: '/data',
   RATE_LIMIT_WINDOW_MS: '60000',
   RATE_LIMIT_MAX: '50',
+  GATEWAY_API_KEY,
   ...overrides,
 });
 
@@ -35,6 +38,7 @@ const REQUIRED_VARS = [
   'EBAY_DEV_ID',
   'EBAY_RUNAME',
   'EBAY_SANDBOX',
+  'GATEWAY_API_KEY',
 ] as const;
 
 describe('parseConfig', () => {
@@ -45,7 +49,7 @@ describe('parseConfig', () => {
   it('should map a complete valid environment to a typed config', () => {
     expect(parseConfig(validEnv())).toEqual({
       server: { port: 8080 },
-      http: { rateLimit: { windowMs: 60000, max: 50 } },
+      http: { apiKey: GATEWAY_API_KEY, rateLimit: { windowMs: 60000, max: 50 } },
       storage: { path: '/data' },
       ebay: {
         appId: 'App-123',
@@ -136,6 +140,37 @@ describe('parseConfig', () => {
       expect(error.issues).toHaveLength(1);
       expect(error.issues[0]).toContain(name);
       expect(error.message).toContain(name);
+    });
+  });
+
+  describe('GATEWAY_API_KEY', () => {
+    it('should accept a 32-character key and expose it as http.apiKey', () => {
+      const key = 'k'.repeat(32);
+
+      expect(parseConfig(validEnv({ GATEWAY_API_KEY: key })).http.apiKey).toBe(key);
+    });
+
+    it.each([
+      ['missing', undefined],
+      ['empty', ''],
+      ['31 characters long', 'k'.repeat(31)],
+    ])('should throw a ConfigError when %s', (_label, value) => {
+      const error = captureConfigError(validEnv({ GATEWAY_API_KEY: value }));
+
+      expect(error.issues).toHaveLength(1);
+      expect(error.issues[0].startsWith('GATEWAY_API_KEY')).toBe(true);
+      expect(error.message).toContain('GATEWAY_API_KEY');
+    });
+
+    it('should never include the key value in the error message', () => {
+      const tooShort = 'short-secret-value-xyz';
+
+      const error = captureConfigError(validEnv({ GATEWAY_API_KEY: tooShort }));
+
+      expect(error.message).not.toContain(tooShort);
+      for (const issue of error.issues) {
+        expect(issue).not.toContain(tooShort);
+      }
     });
   });
 

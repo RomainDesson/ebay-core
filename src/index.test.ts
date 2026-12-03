@@ -15,7 +15,7 @@ jest.mock('./store/tokenStorage', () => ({ TokenStorage: jest.fn() }));
 
 const config: AppConfig = {
   server: { port: 4321 },
-  http: { rateLimit: { windowMs: 1234, max: 56 } },
+  http: { apiKey: 'test-gateway-api-key-0123456789abcdef', rateLimit: { windowMs: 1234, max: 56 } },
   storage: { path: '/data/tokens' },
   ebay: {
     appId: 'App',
@@ -193,6 +193,19 @@ describe('src/index (server bootstrap)', () => {
       onListening();
 
       expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('4321'));
+    });
+
+    it('should never log the gateway API key at startup', async () => {
+      const { listen } = startServer(validSetup);
+      await flush();
+      const onListening = listen.mock.calls[0][1] as () => void;
+
+      onListening();
+
+      expect(logSpy).toHaveBeenCalled();
+      for (const args of [...logSpy.mock.calls, ...errorSpy.mock.calls]) {
+        expect(JSON.stringify(args)).not.toContain(config.http.apiKey);
+      }
     });
   });
 

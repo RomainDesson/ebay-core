@@ -14,7 +14,10 @@ const SECRETS = [
   'SECRET_REFRESH_MARKER',
   'SECRET_BODY_MARKER',
   'SECRET_CODE_MARKER',
+  'SECRET_GATEWAY_API_KEY_MARKER_0123456789',
 ];
+
+const API_KEY = 'SECRET_GATEWAY_API_KEY_MARKER_0123456789';
 
 const config: EbayConfig = {
   appId: 'SecretApp-ABCDEFGHIJKLMNOP',
@@ -93,11 +96,15 @@ const makeStorage = (tokens: { tokenExpiration: number } | null) =>
 /** Real EbayService (created through its factory) mounted in the real app. */
 const makeApp = async (tokens: { tokenExpiration: number } | null) => {
   const ebayService = await EbayService.create(config, makeStorage(tokens));
-  return createApp({
+  const app = createApp({
     services: { ebayService },
-    http: { rateLimit: { windowMs: 60_000, max: 1000 } },
+    http: { apiKey: API_KEY, rateLimit: { windowMs: 60_000, max: 1000 } },
     logSerializer: createLogSerializer([redactAxiosError]),
   });
+  // Every request carries the gateway key, which must not reach the logs either.
+  const agent = request.agent(app);
+  agent.set('Authorization', `Bearer ${API_KEY}`);
+  return agent;
 };
 
 const VALID = { tokenExpiration: Date.now() + 60 * 60 * 1000 };
@@ -141,7 +148,7 @@ describe('no secrets in logs (createApp + real EbayService)', () => {
   it('GET /api/listings success: logs neither the token nor the eBay response body', async () => {
     getSpy.mockResolvedValue({ data: { total: 1, items: [{ sku: 'SECRET_BODY_MARKER' }] } });
 
-    const res = await request(await makeApp(VALID)).get('/api/listings');
+    const res = await (await makeApp(VALID)).get('/api/listings');
 
     expect(res.status).toBe(200);
     expectNoSecrets(loggedText());
@@ -150,7 +157,7 @@ describe('no secrets in logs (createApp + real EbayService)', () => {
   it('GET /api/listings eBay 500: logs code and eBay status, no secrets', async () => {
     getSpy.mockRejectedValue(listingsError(500));
 
-    const res = await request(await makeApp(VALID)).get('/api/listings');
+    const res = await (await makeApp(VALID)).get('/api/listings');
 
     expect(res.status).toBe(502);
     expect(res.body.error.code).toBe('EBAY_API_ERROR');
@@ -166,7 +173,7 @@ describe('no secrets in logs (createApp + real EbayService)', () => {
       tokenError(400, 'grant_type=refresh_token&refresh_token=SECRET_REFRESH_MARKER'),
     );
 
-    const res = await request(await makeApp(EXPIRED)).get('/api/listings');
+    const res = await (await makeApp(EXPIRED)).get('/api/listings');
 
     expect(res.status).toBe(409);
     expect(res.body.error.code).toBe('EBAY_AUTH_REQUIRED');
@@ -179,7 +186,7 @@ describe('no secrets in logs (createApp + real EbayService)', () => {
       tokenError(503, 'grant_type=refresh_token&refresh_token=SECRET_REFRESH_MARKER'),
     );
 
-    const res = await request(await makeApp(EXPIRED)).get('/api/listings');
+    const res = await (await makeApp(EXPIRED)).get('/api/listings');
 
     expect(res.status).toBe(502);
     expectNoSecrets(loggedText());
@@ -193,9 +200,7 @@ describe('no secrets in logs (createApp + real EbayService)', () => {
       tokenError(400, 'grant_type=authorization_code&code=SECRET_CODE_MARKER'),
     );
 
-    const res = await request(await makeApp(null)).get(
-      '/auth/ebay/callback?code=SECRET_CODE_MARKER',
-    );
+    const res = await (await makeApp(null)).get('/auth/ebay/callback?code=SECRET_CODE_MARKER');
 
     expect(res.status).toBe(502);
     expect(res.body.error.code).toBe('EBAY_API_ERROR');
@@ -207,7 +212,7 @@ describe('no secrets in logs (createApp + real EbayService)', () => {
   });
 
   it('GET /auth/ebay/url: logs neither the full app id nor the full auth URL', async () => {
-    const res = await request(await makeApp(null)).get('/auth/ebay/url');
+    const res = await (await makeApp(null)).get('/auth/ebay/url');
 
     expect(res.status).toBe(200);
     const output = loggedText();

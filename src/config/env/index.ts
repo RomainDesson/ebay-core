@@ -23,6 +23,10 @@ const envSchema = z.object({
   RATE_LIMIT_WINDOW_MS: positiveInteger(15 * 60 * 1000),
   RATE_LIMIT_MAX: positiveInteger(100),
   STORAGE_PATH: z.string().optional(),
+  // Never echo the value in error messages: only its length requirement.
+  GATEWAY_API_KEY: z
+    .string({ error: 'required, must not be empty' })
+    .min(32, 'must be at least 32 characters long (generate one: openssl rand -base64 32)'),
 });
 
 export interface EbayConfig {
@@ -35,6 +39,8 @@ export interface EbayConfig {
 }
 
 export interface HttpConfig {
+  /** Gateway API key expected in `Authorization: Bearer <key>` (GATEWAY_API_KEY). */
+  apiKey: string;
   /** Requests allowed per client IP and window. */
   rateLimit: { windowMs: number; max: number };
 }
@@ -69,7 +75,10 @@ export function parseConfig(env: Record<string, string | undefined>): AppConfig 
   const vars = result.data;
   return {
     server: { port: vars.PORT },
-    http: { rateLimit: { windowMs: vars.RATE_LIMIT_WINDOW_MS, max: vars.RATE_LIMIT_MAX } },
+    http: {
+      apiKey: vars.GATEWAY_API_KEY,
+      rateLimit: { windowMs: vars.RATE_LIMIT_WINDOW_MS, max: vars.RATE_LIMIT_MAX },
+    },
     storage: { path: vars.STORAGE_PATH },
     ebay: {
       appId: vars.EBAY_APP_ID,
