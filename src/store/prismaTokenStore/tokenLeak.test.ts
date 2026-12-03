@@ -96,7 +96,12 @@ describe('token leak through Prisma errors (OAuth callback)', () => {
     });
     const app = createApp({
       services: { ebayService },
-      http: { apiKey: API_KEY, rateLimit: { windowMs: 60_000, max: 1000 } },
+      http: {
+        apiKey: API_KEY,
+        rateLimit: { windowMs: 60_000, max: 1000, publicMax: 1000 },
+        trustProxy: 1,
+        corsOrigins: [],
+      },
     });
     return request(app).get('/auth/ebay/callback?code=abc');
   };

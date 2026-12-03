@@ -37,6 +37,8 @@ export function requireApiKey({ apiKey, publicRoutes }: RequireApiKeyOptions): R
 
     const token = BEARER.exec(req.get('authorization') ?? '')?.[1];
     if (token !== undefined && timingSafeEqual(digest(token), expected)) {
+      // Rate limiting counts by fingerprint, never by the raw key.
+      res.locals.apiKeyFingerprint = digest(token).toString('hex').slice(0, 16);
       next();
       return;
     }
