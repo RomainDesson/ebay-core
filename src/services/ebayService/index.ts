@@ -1,6 +1,7 @@
-import axios, { type AxiosError } from 'axios';
-import type { EbayConfig } from '../config/env';
-import type { TokenStorage } from '../store/tokenStorage';
+import axios from 'axios';
+import type { EbayConfig } from '../../config/env';
+import { AppError, fromEbayError } from '../../errors';
+import type { TokenStorage } from '../../store/tokenStorage';
 
 interface EbayTokenResponse {
   access_token: string;
@@ -13,6 +14,12 @@ export interface InitialTokens {
   refreshToken: string | null;
   expiresIn: number;
 }
+
+/** Access tokens are considered expired 5 minutes before eBay's deadline. */
+const EXPIRY_MARGIN_MS = 5 * 60 * 1000;
+
+const authRequired = (cause?: unknown) =>
+  new AppError('EBAY_AUTH_REQUIRED', 401, 'eBay authentication required', { cause });
 
 export class EbayService {
   readonly config: EbayConfig;
@@ -46,36 +53,47 @@ export class EbayService {
     }
   }
 
-  async refreshAccessToken(): Promise<void> {
-    try {
-      const credentials = Buffer.from(`${this.config.appId}:${this.config.certId}`).toString(
-        'base64',
-      );
+  private basicAuthHeader(): string {
+    const credentials = Buffer.from(`${this.config.appId}:${this.config.certId}`).toString(
+      'base64',
+    );
+    return `Basic ${credentials}`;
+  }
 
+  private async storeTokens(data: EbayTokenResponse): Promise<void> {
+    this.accessToken = data.access_token;
+    this.refreshToken = data.refresh_token;
+    this.tokenExpiration = Date.now() + data.expires_in * 1000 - EXPIRY_MARGIN_MS;
+
+    await this.tokenStorage.saveTokens(this.storageKey, {
+      accessToken: this.accessToken,
+      refreshToken: this.refreshToken,
+      tokenExpiration: this.tokenExpiration,
+    });
+  }
+
+  async refreshAccessToken(): Promise<void> {
+    let data: EbayTokenResponse;
+    try {
       const response = await axios.post<EbayTokenResponse>(
         `${this.baseUrl}/identity/v1/oauth2/token`,
         `grant_type=refresh_token&refresh_token=${this.refreshToken}&scope=${this.getRequiredScopes()}`,
         {
           headers: {
-            Authorization: `Basic ${credentials}`,
+            Authorization: this.basicAuthHeader(),
             'Content-Type': 'application/x-www-form-urlencoded',
           },
         },
       );
-
-      this.accessToken = response.data.access_token;
-      this.refreshToken = response.data.refresh_token;
-      this.tokenExpiration = Date.now() + response.data.expires_in * 1000 - 300000;
-
-      await this.tokenStorage.saveTokens(this.storageKey, {
-        accessToken: this.accessToken,
-        refreshToken: this.refreshToken,
-        tokenExpiration: this.tokenExpiration,
-      });
+      data = response.data;
     } catch (error) {
-      console.error('Erreur refresh token:', (error as AxiosError).response?.data);
-      throw new Error('Impossible de rafraîchir le token');
+      const status = axios.isAxiosError(error) ? error.response?.status : undefined;
+      // eBay rejected the refresh token itself: the account must be re-authorized.
+      if (status === 400 || status === 401) throw authRequired(error);
+      throw fromEbayError(error);
     }
+
+    await this.storeTokens(data);
   }
 
   getRequiredScopes(): string {
@@ -88,7 +106,7 @@ export class EbayService {
 
   async ensureValidToken(): Promise<string> {
     if (!this.accessToken || !this.refreshToken) {
-      throw new Error('Tokens non initialisés. Authentification requise.');
+      throw authRequired();
     }
 
     if (this.tokenExpiration && Date.now() >= this.tokenExpiration) {
@@ -100,30 +118,22 @@ export class EbayService {
 
   // Listings retrieval
   async getActiveListings(): Promise<unknown> {
+    const token = await this.ensureValidToken();
+
+    const headers = {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+      'X-EBAY-C-MARKETPLACE-ID': this.config.marketplaceId,
+    };
+
+    console.log('eBay listings request:', {
+      url: `${this.baseUrl}/sell/marketplace/v1/item`,
+      marketplaceId: this.config.marketplaceId,
+      isSandbox: this.config.sandbox,
+      headers: { ...headers, Authorization: 'Bearer [HIDDEN]' },
+    });
+
     try {
-      console.log('Début getActiveListings...');
-      const token = await this.ensureValidToken();
-
-      if (!this.config.marketplaceId) {
-        throw new Error('MarketplaceId non défini');
-      }
-
-      const headers = {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-        'X-EBAY-C-MARKETPLACE-ID': this.config.marketplaceId,
-      };
-
-      console.log('Configuration API eBay:', {
-        url: `${this.baseUrl}/sell/marketplace/v1/item`,
-        marketplaceId: this.config.marketplaceId,
-        isSandbox: this.config.sandbox,
-        headers: {
-          ...headers,
-          Authorization: 'Bearer [HIDDEN]',
-        },
-      });
-
       const response = await axios.get<{ total?: number; items?: unknown[] }>(
         `${this.baseUrl}/sell/marketplace/v1/item`,
         {
@@ -136,68 +146,42 @@ export class EbayService {
         },
       );
 
-      console.log('Réponse API eBay:', {
+      console.log('eBay listings response:', {
         total: response.data?.total,
         count: response.data?.items?.length,
         data: response.data,
       });
 
       return response.data;
-    } catch (err) {
-      const error = err as AxiosError;
-      console.error('Erreur Listings détaillée:', {
-        status: error.response?.status,
-        statusText: error.response?.statusText,
-        data: error.response?.data,
-        url: error.config?.url,
-        headers: {
-          ...error.config?.headers,
-          Authorization: 'Bearer [HIDDEN]',
-        },
-        marketplaceId: this.config.marketplaceId,
-        isSandbox: this.config.sandbox,
-      });
-      throw new Error(`Erreur lors de la récupération des annonces: ${error.message}`);
+    } catch (error) {
+      throw fromEbayError(error);
     }
   }
 
   async getInitialTokens(authorizationCode: string): Promise<InitialTokens> {
+    let data: EbayTokenResponse;
     try {
-      const credentials = Buffer.from(`${this.config.appId}:${this.config.certId}`).toString(
-        'base64',
-      );
-
       const response = await axios.post<EbayTokenResponse>(
         `${this.baseUrl}/identity/v1/oauth2/token`,
         `grant_type=authorization_code&code=${authorizationCode}&redirect_uri=${this.config.ruName}`,
         {
           headers: {
-            Authorization: `Basic ${credentials}`,
+            Authorization: this.basicAuthHeader(),
             'Content-Type': 'application/x-www-form-urlencoded',
           },
         },
       );
-
-      this.accessToken = response.data.access_token;
-      this.refreshToken = response.data.refresh_token;
-      this.tokenExpiration = Date.now() + response.data.expires_in * 1000 - 300000;
-
-      await this.tokenStorage.saveTokens(this.storageKey, {
-        accessToken: this.accessToken,
-        refreshToken: this.refreshToken,
-        tokenExpiration: this.tokenExpiration,
-      });
-
-      return {
-        accessToken: this.accessToken,
-        refreshToken: this.refreshToken,
-        expiresIn: response.data.expires_in,
-      };
+      data = response.data;
     } catch (error) {
-      console.error('Erreur obtention tokens:', (error as AxiosError).response?.data);
-      throw new Error("Impossible d'obtenir les tokens initiaux");
+      throw fromEbayError(error);
     }
+
+    await this.storeTokens(data);
+
+    return {
+      accessToken: this.accessToken,
+      refreshToken: this.refreshToken,
+      expiresIn: data.expires_in,
+    };
   }
 }
-
-export default EbayService;

@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import express, { type Express } from 'express';
 import request from 'supertest';
+import { errorHandler } from '../errorHandler';
 import { type PublicRoute, requireApiKey } from '.';
 
 const API_KEY = 'test-gateway-api-key-0123456789abcdef';
@@ -26,6 +27,8 @@ const makeApp = (publicRoutes: readonly PublicRoute[] = PUBLIC): Express => {
   app.get('/private', (_req, res) => {
     res.json({ secret: true });
   });
+  // Same wiring as createApp: the 401 is rendered by the central error handler.
+  app.use(errorHandler);
   return app;
 };
 

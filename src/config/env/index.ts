@@ -1,7 +1,7 @@
 import dotenv from 'dotenv';
 import { z } from 'zod';
 
-const requiredString = z.string().min(1, 'obligatoire, ne doit pas être vide');
+const requiredString = z.string().min(1, 'required, must not be empty');
 
 const envSchema = z.object({
   EBAY_APP_ID: requiredString,
@@ -9,12 +9,12 @@ const envSchema = z.object({
   EBAY_DEV_ID: requiredString,
   EBAY_RUNAME: requiredString,
   EBAY_SANDBOX: z
-    .enum(['true', 'false'], { error: 'doit valoir "true" ou "false"' })
+    .enum(['true', 'false'], { error: 'must be "true" or "false"' })
     .transform((value) => value === 'true'),
   EBAY_MARKETPLACE_ID: requiredString.default('EBAY_FR'),
   PORT: z
     .string()
-    .regex(/^[1-9]\d*$/, 'doit être un entier strictement positif')
+    .regex(/^[1-9]\d*$/, 'must be a positive integer')
     .default('3000')
     .transform(Number),
   STORAGE_PATH: z.string().optional(),
@@ -44,7 +44,7 @@ export class ConfigError extends Error {
   readonly issues: string[];
 
   constructor(issues: string[]) {
-    super(`Configuration invalide :\n${issues.map((issue) => `- ${issue}`).join('\n')}`);
+    super(`Invalid configuration:\n${issues.map((issue) => `- ${issue}`).join('\n')}`);
     this.name = 'ConfigError';
     this.issues = issues;
   }
@@ -55,7 +55,7 @@ export function parseConfig(env: Record<string, string | undefined>): AppConfig 
   const result = envSchema.safeParse(env);
   if (!result.success) {
     throw new ConfigError(
-      result.error.issues.map((issue) => `${issue.path.join('.')} : ${issue.message}`),
+      result.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`),
     );
   }
 

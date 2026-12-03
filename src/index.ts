@@ -20,6 +20,6 @@ const ebayService = new EbayService(config.ebay, new TokenStorage(config.storage
 const app = createApp({ ebayService, apiKey: config.gatewayApiKey });
 
 app.listen(config.port, () => {
-  console.log(`Serveur démarré sur le port ${config.port}`);
-  console.log(`Endpoint disponible: GET http://localhost:${config.port}/api/listings`);
+  console.log(`Server listening on port ${config.port}`);
+  console.log(`Endpoint available: GET http://localhost:${config.port}/api/listings`);
 });

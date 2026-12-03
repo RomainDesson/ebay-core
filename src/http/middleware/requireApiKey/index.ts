@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
-import type { RequestHandler, Response } from 'express';
+import type { RequestHandler } from 'express';
+import { AppError } from '../../../errors';
 
 /** A route reachable without API key: method and path must both match exactly. */
 export interface PublicRoute {
@@ -18,20 +19,9 @@ const BEARER = /^Bearer +(\S+)$/i;
 const digest = (value: string): Buffer => createHash('sha256').update(value).digest();
 
 /**
- * Builds the 401 response. Kept in one place so it can be switched to the unified
- * error format (phase 1 / ticket 03) without touching the middleware logic.
- * Same response whatever the reason (missing, malformed or wrong key).
- */
-function sendUnauthorized(res: Response): void {
-  res
-    .status(401)
-    .set('WWW-Authenticate', 'Bearer')
-    .json({ error: { code: 'UNAUTHORIZED', message: 'Clé API absente ou invalide' } });
-}
-
-/**
  * Requires `Authorization: Bearer <apiKey>` on every route except the explicit public ones.
- * Never logs the received or expected key.
+ * Never logs the received or expected key. Must be mounted before the routes and the
+ * errorHandler.
  */
 export function requireApiKey({ apiKey, publicRoutes }: RequireApiKeyOptions): RequestHandler {
   const expected = digest(apiKey);
@@ -51,6 +41,9 @@ export function requireApiKey({ apiKey, publicRoutes }: RequireApiKeyOptions): R
       return;
     }
 
-    sendUnauthorized(res);
+    // Same error whatever the reason (missing, malformed or wrong key): reveal nothing.
+    // Rendered by the central errorHandler, which does not log 4xx (the key never reaches logs).
+    res.set('WWW-Authenticate', 'Bearer');
+    next(new AppError('UNAUTHORIZED', 401, 'Missing or invalid API key'));
   };
 }
