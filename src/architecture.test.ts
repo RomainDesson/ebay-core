@@ -11,7 +11,21 @@ const listSourceFiles = (dir: string): string[] =>
     return entry.name.endsWith('.ts') && !entry.name.endsWith('.test.ts') ? [fullPath] : [];
   });
 
+const listAllFiles = (dir: string): string[] =>
+  readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const fullPath = path.join(dir, entry.name);
+    return entry.isDirectory() ? listAllFiles(fullPath) : [fullPath];
+  });
+
 describe('architecture', () => {
+  it('should only contain TypeScript files in src (no .js)', () => {
+    const offenders = listAllFiles(SRC_DIR)
+      .filter((file) => !file.endsWith('.ts'))
+      .map((file) => path.relative(SRC_DIR, file));
+
+    expect(offenders).toEqual([]);
+  });
+
   it('should only read process.env inside src/config/env', () => {
     const offenders = listSourceFiles(SRC_DIR)
       .filter((file) => !file.startsWith(`${ALLOWED_DIR}${path.sep}`))

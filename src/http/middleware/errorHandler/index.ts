@@ -1,5 +1,5 @@
 import type { ErrorRequestHandler, RequestHandler } from 'express';
-import { AppError } from '../../../errors';
+import { AppError, toLogSafe } from '../../../errors';
 
 const isJsonParseError = (error: unknown): boolean =>
   typeof error === 'object' &&
@@ -18,7 +18,7 @@ const toAppError = (error: unknown): AppError => {
 export const errorHandler: ErrorRequestHandler = (error, req, res, _next) => {
   const appError = toAppError(error);
   if (appError.status >= 500) {
-    console.error(`${req.method} ${req.path} failed:`, error);
+    console.error(`${req.method} ${req.path} failed:`, toLogSafe(error));
   }
   res.status(appError.status).json({ error: { code: appError.code, message: appError.message } });
 };
