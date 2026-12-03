@@ -18,6 +18,9 @@ const validEnv = (overrides: Record<string, string | undefined> = {}) => ({
   STORAGE_PATH: '/data',
   RATE_LIMIT_WINDOW_MS: '60000',
   RATE_LIMIT_MAX: '50',
+  RATE_LIMIT_PUBLIC_MAX: '5',
+  TRUST_PROXY: '2',
+  CORS_ORIGINS: 'https://a.example, https://b.example,',
   GATEWAY_API_KEY,
   DATABASE_URL: 'postgresql://ebay:secret@localhost:5432/ebay_core',
   TOKEN_ENCRYPTION_KEY: VALID_KEY.toString('base64'),
@@ -54,7 +57,12 @@ describe('parseConfig', () => {
   it('should map a complete valid environment to a typed config', () => {
     expect(parseConfig(validEnv())).toEqual({
       server: { port: 8080 },
-      http: { apiKey: GATEWAY_API_KEY, rateLimit: { windowMs: 60000, max: 50 } },
+      http: {
+        apiKey: GATEWAY_API_KEY,
+        rateLimit: { windowMs: 60000, max: 50, publicMax: 5 },
+        trustProxy: 2,
+        corsOrigins: ['https://a.example', 'https://b.example'],
+      },
       storage: { path: '/data' },
       database: { url: 'postgresql://ebay:secret@localhost:5432/ebay_core' },
       tokenEncryption: { key: VALID_KEY },
@@ -81,13 +89,18 @@ describe('parseConfig', () => {
         EBAY_MARKETPLACE_ID: undefined,
         RATE_LIMIT_WINDOW_MS: undefined,
         RATE_LIMIT_MAX: undefined,
+        RATE_LIMIT_PUBLIC_MAX: undefined,
+        TRUST_PROXY: undefined,
+        CORS_ORIGINS: undefined,
       }),
     );
 
     expect(config.server.port).toBe(3000);
     expect(config.storage.path).toBeUndefined();
     expect(config.ebay.marketplaceId).toBe('EBAY_FR');
-    expect(config.http.rateLimit).toEqual({ windowMs: 900000, max: 100 });
+    expect(config.http.rateLimit).toEqual({ windowMs: 900000, max: 100, publicMax: 20 });
+    expect(config.http.trustProxy).toBe(1);
+    expect(config.http.corsOrigins).toEqual([]);
   });
 
   it('should not read process.env', () => {
@@ -197,15 +210,21 @@ describe('parseConfig', () => {
     expect(error.message).toContain('TOKEN_ENCRYPTION_KEY');
   });
 
-  describe.each(['RATE_LIMIT_WINDOW_MS', 'RATE_LIMIT_MAX'])('optional variable %s', (name) => {
-    it.each(['abc', '0', '-1', '3.5', ''])('should reject %p with an error naming it', (value) => {
-      const error = captureConfigError(validEnv({ [name]: value }));
+  describe.each(['RATE_LIMIT_WINDOW_MS', 'RATE_LIMIT_MAX', 'RATE_LIMIT_PUBLIC_MAX'])(
+    'optional variable %s',
+    (name) => {
+      it.each(['abc', '0', '-1', '3.5', ''])(
+        'should reject %p with an error naming it',
+        (value) => {
+          const error = captureConfigError(validEnv({ [name]: value }));
 
-      expect(error.issues).toHaveLength(1);
-      expect(error.issues[0]).toContain(name);
-      expect(error.message).toContain(name);
-    });
-  });
+          expect(error.issues).toHaveLength(1);
+          expect(error.issues[0]).toContain(name);
+          expect(error.message).toContain(name);
+        },
+      );
+    },
+  );
 
   describe('GATEWAY_API_KEY', () => {
     it('should accept a 32-character key and expose it as http.apiKey', () => {
@@ -322,5 +341,26 @@ describe('loadConfig', () => {
 
     expect(() => loadConfig()).toThrow(ConfigError);
     expect(() => loadConfig()).toThrow(/EBAY_CERT_ID/);
+  });
+});
+
+describe('parseConfig TRUST_PROXY and CORS_ORIGINS', () => {
+  const parse = (extra: Record<string, string>) => parseConfig(validEnv(extra));
+
+  it.each([
+    ['0', 0],
+    ['true', true],
+    ['false', false],
+    ['loopback', 'loopback'],
+  ])('should parse TRUST_PROXY=%s', (value, expected) => {
+    expect(parse({ TRUST_PROXY: value }).http.trustProxy).toBe(expected);
+  });
+
+  it('should reject an empty TRUST_PROXY', () => {
+    expect(() => parse({ TRUST_PROXY: ' ' })).toThrow(/TRUST_PROXY/);
+  });
+
+  it('should reject a wildcard in CORS_ORIGINS', () => {
+    expect(() => parse({ CORS_ORIGINS: 'https://a.example,*' })).toThrow(/CORS_ORIGINS/);
   });
 });
