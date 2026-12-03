@@ -1,51 +1,40 @@
 import { Router } from 'express';
-import { AppError } from '../../errors';
 import { asyncHandler } from '../asyncHandler';
-import type { EbayServicePort } from './types';
+import { HTML_ERRORS, renderHtmlPage } from '../pages/htmlPage';
+import type { AccountServicePort } from './types';
 
-export function authRouter(ebayService: EbayServicePort): Router {
+const stringParam = (value: unknown): string | undefined =>
+  typeof value === 'string' ? value : undefined;
+
+export function authRouter(accountService: AccountServicePort): Router {
   const router = Router();
 
-  // OAuth callback
+  // eBay redirects the seller's browser here: success and errors are rendered as HTML pages.
   router.get(
     '/auth/ebay/callback',
     asyncHandler(async (req, res) => {
-      const { code } = req.query;
-      if (!code) {
-        throw new AppError('VALIDATION_ERROR', 'Missing authorization code');
-      }
-
-      await ebayService.getInitialTokens(String(code));
-      res.json({ message: 'Authentification réussie' });
+      res.locals[HTML_ERRORS] = true;
+      const account = await accountService.completeAuthorization({
+        code: stringParam(req.query.code),
+        state: stringParam(req.query.state),
+        error: stringParam(req.query.error),
+      });
+      res.type('html').send(
+        renderHtmlPage({
+          title: 'eBay account connected',
+          message: `Account ${account.label} is connected, you can close this tab.`,
+        }),
+      );
     }),
   );
 
-  // Builds the eBay authorization URL
-  router.get('/auth/ebay/url', (_req, res) => {
-    const { config } = ebayService;
-
-    // The base URL must be signin.ebay.com
-    const baseSignInUrl = `https://${config.sandbox ? 'signin.sandbox' : 'signin'}.ebay.com/SignIn`;
-
-    // OAuth URL that gets encoded into the `ru` parameter
-    const oauthUrl = `https://${config.sandbox ? 'auth.sandbox' : 'auth'}.ebay.com/oauth2/authorize`;
-    const oauthParams = new URLSearchParams({
-      client_id: config.appId,
-      response_type: 'code',
-      redirect_uri: config.ruName,
-      scope: ebayService.getRequiredScopes(),
-      prompt: 'login',
-    });
-
-    const params = new URLSearchParams({
-      ana: '1',
-      ru: `${oauthUrl}?${oauthParams.toString()}`,
-    });
-
-    const finalUrl = `${baseSignInUrl}?${params.toString()}`;
-
-    res.json({ authUrl: finalUrl });
-  });
+  // Legacy single-account flow: authorization URL of the default account.
+  router.get(
+    '/auth/ebay/url',
+    asyncHandler(async (_req, res) => {
+      res.json({ authUrl: await accountService.defaultAccountAuthorizationUrl() });
+    }),
+  );
 
   return router;
 }

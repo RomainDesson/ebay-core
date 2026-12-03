@@ -4,8 +4,15 @@ import { AppError } from '../../errors';
 import type { AccountStore } from '../../store/accountStore';
 import { type TokenStore, UnreadableTokenError } from '../../store/tokenStore';
 import { fromEbayError } from './ebayErrors';
+import { EBAY_SCOPES } from './ebayOAuth';
 
 export { fromEbayError, redactAxiosError } from './ebayErrors';
+export {
+  ACCOUNT_SCOPES,
+  createEbayOAuthClient,
+  EBAY_SCOPES,
+  type EbayOAuthClient,
+} from './ebayOAuth';
 
 interface EbayTokenResponse {
   access_token: string;
@@ -14,13 +21,6 @@ interface EbayTokenResponse {
   expires_in: number;
   refresh_token_expires_in?: number;
 }
-
-/** OAuth scopes requested for every seller account. */
-export const EBAY_SCOPES = [
-  'https://api.ebay.com/oauth/api_scope',
-  'https://api.ebay.com/oauth/api_scope/sell.inventory',
-  'https://api.ebay.com/oauth/api_scope/sell.inventory.readonly',
-];
 
 export interface InitialTokens {
   accessToken: string | null;
@@ -33,7 +33,7 @@ const EXPIRY_MARGIN_MS = 5 * 60 * 1000;
 
 export interface EbayServiceDependencies {
   tokenStore: TokenStore;
-  accountStore: AccountStore;
+  accountStore: Pick<AccountStore, 'setStatus'>;
   /** Seller account whose tokens this service uses. */
   accountId: string;
 }
@@ -45,7 +45,7 @@ export class EbayService {
   readonly config: EbayConfig;
   readonly baseUrl: string;
   private readonly tokenStore: TokenStore;
-  private readonly accountStore: AccountStore;
+  private readonly accountStore: Pick<AccountStore, 'setStatus'>;
   private readonly accountId: string;
   /** Tokens are read from the store on first use, never at startup. */
   private tokensLoaded = false;

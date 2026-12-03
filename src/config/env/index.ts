@@ -80,6 +80,10 @@ const envSchema = z.object({
     .min(32, 'must be at least 32 characters long (generate one: openssl rand -base64 32)'),
   DATABASE_URL: databaseUrl,
   TOKEN_ENCRYPTION_KEY: tokenEncryptionKey,
+  // Never echo the value in error messages: only its length requirement.
+  OAUTH_STATE_SECRET: z
+    .string({ error: 'required, must not be empty' })
+    .min(32, 'must be at least 32 characters long (generate one: openssl rand -base64 32)'),
 });
 
 export interface EbayConfig {
@@ -114,6 +118,8 @@ export interface AppConfig {
   database: { url: string };
   /** 32-byte AES-256-GCM key encrypting the refresh tokens; never given to the HTTP layer. */
   tokenEncryption: { key: Buffer };
+  /** HMAC-SHA256 secret signing the OAuth `state`; never given to the HTTP layer. */
+  oauth: { stateSecret: string };
 }
 
 export class ConfigError extends Error {
@@ -151,6 +157,7 @@ export function parseConfig(env: Record<string, string | undefined>): AppConfig 
     storage: { path: vars.STORAGE_PATH },
     database: { url: vars.DATABASE_URL },
     tokenEncryption: { key: vars.TOKEN_ENCRYPTION_KEY },
+    oauth: { stateSecret: vars.OAUTH_STATE_SECRET },
     ebay: {
       appId: vars.EBAY_APP_ID,
       certId: vars.EBAY_CERT_ID,

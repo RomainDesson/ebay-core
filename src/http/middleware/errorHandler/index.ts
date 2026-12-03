@@ -1,6 +1,7 @@
 import type { ErrorRequestHandler, RequestHandler } from 'express';
 import { AppError, toAppError, toLogSafe } from '../../../errors';
 import { HTTP_STATUS_BY_CODE } from '../../errorStatus';
+import { HTML_ERRORS, renderHtmlPage } from '../../pages/htmlPage';
 
 interface ClientRequestError {
   type?: unknown;
@@ -34,6 +35,8 @@ const fromClientRequestError = (error: unknown): AppError | undefined => {
 /**
  * Renders every error as `{ error: { code, message, details? } }` with the status from
  * HTTP_STATUS_BY_CODE. Errors >= 500 are logged through `serialize`, never as raw objects.
+ * Only exception: routes opened in a browser (OAuth callback, `res.locals[HTML_ERRORS]`) get the
+ * same code and message as a small HTML page.
  */
 export const createErrorHandler =
   (serialize: (error: unknown) => unknown = toLogSafe): ErrorRequestHandler =>
@@ -47,6 +50,18 @@ export const createErrorHandler =
     const status = HTTP_STATUS_BY_CODE[appError.code];
     if (status >= 500) {
       console.error(`${req.method} ${req.path} failed:`, serialize(error));
+    }
+    if (res.locals?.[HTML_ERRORS] === true) {
+      res
+        .status(status)
+        .type('html')
+        .send(
+          renderHtmlPage({
+            title: 'eBay account connection failed',
+            message: `${appError.message} (${appError.code})`,
+          }),
+        );
+      return;
     }
     res.status(status).json({
       error: {

@@ -24,4 +24,5 @@ Les routes pour lister, consulter, reconnecter et supprimer les comptes.
 ## Questions ouvertes (à poser à Romain avant de commencer)
 
 1. **Reconnexion avec un autre compte eBay** : si, lors d'un reauth, on se connecte avec un vendeur eBay différent de `ebayUserId`, faut-il refuser (erreur) ou accepter et remplacer ?
+   - TODO (laissé par p2-02) : `AccountStore.connect` n'accepte que `PENDING` / `NEEDS_REAUTH` (un compte `CONNECTED` renvoie `ACCOUNT_ALREADY_CONNECTED`, 409), mais pour `NEEDS_REAUTH` il remplace aujourd'hui `ebayUserId` sans comparer. La réponse à cette question devra être appliquée dans `connect` (contrôle atomique) et testée.
 2. **Doublons** : faut-il empêcher de connecter deux fois le même vendeur eBay (même `ebayUserId`) sous deux comptes ?

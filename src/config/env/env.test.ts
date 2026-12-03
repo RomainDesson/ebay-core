@@ -6,6 +6,7 @@ jest.mock('dotenv');
 
 const VALID_KEY = Buffer.alloc(32, 7);
 const GATEWAY_API_KEY = 'test-gateway-api-key-0123456789abcdef';
+const OAUTH_STATE_SECRET = 'test-oauth-state-secret-0123456789abcdef';
 
 const validEnv = (overrides: Record<string, string | undefined> = {}) => ({
   EBAY_APP_ID: 'App-123',
@@ -24,6 +25,7 @@ const validEnv = (overrides: Record<string, string | undefined> = {}) => ({
   GATEWAY_API_KEY,
   DATABASE_URL: 'postgresql://ebay:secret@localhost:5432/ebay_core',
   TOKEN_ENCRYPTION_KEY: VALID_KEY.toString('base64'),
+  OAUTH_STATE_SECRET,
   ...overrides,
 });
 
@@ -47,6 +49,7 @@ const REQUIRED_VARS = [
   'GATEWAY_API_KEY',
   'DATABASE_URL',
   'TOKEN_ENCRYPTION_KEY',
+  'OAUTH_STATE_SECRET',
 ] as const;
 
 describe('parseConfig', () => {
@@ -66,6 +69,7 @@ describe('parseConfig', () => {
       storage: { path: '/data' },
       database: { url: 'postgresql://ebay:secret@localhost:5432/ebay_core' },
       tokenEncryption: { key: VALID_KEY },
+      oauth: { stateSecret: OAUTH_STATE_SECRET },
       ebay: {
         appId: 'App-123',
         certId: 'Cert-456',
@@ -75,6 +79,16 @@ describe('parseConfig', () => {
         marketplaceId: 'EBAY_DE',
       },
     });
+  });
+
+  it('should reject an OAUTH_STATE_SECRET shorter than 32 characters without echoing it', () => {
+    const short = 'short-state-secret-MARKER';
+    const error = captureConfigError(validEnv({ OAUTH_STATE_SECRET: short }));
+
+    expect(error.issues).toHaveLength(1);
+    expect(error.issues[0]).toContain('OAUTH_STATE_SECRET');
+    expect(error.issues[0]).toContain('32');
+    expect(error.message).not.toContain(short);
   });
 
   it('should parse EBAY_SANDBOX "false" as false', () => {

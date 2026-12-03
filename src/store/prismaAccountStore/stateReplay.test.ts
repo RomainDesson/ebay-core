@@ -1,0 +1,133 @@
+import { randomBytes } from 'node:crypto';
+import axios from 'axios';
+import request from 'supertest';
+import type { EbayConfig } from '../../config/env';
+import { createTokenCipher } from '../../crypto/tokenCipher';
+import { Prisma } from '../../generated/prisma/client';
+import { createApp } from '../../http/app';
+import type { EbayServicePort } from '../../http/routes/types';
+import { AccountService } from '../../services/accountService';
+import { createEbayOAuthClient } from '../../services/ebayService';
+import { createOAuthStateSigner } from '../../services/oauthState';
+import { PrismaAccountStore } from '.';
+
+const ACCOUNT_ID = '11111111-2222-4333-8444-555555555555';
+const config: EbayConfig = {
+  appId: 'TestApp-1234567890',
+  certId: 'cert',
+  devId: 'dev',
+  sandbox: true,
+  marketplaceId: 'EBAY_FR',
+  ruName: 'Test-RuName',
+};
+
+interface Row {
+  id: string;
+  label: string;
+  status: string;
+  ebayUserId: string | null;
+  marketplaceId: string;
+  scopes: string[];
+  createdAt: Date;
+  token: Record<string, unknown> | null;
+}
+
+/** In-memory account table honouring `update({ where: { id, status: { in } } })` like Postgres. */
+const createStatefulPrisma = () => {
+  const row: Row = {
+    id: ACCOUNT_ID,
+    label: 'Shop',
+    status: 'PENDING',
+    ebayUserId: null,
+    marketplaceId: 'EBAY_FR',
+    scopes: [],
+    createdAt: new Date(),
+    token: null,
+  };
+  const prisma = {
+    account: {
+      findUnique: jest.fn(async () => ({ ...row })),
+      update: jest.fn(
+        async ({
+          where,
+          data,
+        }: {
+          where: { id: string; status?: { in: string[] } };
+          data: {
+            status: string;
+            ebayUserId: string;
+            token: { upsert: { update: Record<string, unknown> } };
+          };
+        }) => {
+          if (where.id !== row.id || (where.status && !where.status.in.includes(row.status))) {
+            throw new Prisma.PrismaClientKnownRequestError('No record was found for an update.', {
+              code: 'P2025',
+              clientVersion: '7.10.1',
+            });
+          }
+          row.status = data.status;
+          row.ebayUserId = data.ebayUserId;
+          row.token = data.token.upsert.update;
+          return { ...row };
+        },
+      ),
+    },
+  };
+  return { row, prisma: prisma as unknown as ConstructorParameters<typeof PrismaAccountStore>[0] };
+};
+
+describe('OAuth state replay', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('should refuse a second callback with the same state and keep tokens and ebayUserId', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    jest
+      .spyOn(axios, 'post')
+      .mockResolvedValueOnce({
+        data: { access_token: 'victim-access', refresh_token: 'victim-refresh', expires_in: 7200 },
+      })
+      .mockResolvedValueOnce({
+        data: { access_token: 'attacker-access', refresh_token: 'attacker-ref', expires_in: 7200 },
+      });
+    jest
+      .spyOn(axios, 'get')
+      .mockResolvedValueOnce({ data: { userId: 'victim-ebay-user' } })
+      .mockResolvedValueOnce({ data: { userId: 'attacker-ebay-user' } });
+    const { row, prisma } = createStatefulPrisma();
+    const stateSigner = createOAuthStateSigner('test-oauth-state-secret-0123456789abcdef');
+    const accountService = new AccountService({
+      accountStore: new PrismaAccountStore(prisma, createTokenCipher(randomBytes(32))),
+      oauthClient: createEbayOAuthClient(config),
+      stateSigner,
+      marketplaceId: 'EBAY_FR',
+      scopes: [],
+      defaultAccountId: ACCOUNT_ID,
+    });
+    const app = createApp({
+      services: { ebayService: {} as EbayServicePort, accountService },
+      http: {
+        apiKey: 'test-gateway-api-key-0123456789abcdef',
+        rateLimit: { windowMs: 60_000, max: 1000, publicMax: 1000 },
+        trustProxy: 1,
+        corsOrigins: [],
+      },
+    });
+    const state = stateSigner.sign(ACCOUNT_ID);
+
+    const first = await request(app).get(`/auth/ebay/callback?code=victim&state=${state}`);
+    const tokenAfterFirst = row.token;
+    const replay = await request(app).get(`/auth/ebay/callback?code=attacker&state=${state}`);
+
+    expect(first.status).toBe(200);
+    expect(replay.status).toBe(409);
+    expect(replay.type).toBe('text/html');
+    expect(replay.text).toContain('ACCOUNT_ALREADY_CONNECTED');
+    expect(replay.text).not.toContain('attacker');
+    expect(row.status).toBe('CONNECTED');
+    expect(row.ebayUserId).toBe('victim-ebay-user');
+    expect(row.token).toBe(tokenAfterFirst);
+    expect(row.token).toMatchObject({ accessToken: 'victim-access' });
+  });
+});

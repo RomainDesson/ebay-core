@@ -2,13 +2,10 @@ import { inspect } from 'node:util';
 import request from 'supertest';
 import type { AppConfig, EbayConfig } from '../../config/env';
 import { AppError } from '../../errors';
-import type { EbayServicePort } from '../routes/types';
+import type { AccountServicePort, EbayServicePort } from '../routes/types';
 import { createApp, PUBLIC_ROUTES } from '.';
 
 type HttpConfig = AppConfig['http'];
-
-const SCOPES =
-  'https://api.ebay.com/oauth/api_scope https://api.ebay.com/oauth/api_scope/sell.inventory';
 
 const makeConfig = (overrides: Partial<EbayConfig> = {}): EbayConfig => ({
   appId: 'TestApp-1234567890',
@@ -27,8 +24,6 @@ const makeService = (overrides: Partial<EbayServicePort> = {}): jest.Mocked<Ebay
     accessToken: null,
     tokenExpiration: null,
     getActiveListings: jest.fn(),
-    getInitialTokens: jest.fn(),
-    getRequiredScopes: jest.fn().mockReturnValue(SCOPES),
     ...overrides,
   }) as jest.Mocked<EbayServicePort>;
 
@@ -42,16 +37,29 @@ const HTTP: HttpConfig = {
   corsOrigins: [],
 };
 
-/** Builds the app with a generous rate limit unless `http` is given. */
-const makeApp = (ebayService: EbayServicePort, http: HttpConfig = HTTP) =>
-  createApp({ services: { ebayService }, http });
-
-/** Decodes the OAuth URL nested in the `ru` parameter of the sign-in URL. */
-const parseAuthUrl = (authUrl: string) => {
-  const signIn = new URL(authUrl);
-  const oauth = new URL(signIn.searchParams.get('ru') as string);
-  return { signIn, oauth };
+const ACCOUNT = {
+  id: '11111111-2222-4333-8444-555555555555',
+  label: 'Shop',
+  status: 'PENDING' as const,
+  ebayUserId: null,
+  marketplaceId: 'EBAY_FR',
+  scopes: ['scope'],
+  createdAt: new Date('2026-12-03T10:00:00Z'),
 };
+const AUTH_URL = 'https://auth.sandbox.ebay.com/oauth2/authorize?state=signed';
+
+const makeAccountService = (): jest.Mocked<AccountServicePort> => ({
+  createAccount: jest.fn().mockResolvedValue({ account: ACCOUNT, authUrl: AUTH_URL }),
+  defaultAccountAuthorizationUrl: jest.fn().mockResolvedValue(AUTH_URL),
+  completeAuthorization: jest.fn().mockResolvedValue({ ...ACCOUNT, status: 'CONNECTED' }),
+});
+
+/** Builds the app with a generous rate limit unless `http` is given. */
+const makeApp = (
+  ebayService: EbayServicePort,
+  http: HttpConfig = HTTP,
+  accountService: AccountServicePort = makeAccountService(),
+) => createApp({ services: { ebayService, accountService }, http });
 
 describe('createApp', () => {
   beforeEach(() => {
@@ -85,35 +93,62 @@ describe('createApp', () => {
   });
 
   describe('GET /auth/ebay/url', () => {
-    it('should return a sandbox sign-in URL wrapping the OAuth authorize URL', async () => {
-      const ebayService = makeService();
+    it('should return the signed authorization URL of the default account', async () => {
+      const accountService = makeAccountService();
 
-      const res = await request(makeApp(ebayService)).get('/auth/ebay/url').set(AUTH);
+      const res = await request(makeApp(makeService(), HTTP, accountService))
+        .get('/auth/ebay/url')
+        .set(AUTH);
 
       expect(res.status).toBe(200);
-      const { signIn, oauth } = parseAuthUrl(res.body.authUrl);
-      expect(`${signIn.origin}${signIn.pathname}`).toBe('https://signin.sandbox.ebay.com/SignIn');
-      expect(signIn.searchParams.get('ana')).toBe('1');
-      expect(`${oauth.origin}${oauth.pathname}`).toBe(
-        'https://auth.sandbox.ebay.com/oauth2/authorize',
+      expect(res.body).toEqual({ authUrl: AUTH_URL });
+      expect(accountService.defaultAccountAuthorizationUrl).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('POST /accounts', () => {
+    it('should create the account and return it with its authorization URL', async () => {
+      const accountService = makeAccountService();
+
+      const res = await request(makeApp(makeService(), HTTP, accountService))
+        .post('/accounts')
+        .set(AUTH)
+        .send({ label: 'Shop' });
+
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({
+        account: { ...ACCOUNT, createdAt: ACCOUNT.createdAt.toISOString() },
+        authUrl: AUTH_URL,
+      });
+      expect(accountService.createAccount).toHaveBeenCalledWith('Shop');
+    });
+
+    it('should pass a missing label to the service and render its validation error', async () => {
+      const accountService = makeAccountService();
+      accountService.createAccount.mockRejectedValue(
+        new AppError('VALIDATION_ERROR', 'label is required'),
       );
-      expect(Object.fromEntries(oauth.searchParams)).toEqual({
-        client_id: 'TestApp-1234567890',
-        response_type: 'code',
-        redirect_uri: 'Test-RuName',
-        scope: SCOPES,
-        prompt: 'login',
+
+      const res = await request(makeApp(makeService(), HTTP, accountService))
+        .post('/accounts')
+        .set(AUTH);
+
+      expect(accountService.createAccount).toHaveBeenCalledWith(undefined);
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual({
+        error: { code: 'VALIDATION_ERROR', message: 'label is required' },
       });
     });
 
-    it('should use production hosts when sandbox is disabled', async () => {
-      const ebayService = makeService({ config: makeConfig({ sandbox: false }) });
+    it('should require the gateway key', async () => {
+      const accountService = makeAccountService();
 
-      const res = await request(makeApp(ebayService)).get('/auth/ebay/url').set(AUTH);
+      const res = await request(makeApp(makeService(), HTTP, accountService))
+        .post('/accounts')
+        .send({ label: 'Shop' });
 
-      const { signIn, oauth } = parseAuthUrl(res.body.authUrl);
-      expect(signIn.host).toBe('signin.ebay.com');
-      expect(oauth.host).toBe('auth.ebay.com');
+      expect(res.status).toBe(401);
+      expect(accountService.createAccount).not.toHaveBeenCalled();
     });
   });
 
@@ -231,45 +266,86 @@ describe('createApp', () => {
   });
 
   describe('GET /auth/ebay/callback', () => {
-    it('should exchange the code and not leak tokens', async () => {
-      const ebayService = makeService();
-      ebayService.getInitialTokens.mockResolvedValue({
-        accessToken: 'secret-access',
-        refreshToken: 'secret-refresh',
-        expiresIn: 7200,
-      });
+    it('should complete the authorization and render an HTML page with the label', async () => {
+      const accountService = makeAccountService();
 
-      const res = await request(makeApp(ebayService)).get('/auth/ebay/callback?code=xyz');
-
-      expect(res.status).toBe(200);
-      expect(ebayService.getInitialTokens).toHaveBeenCalledWith('xyz');
-      expect(res.body).toEqual({ message: 'Authentification réussie' });
-    });
-
-    it('should return 400 VALIDATION_ERROR when the code is missing', async () => {
-      const ebayService = makeService();
-
-      const res = await request(makeApp(ebayService)).get('/auth/ebay/callback');
-
-      expect(res.status).toBe(400);
-      expect(res.body.error.code).toBe('VALIDATION_ERROR');
-      expect(typeof res.body.error.message).toBe('string');
-      expect(ebayService.getInitialTokens).not.toHaveBeenCalled();
-    });
-
-    it('should render a failed token exchange in the unified format', async () => {
-      jest.spyOn(console, 'error').mockImplementation(() => {});
-      const ebayService = makeService();
-      ebayService.getInitialTokens.mockRejectedValue(
-        new AppError('EBAY_API_ERROR', 'eBay token exchange failed'),
+      const res = await request(makeApp(makeService(), HTTP, accountService)).get(
+        '/auth/ebay/callback?code=xyz&state=st',
       );
 
-      const res = await request(makeApp(ebayService)).get('/auth/ebay/callback?code=xyz');
-
-      expect(res.status).toBe(502);
-      expect(res.body).toEqual({
-        error: { code: 'EBAY_API_ERROR', message: 'eBay token exchange failed' },
+      expect(res.status).toBe(200);
+      expect(res.type).toBe('text/html');
+      expect(res.text).toContain('Shop');
+      expect(res.text).toMatch(/connected/i);
+      expect(accountService.completeAuthorization).toHaveBeenCalledWith({
+        code: 'xyz',
+        state: 'st',
+        error: undefined,
       });
+    });
+
+    it('should forward the eBay error parameter and ignore non-string values', async () => {
+      const accountService = makeAccountService();
+
+      await request(makeApp(makeService(), HTTP, accountService)).get(
+        '/auth/ebay/callback?error=access_denied&code=a&code=b',
+      );
+
+      expect(accountService.completeAuthorization).toHaveBeenCalledWith({
+        code: undefined,
+        state: undefined,
+        error: 'access_denied',
+      });
+    });
+
+    it('should escape the label in the page', async () => {
+      const accountService = makeAccountService();
+      accountService.completeAuthorization.mockResolvedValue({
+        ...ACCOUNT,
+        label: `<script>alert("x")</script>&'`,
+      });
+
+      const res = await request(makeApp(makeService(), HTTP, accountService)).get(
+        '/auth/ebay/callback?code=xyz&state=st',
+      );
+
+      expect(res.text).not.toContain('<script>');
+      expect(res.text).toContain('&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;&amp;&#39;');
+    });
+
+    it.each([
+      ['an invalid state', new AppError('VALIDATION_ERROR', 'Invalid OAuth state'), 400],
+      ['a refusal', new AppError('EBAY_AUTH_REQUIRED', 'eBay authorization was denied'), 409],
+      ['an unknown account', new AppError('NOT_FOUND', 'Account not found'), 404],
+      ['a failed exchange', new AppError('EBAY_API_ERROR', 'eBay API error (status 400)'), 502],
+    ])('should render %s as an HTML error page', async (_label, failure, status) => {
+      jest.spyOn(console, 'error').mockImplementation(() => {});
+      const accountService = makeAccountService();
+      accountService.completeAuthorization.mockRejectedValue(failure);
+
+      const res = await request(makeApp(makeService(), HTTP, accountService)).get(
+        '/auth/ebay/callback?code=xyz&state=st',
+      );
+
+      expect(res.status).toBe(status);
+      expect(res.type).toBe('text/html');
+      expect(res.text).toContain(failure.message);
+      expect(res.text).toContain(failure.code);
+    });
+
+    it('should render an unexpected error as a generic HTML 500 page', async () => {
+      jest.spyOn(console, 'error').mockImplementation(() => {});
+      const accountService = makeAccountService();
+      accountService.completeAuthorization.mockRejectedValue(new Error('<b>boom</b>'));
+
+      const res = await request(makeApp(makeService(), HTTP, accountService)).get(
+        '/auth/ebay/callback?code=xyz&state=st',
+      );
+
+      expect(res.status).toBe(500);
+      expect(res.type).toBe('text/html');
+      expect(res.text).toContain('INTERNAL_ERROR');
+      expect(res.text).not.toContain('boom');
     });
   });
 
@@ -385,14 +461,7 @@ describe('createApp', () => {
     });
 
     it('should serve GET /auth/ebay/callback without a key', async () => {
-      const ebayService = makeService();
-      ebayService.getInitialTokens.mockResolvedValue({
-        accessToken: 'a',
-        refreshToken: 'r',
-        expiresIn: 1,
-      });
-
-      const res = await request(makeApp(ebayService)).get('/auth/ebay/callback?code=xyz');
+      const res = await request(makeApp(makeService())).get('/auth/ebay/callback?code=xyz');
 
       expect(res.status).toBe(200);
     });
@@ -420,7 +489,7 @@ describe('createApp', () => {
 
     it('should use the key given to createApp', async () => {
       const app = createApp({
-        services: { ebayService: makeService() },
+        services: { ebayService: makeService(), accountService: makeAccountService() },
         http: { ...HTTP, apiKey: 'z'.repeat(32) },
       });
 
@@ -456,6 +525,19 @@ describe('createApp', () => {
       expect(second.status).toBe(429);
       expect(second.body.error.code).toBe('RATE_LIMITED');
       expect(typeof second.body.error.message).toBe('string');
+    });
+
+    it('should count the OAuth callback in the per-IP public counter, not per key', async () => {
+      const app = limited({ max: 100, publicMax: 1 });
+
+      const first = await request(app).get('/auth/ebay/callback?code=xyz&state=st');
+      const second = await request(app).get('/auth/ebay/callback?code=xyz&state=st');
+      const withKey = await request(app).get('/status').set(AUTH);
+
+      expect(first.status).toBe(200);
+      expect(second.status).toBe(429);
+      expect(second.body.error.code).toBe('RATE_LIMITED');
+      expect(withKey.status).toBe(200);
     });
 
     it('should create a separate limiter for each app', async () => {
@@ -597,7 +679,11 @@ describe('createApp', () => {
       const failure = new AppError('EBAY_API_ERROR', 'eBay down');
       const ebayService = makeService();
       ebayService.getActiveListings.mockRejectedValue(failure);
-      const app = createApp({ services: { ebayService }, http: HTTP, logSerializer });
+      const app = createApp({
+        services: { ebayService, accountService: makeAccountService() },
+        http: HTTP,
+        logSerializer,
+      });
 
       await request(app).get('/api/listings').set(AUTH);
 
