@@ -9,7 +9,7 @@ const TAG_BYTES = 16;
 /** Thrown when a payload cannot be decrypted (altered, truncated, wrong key). */
 export class TokenDecryptionError extends Error {
   constructor() {
-    super('Impossible de déchiffrer le token');
+    super('Cannot decrypt the token');
     this.name = 'TokenDecryptionError';
   }
 }
@@ -32,7 +32,7 @@ const decodeBase64 = (value: string): Buffer => {
  */
 export function createTokenCipher(key: Buffer): TokenCipher {
   if (key.length !== KEY_BYTES) {
-    throw new Error(`La clé de chiffrement doit faire ${KEY_BYTES} octets (reçu : ${key.length})`);
+    throw new Error(`The encryption key must be ${KEY_BYTES} bytes (got ${key.length})`);
   }
 
   return {

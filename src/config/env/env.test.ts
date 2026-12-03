@@ -159,13 +159,13 @@ describe('parseConfig', () => {
     ['a 33-byte key', Buffer.alloc(33, 1).toString('base64')],
     ['a 64-byte key', Buffer.alloc(64, 1).toString('base64')],
   ])(
-    'should reject TOKEN_ENCRYPTION_KEY as %s with an error mentioning 32 octets',
+    'should reject TOKEN_ENCRYPTION_KEY as %s with an error mentioning 32 bytes',
     (_label, value) => {
       const error = captureConfigError(validEnv({ TOKEN_ENCRYPTION_KEY: value }));
 
       expect(error.issues).toHaveLength(1);
       expect(error.issues[0]).toContain('TOKEN_ENCRYPTION_KEY');
-      expect(error.issues[0]).toContain('32 octets');
+      expect(error.issues[0]).toContain('32 bytes');
     },
   );
 

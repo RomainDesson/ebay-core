@@ -32,7 +32,7 @@ async function bootstrap(): Promise<void> {
       scopes: EBAY_SCOPES,
     });
   } catch (error) {
-    console.error(`Impossible de joindre la base de données : ${(error as Error).message}`);
+    console.error(`Cannot reach the database: ${(error as Error).message}`);
     process.exit(1);
   }
 
@@ -40,8 +40,8 @@ async function bootstrap(): Promise<void> {
   const app = createApp({ ebayService });
 
   app.listen(config.port, () => {
-    console.log(`Serveur démarré sur le port ${config.port}`);
-    console.log(`Endpoint disponible: GET http://localhost:${config.port}/api/listings`);
+    console.log(`Server listening on port ${config.port}`);
+    console.log(`Endpoint available: GET http://localhost:${config.port}/api/listings`);
   });
 }
 

@@ -1,23 +1,46 @@
-import axios from 'axios';
+import axios, { AxiosError, AxiosHeaders, type InternalAxiosRequestConfig } from 'axios';
 import type { EbayConfig } from '../../config/env';
+import { AppError } from '../../errors';
 import type { AccountTokens, TokenStore } from '../../store/tokenStore';
 import { EBAY_SCOPES, EbayService } from '.';
 
-jest.mock('axios');
-
 const ACCOUNT_ID = '00000000-0000-4000-8000-000000000001';
 const NOW = new Date('2026-12-03T10:00:00.000Z').getTime();
-const MARGIN = 300_000;
+const MARGIN = 5 * 60 * 1000;
 const TOKEN_URL = 'https://api.sandbox.ebay.com/identity/v1/oauth2/token';
 
-const makeConfig = (overrides: Partial<EbayConfig> = {}): EbayConfig => ({
+const config: EbayConfig = {
   appId: 'App-123',
   certId: 'Cert-456',
   devId: 'Dev-789',
   ruName: 'My-RuName',
   sandbox: true,
   marketplaceId: 'EBAY_FR',
-  ...overrides,
+};
+
+const expectedBasicAuth = `Basic ${Buffer.from('App-123:Cert-456').toString('base64')}`;
+
+const requestConfig = { headers: new AxiosHeaders() } as InternalAxiosRequestConfig;
+
+/** Real AxiosError (so axios.isAxiosError keeps working); no `status` = network error. */
+const axiosError = (status?: number): AxiosError =>
+  new AxiosError(
+    'Request failed',
+    status ? 'ERR_BAD_RESPONSE' : 'ECONNRESET',
+    requestConfig,
+    {},
+    status
+      ? { status, statusText: '', headers: {}, config: requestConfig, data: { error: 'x' } }
+      : undefined,
+  );
+
+const tokenResponse = (overrides: Record<string, unknown> = {}) => ({
+  data: {
+    access_token: 'new-access',
+    refresh_token: 'new-refresh',
+    expires_in: 7200,
+    ...overrides,
+  },
 });
 
 const storedTokens = (overrides: Partial<AccountTokens> = {}): AccountTokens => ({
@@ -28,38 +51,67 @@ const storedTokens = (overrides: Partial<AccountTokens> = {}): AccountTokens => 
   ...overrides,
 });
 
-const makeTokenStore = (tokens: AccountTokens | null = null): jest.Mocked<TokenStore> => ({
-  save: jest.fn().mockResolvedValue(undefined),
+const makeStore = (tokens: AccountTokens | null = null): jest.Mocked<TokenStore> => ({
   get: jest.fn().mockResolvedValue(tokens),
+  save: jest.fn().mockResolvedValue(undefined),
 });
 
-/** Builds the service and waits for the tokens loaded by the constructor. */
-const createService = async (
-  tokens: AccountTokens | null = null,
-  config: EbayConfig = makeConfig(),
-) => {
-  const tokenStore = makeTokenStore(tokens);
-  const service = new EbayService(config, tokenStore, ACCOUNT_ID);
-  await new Promise(setImmediate);
-  return { service, tokenStore };
+/** Builds the service and waits for the (not awaited) initial token load. */
+const makeService = async (store = makeStore(), serviceConfig = config) => {
+  const service = new EbayService(serviceConfig, store, ACCOUNT_ID);
+  await service.loadTokens();
+  return { service, store };
 };
 
-const expectedBasicAuth = `Basic ${Buffer.from('App-123:Cert-456').toString('base64')}`;
+const withValidTokens = (service: EbayService) => {
+  service.accessToken = 'access';
+  service.refreshToken = 'refresh';
+  service.tokenExpiration = Date.now() + 60 * 60 * 1000;
+};
 
-describe('EbayService', () => {
-  let logSpy: jest.SpyInstance;
-  let errorSpy: jest.SpyInstance;
+const withExpiredTokens = (service: EbayService) => {
+  service.accessToken = 'old-access';
+  service.refreshToken = 'old-refresh';
+  service.tokenExpiration = Date.now() - 1000;
+};
 
+/** Awaits a promise expected to reject with an AppError and returns it. */
+const captureAppError = async (promise: Promise<unknown>): Promise<AppError> => {
+  const error = await promise.then(
+    () => {
+      throw new Error('Expected the promise to reject');
+    },
+    (e: unknown) => e,
+  );
+  expect(error).toBeInstanceOf(AppError);
+  return error as AppError;
+};
+
+/** Freezes Date.now() at NOW while keeping promise scheduling real. */
+const freezeTime = () => {
   beforeEach(() => {
-    jest.clearAllMocks();
     jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
     jest.setSystemTime(NOW);
-    logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
-    errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
   });
 
   afterEach(() => {
     jest.useRealTimers();
+  });
+};
+
+describe('EbayService', () => {
+  let getSpy: jest.SpyInstance;
+  let postSpy: jest.SpyInstance;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    jest.spyOn(console, 'log').mockImplementation(() => {});
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    getSpy = jest.spyOn(axios, 'get').mockRejectedValue(new Error('unexpected axios.get'));
+    postSpy = jest.spyOn(axios, 'post').mockRejectedValue(new Error('unexpected axios.post'));
+  });
+
+  afterEach(() => {
     jest.restoreAllMocks();
   });
 
@@ -73,174 +125,219 @@ describe('EbayService', () => {
     });
 
     it('should return the scopes joined by spaces', async () => {
-      const { service } = await createService();
+      const { service } = await makeService();
 
       expect(service.getRequiredScopes()).toBe(EBAY_SCOPES.join(' '));
     });
   });
 
-  describe('constructor', () => {
-    it('should use the sandbox base url when sandbox is true', async () => {
-      const { service } = await createService(null, makeConfig({ sandbox: true }));
+  describe('ensureValidToken', () => {
+    freezeTime();
 
-      expect(service.baseUrl).toBe('https://api.sandbox.ebay.com');
-      expect(service.config).toEqual(makeConfig({ sandbox: true }));
+    it('should reject with EBAY_AUTH_REQUIRED / 401 when there are no tokens', async () => {
+      const { service } = await makeService();
+
+      const error = await captureAppError(service.ensureValidToken());
+
+      expect(error.code).toBe('EBAY_AUTH_REQUIRED');
+      expect(error.status).toBe(401);
     });
 
-    it('should use the production base url when sandbox is false', async () => {
-      const { service } = await createService(null, makeConfig({ sandbox: false }));
+    it('should reject with EBAY_AUTH_REQUIRED / 401 when the refresh token is missing', async () => {
+      const { service } = await makeService();
+      service.accessToken = 'access-only';
 
-      expect(service.baseUrl).toBe('https://api.ebay.com');
+      const error = await captureAppError(service.ensureValidToken());
+
+      expect(error.code).toBe('EBAY_AUTH_REQUIRED');
+      expect(error.status).toBe(401);
     });
 
-    it('should load the tokens of its account from the token store', async () => {
-      const tokenStore = makeTokenStore(storedTokens());
+    it('should return the current access token when it is still valid', async () => {
+      const { service } = await makeService();
+      withValidTokens(service);
 
-      const service = new EbayService(makeConfig(), tokenStore, ACCOUNT_ID);
-
-      expect(tokenStore.get).toHaveBeenCalledTimes(1);
-      expect(tokenStore.get).toHaveBeenCalledWith(ACCOUNT_ID);
-      await new Promise(setImmediate);
-      expect(service.accessToken).toBe('stored-access');
-      expect(service.refreshToken).toBe('stored-refresh');
-      expect(service.tokenExpiration).toBe(NOW + 3_600_000 - MARGIN);
+      await expect(service.ensureValidToken()).resolves.toBe('access');
+      expect(postSpy).not.toHaveBeenCalled();
     });
 
-    it('should leave the tokens null when the account has none', async () => {
-      const { service, tokenStore } = await createService(null);
+    it('should return the current access token when its expiration is unknown', async () => {
+      const { service } = await makeService();
+      service.accessToken = 'access';
+      service.refreshToken = 'refresh';
 
-      expect(tokenStore.get).toHaveBeenCalledWith(ACCOUNT_ID);
-      expect(service.accessToken).toBeNull();
-      expect(service.refreshToken).toBeNull();
-      expect(service.tokenExpiration).toBeNull();
+      await expect(service.ensureValidToken()).resolves.toBe('access');
+      expect(postSpy).not.toHaveBeenCalled();
+    });
+
+    it('should refresh the token once it is within the safety margin', async () => {
+      const { service } = await makeService(makeStore(storedTokens()));
+      jest.setSystemTime(NOW + 3_600_000 - MARGIN);
+      postSpy.mockResolvedValue(tokenResponse({ access_token: 'refreshed-access' }));
+
+      await expect(service.ensureValidToken()).resolves.toBe('refreshed-access');
+      expect(postSpy).toHaveBeenCalledTimes(1);
     });
   });
 
-  describe('loadTokens', () => {
-    it('should reload the tokens from the store when called again', async () => {
-      const { service, tokenStore } = await createService(null);
-      tokenStore.get.mockResolvedValue(storedTokens({ accessToken: 'reloaded' }));
+  describe('getActiveListings', () => {
+    it('should reject with EBAY_AUTH_REQUIRED without calling eBay when there are no tokens', async () => {
+      const { service } = await makeService();
 
-      await service.loadTokens();
+      const error = await captureAppError(service.getActiveListings());
 
-      expect(tokenStore.get).toHaveBeenCalledTimes(2);
-      expect(tokenStore.get).toHaveBeenLastCalledWith(ACCOUNT_ID);
-      expect(service.accessToken).toBe('reloaded');
+      expect(error.code).toBe('EBAY_AUTH_REQUIRED');
+      expect(error.status).toBe(401);
+      expect(getSpy).not.toHaveBeenCalled();
     });
-  });
 
-  describe('getInitialTokens', () => {
-    it('should exchange the code, save the tokens and return them', async () => {
-      const { service, tokenStore } = await createService();
-      jest.mocked(axios.post).mockResolvedValue({
-        data: {
-          access_token: 'new-access',
-          refresh_token: 'new-refresh',
-          expires_in: 7200,
-          refresh_token_expires_in: 47_304_000,
+    it.each([
+      [401, 'EBAY_AUTH_EXPIRED', 401],
+      [429, 'EBAY_RATE_LIMIT', 429],
+      [500, 'EBAY_API_ERROR', 502],
+    ])('should map an eBay %i to %s / %i', async (ebayStatus, code, status) => {
+      const { service } = await makeService();
+      withValidTokens(service);
+      const original = axiosError(ebayStatus);
+      getSpy.mockRejectedValue(original);
+
+      const error = await captureAppError(service.getActiveListings());
+
+      expect(error.code).toBe(code);
+      expect(error.status).toBe(status);
+      expect(error.cause).toBe(original);
+    });
+
+    it('should map a network error to EBAY_API_ERROR / 502', async () => {
+      const { service } = await makeService();
+      withValidTokens(service);
+      getSpy.mockRejectedValue(axiosError());
+
+      const error = await captureAppError(service.getActiveListings());
+
+      expect(error.code).toBe('EBAY_API_ERROR');
+      expect(error.status).toBe(502);
+    });
+
+    it('should fetch the active listings with the bearer token and marketplace', async () => {
+      const { service } = await makeService();
+      withValidTokens(service);
+      const data = { total: 1, items: [{ sku: 'A' }] };
+      getSpy.mockResolvedValue({ data });
+
+      await expect(service.getActiveListings()).resolves.toEqual(data);
+      expect(getSpy).toHaveBeenCalledTimes(1);
+      expect(getSpy).toHaveBeenCalledWith('https://api.sandbox.ebay.com/sell/marketplace/v1/item', {
+        headers: {
+          Authorization: 'Bearer access',
+          'Content-Type': 'application/json',
+          'X-EBAY-C-MARKETPLACE-ID': 'EBAY_FR',
         },
+        params: { limit: 100, offset: 0, filter: 'status:{ACTIVE}' },
       });
+    });
 
-      const result = await service.getInitialTokens('auth-code');
+    it('should return an empty response body as is', async () => {
+      const { service } = await makeService();
+      withValidTokens(service);
+      getSpy.mockResolvedValue({ data: undefined });
 
-      expect(axios.post).toHaveBeenCalledTimes(1);
-      const [url, body, options] = jest.mocked(axios.post).mock.calls[0];
-      expect(url).toBe(TOKEN_URL);
-      expect(body).toEqual(expect.stringContaining('grant_type=authorization_code'));
-      expect(body).toEqual(expect.stringContaining('code=auth-code'));
-      expect(body).toEqual(expect.stringContaining('redirect_uri=My-RuName'));
-      expect(options?.headers?.Authorization).toBe(expectedBasicAuth);
-      expect(tokenStore.save).toHaveBeenCalledTimes(1);
-      expect(tokenStore.save).toHaveBeenCalledWith(ACCOUNT_ID, {
-        accessToken: 'new-access',
-        accessTokenExpiresAt: new Date(NOW + 7_200_000),
-        refreshToken: 'new-refresh',
-        refreshTokenExpiresAt: new Date(NOW + 47_304_000_000),
-      });
-      expect(result).toEqual({
-        accessToken: 'new-access',
-        refreshToken: 'new-refresh',
-        expiresIn: 7200,
-      });
+      await expect(service.getActiveListings()).resolves.toBeUndefined();
+    });
+  });
+
+  describe('refreshAccessToken (expired token)', () => {
+    it.each([400, 401])(
+      'should reject with EBAY_AUTH_REQUIRED / 401 when eBay refuses the refresh token (%i)',
+      async (ebayStatus) => {
+        const { service } = await makeService();
+        withExpiredTokens(service);
+        postSpy.mockRejectedValue(axiosError(ebayStatus));
+
+        const error = await captureAppError(service.ensureValidToken());
+
+        expect(error.code).toBe('EBAY_AUTH_REQUIRED');
+        expect(error.status).toBe(401);
+      },
+    );
+
+    it.each([
+      ['a network error', undefined],
+      ['a 500', 500],
+      ['a 503', 503],
+    ])('should reject with EBAY_API_ERROR / 502 on %s', async (_label, ebayStatus) => {
+      const { service } = await makeService();
+      withExpiredTokens(service);
+      postSpy.mockRejectedValue(axiosError(ebayStatus));
+
+      const error = await captureAppError(service.refreshAccessToken());
+
+      expect(error.code).toBe('EBAY_API_ERROR');
+      expect(error.status).toBe(502);
+    });
+
+    it('should reject with INTERNAL_ERROR / 500 on a non-axios error', async () => {
+      const { service, store } = await makeService();
+      withExpiredTokens(service);
+      const original = new Error('boom');
+      postSpy.mockRejectedValue(original);
+
+      const error = await captureAppError(service.refreshAccessToken());
+
+      expect(error.code).toBe('INTERNAL_ERROR');
+      expect(error.status).toBe(500);
+      expect(error.cause).toBe(original);
+      expect(store.save).not.toHaveBeenCalled();
+    });
+
+    it('should not call eBay listings when the refresh fails', async () => {
+      const { service } = await makeService();
+      withExpiredTokens(service);
+      postSpy.mockRejectedValue(axiosError(401));
+
+      const error = await captureAppError(service.getActiveListings());
+
+      expect(error.code).toBe('EBAY_AUTH_REQUIRED');
+      expect(getSpy).not.toHaveBeenCalled();
+    });
+
+    it('should update and save the tokens on success', async () => {
+      const { service, store } = await makeService();
+      withExpiredTokens(service);
+      postSpy.mockResolvedValue(tokenResponse());
+      const before = Date.now();
+
+      await expect(service.ensureValidToken()).resolves.toBe('new-access');
+
       expect(service.accessToken).toBe('new-access');
       expect(service.refreshToken).toBe('new-refresh');
-      expect(service.tokenExpiration).toBe(NOW + 7_200_000 - MARGIN);
-    });
-
-    it('should use the production token url when not in sandbox', async () => {
-      const { service } = await createService(null, makeConfig({ sandbox: false }));
-      jest.mocked(axios.post).mockResolvedValue({
-        data: { access_token: 'a', refresh_token: 'r', expires_in: 7200 },
-      });
-
-      await service.getInitialTokens('auth-code');
-
-      expect(jest.mocked(axios.post).mock.calls[0][0]).toBe(
-        'https://api.ebay.com/identity/v1/oauth2/token',
-      );
-    });
-
-    it('should save a null refreshTokenExpiresAt when eBay does not give it', async () => {
-      const { service, tokenStore } = await createService();
-      jest.mocked(axios.post).mockResolvedValue({
-        data: { access_token: 'new-access', refresh_token: 'new-refresh', expires_in: 7200 },
-      });
-
-      await service.getInitialTokens('auth-code');
-
-      expect(tokenStore.save).toHaveBeenCalledWith(ACCOUNT_ID, {
+      expect(service.tokenExpiration).toBeGreaterThan(before);
+      expect(store.save).toHaveBeenCalledWith(ACCOUNT_ID, {
         accessToken: 'new-access',
-        accessTokenExpiresAt: new Date(NOW + 7_200_000),
+        accessTokenExpiresAt: new Date((service.tokenExpiration as number) + MARGIN),
         refreshToken: 'new-refresh',
         refreshTokenExpiresAt: null,
       });
     });
-
-    it('should log and throw when eBay rejects the code', async () => {
-      const { service, tokenStore } = await createService();
-      jest
-        .mocked(axios.post)
-        .mockRejectedValue(
-          Object.assign(new Error('400'), { response: { data: { error: 'invalid_grant' } } }),
-        );
-
-      await expect(service.getInitialTokens('bad-code')).rejects.toThrow(
-        "Impossible d'obtenir les tokens initiaux",
-      );
-      expect(errorSpy).toHaveBeenCalled();
-      expect(tokenStore.save).not.toHaveBeenCalled();
-    });
-
-    it('should log and throw when the tokens cannot be saved', async () => {
-      const { service, tokenStore } = await createService();
-      jest.mocked(axios.post).mockResolvedValue({
-        data: { access_token: 'new-access', refresh_token: 'new-refresh', expires_in: 7200 },
-      });
-      tokenStore.save.mockRejectedValue(new Error('database unreachable'));
-
-      await expect(service.getInitialTokens('auth-code')).rejects.toThrow(
-        "Impossible d'obtenir les tokens initiaux",
-      );
-      expect(errorSpy).toHaveBeenCalled();
-    });
   });
 
-  describe('refreshAccessToken', () => {
+  describe('refreshAccessToken (persistence)', () => {
+    freezeTime();
+
     it('should keep the previous refresh token and its expiry when eBay returns none', async () => {
-      const { service, tokenStore } = await createService(storedTokens());
-      jest.mocked(axios.post).mockResolvedValue({
-        data: { access_token: 'refreshed-access', expires_in: 7200 },
-      });
+      const { service, store } = await makeService(makeStore(storedTokens()));
+      postSpy.mockResolvedValue({ data: { access_token: 'refreshed-access', expires_in: 7200 } });
 
       await service.refreshAccessToken();
 
-      const [url, body, options] = jest.mocked(axios.post).mock.calls[0];
+      const [url, body, options] = postSpy.mock.calls[0];
       expect(url).toBe(TOKEN_URL);
       expect(body).toEqual(expect.stringContaining('grant_type=refresh_token'));
       expect(body).toEqual(expect.stringContaining('refresh_token=stored-refresh'));
-      expect(options?.headers?.Authorization).toBe(expectedBasicAuth);
-      expect(tokenStore.save).toHaveBeenCalledTimes(1);
-      expect(tokenStore.save).toHaveBeenCalledWith(ACCOUNT_ID, {
+      expect(body).toEqual(expect.stringContaining(`scope=${EBAY_SCOPES.join(' ')}`));
+      expect(options.headers.Authorization).toBe(expectedBasicAuth);
+      expect(store.save).toHaveBeenCalledTimes(1);
+      expect(store.save).toHaveBeenCalledWith(ACCOUNT_ID, {
         accessToken: 'refreshed-access',
         accessTokenExpiresAt: new Date(NOW + 7_200_000),
         refreshToken: 'stored-refresh',
@@ -252,40 +349,36 @@ describe('EbayService', () => {
     });
 
     it('should keep a null previous refresh token expiry', async () => {
-      const { service, tokenStore } = await createService(
-        storedTokens({ refreshTokenExpiresAt: null }),
+      const { service, store } = await makeService(
+        makeStore(storedTokens({ refreshTokenExpiresAt: null })),
       );
-      jest.mocked(axios.post).mockResolvedValue({
-        data: { access_token: 'refreshed-access', expires_in: 7200 },
-      });
+      postSpy.mockResolvedValue({ data: { access_token: 'refreshed-access', expires_in: 7200 } });
 
       await service.refreshAccessToken();
 
-      expect(tokenStore.save).toHaveBeenCalledWith(
+      expect(store.save).toHaveBeenCalledWith(
         ACCOUNT_ID,
         expect.objectContaining({ refreshToken: 'stored-refresh', refreshTokenExpiresAt: null }),
       );
     });
 
     it('should keep the refresh token expiry obtained with the initial tokens', async () => {
-      const { service, tokenStore } = await createService(null);
-      jest
-        .mocked(axios.post)
-        .mockResolvedValueOnce({
-          data: {
+      const { service, store } = await makeService();
+      postSpy
+        .mockResolvedValueOnce(
+          tokenResponse({
             access_token: 'initial-access',
             refresh_token: 'initial-refresh',
-            expires_in: 7200,
             refresh_token_expires_in: 1000,
-          },
-        })
+          }),
+        )
         .mockResolvedValueOnce({ data: { access_token: 'refreshed-access', expires_in: 7200 } });
       await service.getInitialTokens('auth-code');
       jest.setSystemTime(NOW + 60_000);
 
       await service.refreshAccessToken();
 
-      expect(tokenStore.save).toHaveBeenLastCalledWith(ACCOUNT_ID, {
+      expect(store.save).toHaveBeenLastCalledWith(ACCOUNT_ID, {
         accessToken: 'refreshed-access',
         accessTokenExpiresAt: new Date(NOW + 60_000 + 7_200_000),
         refreshToken: 'initial-refresh',
@@ -294,19 +387,18 @@ describe('EbayService', () => {
     });
 
     it('should replace the refresh token and its expiry when eBay returns new ones', async () => {
-      const { service, tokenStore } = await createService(storedTokens());
-      jest.mocked(axios.post).mockResolvedValue({
-        data: {
+      const { service, store } = await makeService(makeStore(storedTokens()));
+      postSpy.mockResolvedValue(
+        tokenResponse({
           access_token: 'refreshed-access',
           refresh_token: 'rotated-refresh',
-          expires_in: 7200,
           refresh_token_expires_in: 2000,
-        },
-      });
+        }),
+      );
 
       await service.refreshAccessToken();
 
-      expect(tokenStore.save).toHaveBeenCalledWith(ACCOUNT_ID, {
+      expect(store.save).toHaveBeenCalledWith(ACCOUNT_ID, {
         accessToken: 'refreshed-access',
         accessTokenExpiresAt: new Date(NOW + 7_200_000),
         refreshToken: 'rotated-refresh',
@@ -315,134 +407,143 @@ describe('EbayService', () => {
       expect(service.refreshToken).toBe('rotated-refresh');
     });
 
-    it('should log and throw when eBay rejects the refresh', async () => {
-      const { service, tokenStore } = await createService(storedTokens());
-      jest.mocked(axios.post).mockRejectedValue(new Error('401'));
+    it('should propagate the store error when the refreshed tokens cannot be saved', async () => {
+      const { service, store } = await makeService(makeStore(storedTokens()));
+      postSpy.mockResolvedValue({ data: { access_token: 'refreshed-access', expires_in: 7200 } });
+      const storeError = new Error('database unreachable');
+      store.save.mockRejectedValue(storeError);
 
-      await expect(service.refreshAccessToken()).rejects.toThrow(
-        'Impossible de rafraîchir le token',
-      );
-      expect(errorSpy).toHaveBeenCalled();
-      expect(tokenStore.save).not.toHaveBeenCalled();
-    });
-
-    it('should throw when the refreshed tokens cannot be saved', async () => {
-      const { service, tokenStore } = await createService(storedTokens());
-      jest.mocked(axios.post).mockResolvedValue({
-        data: { access_token: 'refreshed-access', expires_in: 7200 },
-      });
-      tokenStore.save.mockRejectedValue(new Error('database unreachable'));
-
-      await expect(service.refreshAccessToken()).rejects.toThrow(
-        'Impossible de rafraîchir le token',
-      );
+      await expect(service.refreshAccessToken()).rejects.toBe(storeError);
     });
   });
 
-  describe('ensureValidToken', () => {
-    it('should throw when there are no tokens', async () => {
-      const { service } = await createService(null);
+  describe('baseUrl', () => {
+    it('should use the sandbox API when sandbox is enabled', async () => {
+      const { service } = await makeService();
 
-      await expect(service.ensureValidToken()).rejects.toThrow(/Authentification requise/);
+      expect(service.baseUrl).toBe('https://api.sandbox.ebay.com');
     });
 
-    it('should throw when the refresh token is missing', async () => {
-      const { service } = await createService(null);
-      service.accessToken = 'access-only';
+    it('should call the production API when sandbox is disabled', async () => {
+      const { service } = await makeService(makeStore(), { ...config, sandbox: false });
+      withValidTokens(service);
+      getSpy.mockResolvedValue({ data: {} });
 
-      await expect(service.ensureValidToken()).rejects.toThrow(/Authentification requise/);
+      await service.getActiveListings();
+
+      expect(service.baseUrl).toBe('https://api.ebay.com');
+      expect(getSpy.mock.calls[0][0]).toMatch(/^https:\/\/api\.ebay\.com\//);
     });
 
-    it('should return the current token when it is still valid', async () => {
-      const { service } = await createService(storedTokens());
+    it('should use the production token url when sandbox is disabled', async () => {
+      const { service } = await makeService(makeStore(), { ...config, sandbox: false });
+      postSpy.mockResolvedValue(tokenResponse());
 
-      await expect(service.ensureValidToken()).resolves.toBe('stored-access');
-      expect(axios.post).not.toHaveBeenCalled();
-    });
+      await service.getInitialTokens('auth-code');
 
-    it('should return the current token when its expiration is unknown', async () => {
-      const { service } = await createService(null);
-      service.accessToken = 'access';
-      service.refreshToken = 'refresh';
-
-      await expect(service.ensureValidToken()).resolves.toBe('access');
-      expect(axios.post).not.toHaveBeenCalled();
-    });
-
-    it('should refresh the token once it is within the safety margin', async () => {
-      const { service } = await createService(storedTokens());
-      jest.setSystemTime(NOW + 3_600_000 - MARGIN);
-      jest.mocked(axios.post).mockResolvedValue({
-        data: { access_token: 'refreshed-access', expires_in: 7200 },
-      });
-
-      await expect(service.ensureValidToken()).resolves.toBe('refreshed-access');
-      expect(axios.post).toHaveBeenCalledTimes(1);
+      expect(postSpy.mock.calls[0][0]).toBe('https://api.ebay.com/identity/v1/oauth2/token');
     });
   });
 
-  describe('getActiveListings', () => {
-    it('should fetch the active listings with the bearer token and marketplace', async () => {
-      const { service } = await createService(storedTokens());
-      const data = { total: 1, items: [{ sku: 'A' }] };
-      jest.mocked(axios.get).mockResolvedValue({ data });
+  describe('loadTokens', () => {
+    freezeTime();
 
-      await expect(service.getActiveListings()).resolves.toBe(data);
+    it('should load the tokens of its account from the store on construction', () => {
+      const store = makeStore(storedTokens());
 
-      expect(axios.get).toHaveBeenCalledWith(
-        'https://api.sandbox.ebay.com/sell/marketplace/v1/item',
-        {
-          headers: {
-            Authorization: 'Bearer stored-access',
-            'Content-Type': 'application/json',
-            'X-EBAY-C-MARKETPLACE-ID': 'EBAY_FR',
-          },
-          params: { limit: 100, offset: 0, filter: 'status:{ACTIVE}' },
-        },
-      );
-      expect(logSpy).toHaveBeenCalled();
+      new EbayService(config, store, ACCOUNT_ID);
+
+      expect(store.get).toHaveBeenCalledTimes(1);
+      expect(store.get).toHaveBeenCalledWith(ACCOUNT_ID);
     });
 
-    it('should return an empty response body as is', async () => {
-      const { service } = await createService(storedTokens());
-      jest.mocked(axios.get).mockResolvedValue({ data: undefined });
+    it('should restore the saved tokens with a 5-minute expiry margin', async () => {
+      const store = makeStore();
+      const service = new EbayService(config, store, ACCOUNT_ID);
+      store.get.mockResolvedValue(storedTokens());
 
-      await expect(service.getActiveListings()).resolves.toBeUndefined();
+      await service.loadTokens();
+
+      expect(store.get).toHaveBeenLastCalledWith(ACCOUNT_ID);
+      expect(service.accessToken).toBe('stored-access');
+      expect(service.refreshToken).toBe('stored-refresh');
+      expect(service.tokenExpiration).toBe(NOW + 3_600_000 - MARGIN);
     });
 
-    it('should throw when the marketplace id is empty', async () => {
-      const { service } = await createService(storedTokens(), makeConfig({ marketplaceId: '' }));
+    it('should leave the tokens empty when nothing is saved', async () => {
+      const { service } = await makeService();
 
-      await expect(service.getActiveListings()).rejects.toThrow(
-        'Erreur lors de la récupération des annonces: MarketplaceId non défini',
-      );
-      expect(axios.get).not.toHaveBeenCalled();
+      expect(service.accessToken).toBeNull();
+      expect(service.refreshToken).toBeNull();
+      expect(service.tokenExpiration).toBeNull();
+    });
+  });
+
+  describe('getInitialTokens', () => {
+    freezeTime();
+
+    it('should reject with EBAY_API_ERROR / 502 when eBay rejects the code (400)', async () => {
+      const { service, store } = await makeService();
+      postSpy.mockRejectedValue(axiosError(400));
+
+      const error = await captureAppError(service.getInitialTokens('bad-code'));
+
+      expect(error.code).toBe('EBAY_API_ERROR');
+      expect(error.status).toBe(502);
+      expect(store.save).not.toHaveBeenCalled();
     });
 
-    it('should throw when there are no tokens', async () => {
-      const { service } = await createService(null);
+    it('should exchange the code, save the tokens and return them', async () => {
+      const { service, store } = await makeService();
+      postSpy.mockResolvedValue(tokenResponse({ refresh_token_expires_in: 47_304_000 }));
 
-      await expect(service.getActiveListings()).rejects.toThrow(
-        /^Erreur lors de la récupération des annonces: .*Authentification requise/,
-      );
+      const result = await service.getInitialTokens('auth-code');
+
+      expect(postSpy).toHaveBeenCalledTimes(1);
+      const [url, body, options] = postSpy.mock.calls[0];
+      expect(url).toBe(TOKEN_URL);
+      expect(body).toEqual(expect.stringContaining('grant_type=authorization_code'));
+      expect(body).toEqual(expect.stringContaining('code=auth-code'));
+      expect(body).toEqual(expect.stringContaining('redirect_uri=My-RuName'));
+      expect(options.headers.Authorization).toBe(expectedBasicAuth);
+      expect(result).toEqual({
+        accessToken: 'new-access',
+        refreshToken: 'new-refresh',
+        expiresIn: 7200,
+      });
+      expect(service.accessToken).toBe('new-access');
+      expect(service.refreshToken).toBe('new-refresh');
+      expect(service.tokenExpiration).toBe(NOW + 7_200_000 - MARGIN);
+      expect(store.save).toHaveBeenCalledTimes(1);
+      expect(store.save).toHaveBeenCalledWith(ACCOUNT_ID, {
+        accessToken: 'new-access',
+        accessTokenExpiresAt: new Date(NOW + 7_200_000),
+        refreshToken: 'new-refresh',
+        refreshTokenExpiresAt: new Date(NOW + 47_304_000_000),
+      });
     });
 
-    it('should wrap and log eBay errors', async () => {
-      const { service } = await createService(storedTokens());
-      jest.mocked(axios.get).mockRejectedValue(
-        Object.assign(new Error('Request failed with status code 403'), {
-          response: { status: 403, statusText: 'Forbidden', data: { errors: [] } },
-          config: { url: 'https://api.sandbox.ebay.com/sell/marketplace/v1/item', headers: {} },
-        }),
-      );
+    it('should save a null refreshTokenExpiresAt when eBay does not give it', async () => {
+      const { service, store } = await makeService();
+      postSpy.mockResolvedValue(tokenResponse());
 
-      await expect(service.getActiveListings()).rejects.toThrow(
-        'Erreur lors de la récupération des annonces: Request failed with status code 403',
-      );
-      expect(errorSpy).toHaveBeenCalledWith(
-        expect.any(String),
-        expect.objectContaining({ status: 403, marketplaceId: 'EBAY_FR' }),
-      );
+      await service.getInitialTokens('auth-code');
+
+      expect(store.save).toHaveBeenCalledWith(ACCOUNT_ID, {
+        accessToken: 'new-access',
+        accessTokenExpiresAt: new Date(NOW + 7_200_000),
+        refreshToken: 'new-refresh',
+        refreshTokenExpiresAt: null,
+      });
+    });
+
+    it('should propagate the store error when the tokens cannot be saved', async () => {
+      const { service, store } = await makeService();
+      postSpy.mockResolvedValue(tokenResponse());
+      const storeError = new Error('database unreachable');
+      store.save.mockRejectedValue(storeError);
+
+      await expect(service.getInitialTokens('auth-code')).rejects.toBe(storeError);
     });
   });
 });

@@ -203,7 +203,7 @@ describe('src/index (server bootstrap)', () => {
       const { ready, createApp, listen, EbayService } = startServer();
 
       await expect(ready).rejects.toBe(EXIT);
-      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('base de données'));
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('database'));
       expect(exitSpy).toHaveBeenCalledWith(1);
       expect(EbayService).not.toHaveBeenCalled();
       expect(createApp).not.toHaveBeenCalled();
