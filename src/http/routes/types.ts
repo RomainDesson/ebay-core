@@ -1,4 +1,5 @@
 import type { AccountService } from '../../services/accountService';
+import type { ListingService } from '../../services/listingService';
 
 /** Account use cases exposed over HTTP. */
 export type AccountServicePort = Pick<
@@ -12,3 +13,6 @@ export type AccountServicePort = Pick<
   | 'reauthorizeAccount'
   | 'deleteAccount'
 >;
+
+/** Listing use cases exposed over HTTP. */
+export type ListingServicePort = Pick<ListingService, 'listListings'>;

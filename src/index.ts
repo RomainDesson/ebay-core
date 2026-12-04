@@ -10,6 +10,7 @@ import {
 import { createLogSerializer } from './errors';
 import { createApp } from './http/app';
 import { AccountService } from './services/accountService';
+import { ListingService } from './services/listingService';
 import { createOAuthStateSigner } from './services/oauthState';
 import { PrismaAccountStore } from './store/prismaAccountStore';
 import { createPrismaClient } from './store/prismaClient';
@@ -37,8 +38,9 @@ async function main(): Promise<void> {
     marketplaceId: config.ebay.marketplaceId,
     scopes: EBAY_SCOPES,
   });
+  const listingService = new ListingService({ ebay });
   const app = createApp({
-    services: { accountService },
+    services: { accountService, listingService },
     http: config.http,
     logSerializer: logSafe,
   });

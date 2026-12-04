@@ -1,0 +1,71 @@
+import type { EbayGateway, Listing } from '../../ebay';
+import type { AppError } from '../../errors';
+import { ListingService } from '.';
+
+const ACCOUNT_ID = '11111111-2222-4333-8444-555555555555';
+
+const LISTING: Listing = {
+  id: '110553212345',
+  title: 'Vintage lamp',
+  price: { amount: '12.50', currency: 'EUR' },
+  quantity: 2,
+  quantitySold: 1,
+  url: 'https://www.ebay.fr/itm/110553212345',
+  imageUrl: null,
+  status: 'ACTIVE',
+};
+
+const setup = () => {
+  const ebay: jest.Mocked<Pick<EbayGateway, 'listActiveListings'>> = {
+    listActiveListings: jest.fn().mockResolvedValue({ items: [LISTING], total: 1 }),
+  };
+  return { ebay, service: new ListingService({ ebay }) };
+};
+
+const rejectionOf = async (promise: Promise<unknown>): Promise<AppError> => {
+  try {
+    await promise;
+  } catch (error) {
+    return error as AppError;
+  }
+  throw new Error('expected the promise to reject');
+};
+
+describe('ListingService', () => {
+  describe('listListings', () => {
+    it('should read numeric strings (query string) and numbers (MCP)', async () => {
+      // Given
+      const { ebay, service } = setup();
+
+      // When
+      await service.listListings(ACCOUNT_ID, { status: 'active', page: '2', pageSize: '10' });
+      await service.listListings(ACCOUNT_ID, { page: 3, pageSize: 100 });
+
+      // Then
+      expect(ebay.listActiveListings).toHaveBeenNthCalledWith(1, ACCOUNT_ID, {
+        page: 2,
+        pageSize: 10,
+      });
+      expect(ebay.listActiveListings).toHaveBeenNthCalledWith(2, ACCOUNT_ID, {
+        page: 3,
+        pageSize: 100,
+      });
+    });
+
+    it.each([
+      ['a non-integer page', { page: '1.5' }],
+      ['an empty page', { page: '' }],
+      ['a page size of 0', { pageSize: '0' }],
+    ])('should reject %s with VALIDATION_ERROR, without calling eBay', async (_label, query) => {
+      // Given
+      const { ebay, service } = setup();
+
+      // When
+      const error = await rejectionOf(service.listListings(ACCOUNT_ID, query));
+
+      // Then
+      expect(error.code).toBe('VALIDATION_ERROR');
+      expect(ebay.listActiveListings).not.toHaveBeenCalled();
+    });
+  });
+});

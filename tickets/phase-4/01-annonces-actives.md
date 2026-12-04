@@ -29,3 +29,8 @@ Remplacer le `501` de `GET /accounts/:id/listings` par la liste des annonces act
 - [ ] `architecture.test.ts` passe : `http/` ne touche pas `ebay/`, `services/` n'importe pas `ebay-api`.
 - [ ] `noSecretLeak.test.ts` couvre la nouvelle route sans changement.
 - [ ] typecheck, lint, tests passent, couverture 100 %.
+
+## Suivi
+
+- Une page HTML d'un proxy en 503 (ou tout corps d'erreur non XML) donne `INTERNAL_ERROR` (500) au lieu de `EBAY_API_ERROR` : `ebay-api` lit ce corps comme du XML et perd le status. Rien ne fuit. À durcir en enveloppant la couche HTTP d'`ebay-api` après p4-06.
+- Le format de pagination (`Page<T>`, `paginationSchema`) est dans `src/services/pagination/` : p4-04 le réutilise.

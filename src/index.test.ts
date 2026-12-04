@@ -16,6 +16,10 @@ jest.mock('./services/accountService', () => ({
   ...jest.requireActual('./services/accountService'),
   AccountService: jest.fn(),
 }));
+jest.mock('./services/listingService', () => ({
+  ...jest.requireActual('./services/listingService'),
+  ListingService: jest.fn(),
+}));
 jest.mock('./store/prismaClient', () => ({ createPrismaClient: jest.fn() }));
 jest.mock('./crypto/tokenCipher', () => ({ createTokenCipher: jest.fn() }));
 jest.mock('./store/prismaTokenStore', () => ({ PrismaTokenStore: jest.fn() }));
@@ -49,6 +53,7 @@ interface Mocks {
   env: EnvModule;
   createApp: jest.Mock;
   AccountService: jest.Mock;
+  ListingService: jest.Mock;
   createPrismaClient: jest.Mock;
   createTokenCipher: jest.Mock;
   PrismaTokenStore: jest.Mock;
@@ -79,6 +84,9 @@ const startServer = (setup: (mocks: Mocks) => void): Mocks => {
     const { AccountService } = require('./services/accountService') as {
       AccountService: jest.Mock;
     };
+    const { ListingService } = require('./services/listingService') as {
+      ListingService: jest.Mock;
+    };
     const { createPrismaClient } = require('./store/prismaClient') as {
       createPrismaClient: jest.Mock;
     };
@@ -107,6 +115,7 @@ const startServer = (setup: (mocks: Mocks) => void): Mocks => {
       env,
       createApp,
       AccountService,
+      ListingService,
       createPrismaClient,
       createTokenCipher,
       PrismaTokenStore,
@@ -215,6 +224,15 @@ describe('src/index (server bootstrap)', () => {
       expect(PrismaAccountStore).toHaveBeenCalledWith(prisma, cipher);
     });
 
+    it('should give ListingService the eBay gateway', async () => {
+      const { ListingService } = startServer(validSetup);
+      await flush();
+
+      expect(ListingService).toHaveBeenCalledTimes(1);
+      const deps = ListingService.mock.calls[0][0];
+      expect((deps.ebay as EbayGateway).listActiveListings).toEqual(expect.any(Function));
+    });
+
     it('should give AccountService the eBay gateway, the account store and the unified scopes', async () => {
       const { AccountService, accountStore } = startServer(validSetup);
       await flush();
@@ -252,11 +270,14 @@ describe('src/index (server bootstrap)', () => {
     });
 
     it('should create the app with the service, the http config and a log serializer', async () => {
-      const { createApp, AccountService, listen } = startServer(validSetup);
+      const { createApp, AccountService, ListingService, listen } = startServer(validSetup);
       await flush();
 
       expect(createApp).toHaveBeenCalledWith({
-        services: { accountService: AccountService.mock.instances[0] },
+        services: {
+          accountService: AccountService.mock.instances[0],
+          listingService: ListingService.mock.instances[0],
+        },
         http: config.http,
         logSerializer: expect.any(Function),
       });
