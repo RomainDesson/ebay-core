@@ -455,7 +455,7 @@ describe('createEbayGateway', () => {
         expect(error.message).not.toContain('secret-ebay');
       });
 
-      it('should answer INTERNAL_ERROR without the body for a 503 HTML page (known limit: non-XML error body loses the status)', async () => {
+      it('should answer EBAY_API_ERROR without the body for a 503 HTML page', async () => {
         // Given
         const { gateway, request } = frSetup();
         request.post.mockRejectedValue(
@@ -467,8 +467,26 @@ describe('createEbayGateway', () => {
 
         // Then
         expect(error).toBeInstanceOf(AppError);
-        expect(error.code).toBe('INTERNAL_ERROR');
-        expect(error.message).not.toContain('secret-proxy-text');
+        expect(error.code).toBe('EBAY_API_ERROR');
+        expect(JSON.stringify({ message: error.message, details: error.details })).not.toContain(
+          'secret-proxy-text',
+        );
+      });
+
+      it('should answer EBAY_API_ERROR without the body for a 503 JSON body', async () => {
+        // Given
+        const { gateway, request } = frSetup();
+        request.post.mockRejectedValue(tradingHttpError(503, '{"error":"secret-json-text"}'));
+
+        // When
+        const error = await rejectionOf(gateway.listActiveListings(ACCOUNT_ID, PAGINATION));
+
+        // Then
+        expect(error).toBeInstanceOf(AppError);
+        expect(error.code).toBe('EBAY_API_ERROR');
+        expect(JSON.stringify({ message: error.message, details: error.details })).not.toContain(
+          'secret-json-text',
+        );
       });
     });
 
