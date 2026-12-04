@@ -222,6 +222,7 @@ describe('createEbayClientFactory().forAccount', () => {
       ['not a UUID', 'not-a-uuid'],
       ['an empty id', ''],
       ['a UUID with trailing text', `${ACCOUNT_ID}x`],
+      ['an all-a pseudo UUID', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'],
     ])('should reject %s with NOT_FOUND without querying the stores', async (_label, id) => {
       const { factory, accountStore, tokenStore } = setup();
 

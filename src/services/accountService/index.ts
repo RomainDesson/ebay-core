@@ -8,8 +8,10 @@ import {
   EbayAccountAlreadyLinkedError,
   EbayAccountMismatchError,
 } from '../../store/accountStore';
+import { parseAccountId, parseWith } from '../../validation';
 import type { OAuthStateSigner } from '../oauthState';
-import { accountIdSchema, labelSchema, MAX_LABEL_LENGTH } from './schemas';
+import { type Page, paginationSchema } from '../pagination';
+import { labelSchema, MAX_LABEL_LENGTH } from './schemas';
 
 export interface AccountServiceDependencies {
   accountStore: AccountStore;
@@ -30,24 +32,14 @@ export interface AuthorizationCallback {
   error?: string;
 }
 
-const parseLabel = (label: unknown): string => {
-  const parsed = labelSchema.safeParse(label);
-  if (!parsed.success) {
-    throw new AppError(
-      'VALIDATION_ERROR',
-      `label is required: a non-empty string of at most ${MAX_LABEL_LENGTH} characters`,
-    );
-  }
-  return parsed.data;
-};
+const parseLabel = (label: unknown): string =>
+  parseWith(
+    labelSchema,
+    label,
+    `label is required: a non-empty string of at most ${MAX_LABEL_LENGTH} characters`,
+  );
 
 const accountNotFound = () => new AppError('NOT_FOUND', 'Account not found');
-
-/** A malformed id is an unknown account (404), and never reaches the database. */
-const parseAccountId = (accountId: string): string => {
-  if (!accountIdSchema.safeParse(accountId).success) throw accountNotFound();
-  return accountId;
-};
 
 const toSummary = (account: Account): AccountSummary => ({
   id: account.id,
@@ -130,8 +122,21 @@ export class AccountService {
     }
   }
 
-  async listAccounts(): Promise<AccountSummary[]> {
-    return (await this.deps.accountStore.list()).map(toSummary);
+  /** One page of accounts, in store order; VALIDATION_ERROR for invalid `page` / `pageSize`. */
+  async listAccounts(query: unknown): Promise<Page<AccountSummary>> {
+    const { page, pageSize } = parseWith(
+      paginationSchema,
+      query ?? {},
+      'Invalid query: page an integer from 1, pageSize an integer from 1 to 100',
+    );
+    const accounts = await this.deps.accountStore.list();
+    const start = (page - 1) * pageSize;
+    return {
+      items: accounts.slice(start, start + pageSize).map(toSummary),
+      page,
+      pageSize,
+      total: accounts.length,
+    };
   }
 
   /** NOT_FOUND for an unknown or malformed (non-UUID) id. */

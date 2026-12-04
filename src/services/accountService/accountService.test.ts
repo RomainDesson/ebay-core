@@ -162,17 +162,94 @@ describe('AccountService', () => {
       expect(error.code).toBe('VALIDATION_ERROR');
       expect(accountStore.create).not.toHaveBeenCalled();
     });
+
+    it('should list the label issue in the details of the VALIDATION_ERROR', async () => {
+      // Given
+      const { service } = setup();
+
+      // When
+      const error = await rejectionOf(service.createAccount('   '));
+
+      // Then
+      expect(error.message).toBe('label is required: a non-empty string of at most 100 characters');
+      expect(error.details).toEqual({ issues: [{ path: '', message: expect.any(String) }] });
+    });
   });
 
   describe('listAccounts', () => {
-    it('should return the summaries only, without scopes nor any extra field', async () => {
+    it('should return a page of summaries only, without scopes nor any extra field', async () => {
+      // Given
       const { service, accountStore } = setup();
       const withExtra = { ...account(), refreshToken: 'SECRET' } as Account;
       accountStore.list.mockResolvedValue([withExtra, account({ id: OTHER_ID })]);
 
-      const result = await service.listAccounts();
+      // When
+      const result = await service.listAccounts({});
 
-      expect(result).toEqual([summaryOf(account()), summaryOf(account({ id: OTHER_ID }))]);
+      // Then
+      expect(result).toEqual({
+        items: [summaryOf(account()), summaryOf(account({ id: OTHER_ID }))],
+        page: 1,
+        pageSize: 25,
+        total: 2,
+      });
+    });
+
+    it('should slice the store order by page and page size, with the real total', async () => {
+      // Given
+      const { service, accountStore } = setup();
+      const ids = ['a', 'b', 'c', 'd', 'e'].map(
+        (c) => `${c.repeat(8)}-2222-4333-8444-555555555555`,
+      );
+      accountStore.list.mockResolvedValue(ids.map((id) => account({ id })));
+
+      // When
+      const result = await service.listAccounts({ page: '2', pageSize: '2' });
+
+      // Then
+      expect(result.items.map((item) => item.id)).toEqual([ids[2], ids[3]]);
+      expect(result).toMatchObject({ page: 2, pageSize: 2, total: 5 });
+    });
+
+    it('should return no item for a page beyond the last one, with the real total', async () => {
+      // Given
+      const { service, accountStore } = setup();
+      accountStore.list.mockResolvedValue([account()]);
+
+      // When
+      const result = await service.listAccounts({ page: 3 });
+
+      // Then
+      expect(result).toEqual({ items: [], page: 3, pageSize: 25, total: 1 });
+    });
+
+    it('should return an empty page when there is no account', async () => {
+      // Given
+      const { service } = setup();
+
+      // When
+      const result = await service.listAccounts(undefined);
+
+      // Then
+      expect(result).toEqual({ items: [], page: 1, pageSize: 25, total: 0 });
+    });
+
+    it.each([
+      ['a page of 0', { page: '0' }],
+      ['a page size of 101', { pageSize: '101' }],
+      ['a non-numeric page size', { pageSize: 'abc' }],
+    ])('should reject %s with VALIDATION_ERROR and issues', async (_label, query) => {
+      // Given
+      const { service } = setup();
+
+      // When
+      const error = await rejectionOf(service.listAccounts(query));
+
+      // Then
+      expect(error.code).toBe('VALIDATION_ERROR');
+      expect(error.details).toEqual({
+        issues: [{ path: expect.any(String), message: expect.any(String) }],
+      });
     });
   });
 

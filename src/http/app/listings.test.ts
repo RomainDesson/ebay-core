@@ -220,6 +220,9 @@ describe('GET /accounts/:id/listings', () => {
         // Then
         expect(res.status).toBe(400);
         expect(res.body.error.code).toBe('VALIDATION_ERROR');
+        expect(res.body.error.details.issues).toEqual([
+          { path: expect.any(String), message: expect.any(String) },
+        ]);
         expect(page.ebayRequest.post).not.toHaveBeenCalled();
       },
     );

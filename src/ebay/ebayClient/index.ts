@@ -2,6 +2,7 @@ import type { EbayConfig } from '../../config/env';
 import { AppError } from '../../errors';
 import type { Account, AccountStore } from '../../store/accountStore';
 import { type AccountTokens, type TokenStore, UnreadableTokenError } from '../../store/tokenStore';
+import { parseAccountId } from '../../validation';
 import {
   createEbayApi,
   type EbayApiClient,
@@ -12,8 +13,6 @@ import { fromEbayError, isInvalidGrant } from '../ebayErrors';
 
 /** Access tokens are refreshed 5 minutes before eBay's deadline. */
 const EXPIRY_MARGIN_MS = 5 * 60 * 1000;
-
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export interface EbayClientDependencies {
   config: EbayConfig;
@@ -141,7 +140,7 @@ export function createEbayClientFactory({
   };
 
   const load = async (accountId: string, { requiredScopes = [] }: ForAccountOptions = {}) => {
-    if (!UUID.test(accountId)) throw new AppError('NOT_FOUND', 'Account not found');
+    parseAccountId(accountId);
     const account = await accountStore.get(accountId);
     if (!account) throw new AppError('NOT_FOUND', 'Account not found');
     if (account.status !== 'CONNECTED') throw authRequired();

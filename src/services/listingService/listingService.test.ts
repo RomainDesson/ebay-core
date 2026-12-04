@@ -67,5 +67,23 @@ describe('ListingService', () => {
       expect(error.code).toBe('VALIDATION_ERROR');
       expect(ebay.listActiveListings).not.toHaveBeenCalled();
     });
+
+    it('should list the invalid fields in the details of the VALIDATION_ERROR', async () => {
+      // Given
+      const { service } = setup();
+
+      // When
+      const error = await rejectionOf(
+        service.listListings(ACCOUNT_ID, { status: 'sold', pageSize: '0' }),
+      );
+
+      // Then
+      expect(error.details).toEqual({
+        issues: expect.arrayContaining([
+          { path: 'status', message: expect.any(String) },
+          { path: 'pageSize', message: expect.any(String) },
+        ]),
+      });
+    });
   });
 });
