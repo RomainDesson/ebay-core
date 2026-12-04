@@ -52,7 +52,7 @@ const makeAccountService = (): jest.Mocked<AccountServicePort> => ({
   createAccount: jest.fn().mockResolvedValue({ account: PENDING_SUMMARY, authUrl: AUTH_URL }),
   completeAuthorization: jest.fn().mockResolvedValue({ ...ACCOUNT, status: 'CONNECTED' }),
   getSellerIdentity: jest.fn(),
-  listAccounts: jest.fn().mockResolvedValue([]),
+  listAccounts: jest.fn().mockResolvedValue({ items: [], page: 1, pageSize: 25, total: 0 }),
   getAccount: jest.fn(),
   renameAccount: jest.fn(),
   reauthorizeAccount: jest.fn(),
@@ -140,13 +140,46 @@ describe('createApp', () => {
     describe('GET /accounts', () => {
       it('should list the accounts', async () => {
         const accountService = makeAccountService();
-        accountService.listAccounts.mockResolvedValue([SUMMARY]);
+        accountService.listAccounts.mockResolvedValue({
+          items: [SUMMARY],
+          page: 1,
+          pageSize: 25,
+          total: 1,
+        });
 
         const res = await request(makeApp(HTTP, accountService)).get('/accounts').set(AUTH);
 
         expect(res.status).toBe(200);
         expect(res.body).toEqual({
-          accounts: [{ ...SUMMARY, createdAt: '2026-12-03T10:00:00.000Z' }],
+          items: [{ ...SUMMARY, createdAt: '2026-12-03T10:00:00.000Z' }],
+          page: 1,
+          pageSize: 25,
+          total: 1,
+        });
+      });
+
+      it('should pass the raw query string parameters to the service', async () => {
+        const accountService = makeAccountService();
+
+        await request(makeApp(HTTP, accountService)).get('/accounts?page=2&pageSize=10').set(AUTH);
+
+        expect(accountService.listAccounts).toHaveBeenCalledWith({ page: '2', pageSize: '10' });
+      });
+
+      it('should answer 400 VALIDATION_ERROR with details for an invalid query', async () => {
+        const accountService = makeAccountService();
+        accountService.listAccounts.mockRejectedValue(
+          new AppError('VALIDATION_ERROR', 'Invalid query', {
+            details: { issues: [{ path: 'page', message: 'Too small' }] },
+          }),
+        );
+
+        const res = await request(makeApp(HTTP, accountService)).get('/accounts?page=0').set(AUTH);
+
+        expect(res.status).toBe(400);
+        expect(res.body.error.code).toBe('VALIDATION_ERROR');
+        expect(res.body.error.details).toEqual({
+          issues: [{ path: 'page', message: 'Too small' }],
         });
       });
 

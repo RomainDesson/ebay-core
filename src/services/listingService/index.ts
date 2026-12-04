@@ -1,6 +1,5 @@
 import type { EbayGateway, Listing } from '../../ebay';
-import { AppError } from '../../errors';
-import { accountIdSchema } from '../accountService/schemas';
+import { parseAccountId, parseWith } from '../../validation';
 import type { Page } from '../pagination';
 import { listListingsQuerySchema } from './schemas';
 
@@ -14,17 +13,12 @@ export class ListingService {
 
   /** NOT_FOUND for a malformed id, VALIDATION_ERROR for an invalid query; no eBay call then. */
   async listListings(accountId: string, query: unknown): Promise<Page<Listing>> {
-    if (!accountIdSchema.safeParse(accountId).success) {
-      throw new AppError('NOT_FOUND', 'Account not found');
-    }
-    const parsed = listListingsQuerySchema.safeParse(query);
-    if (!parsed.success) {
-      throw new AppError(
-        'VALIDATION_ERROR',
-        `Invalid query: status must be "active", page an integer from 1, pageSize an integer from 1 to 100`,
-      );
-    }
-    const { page, pageSize } = parsed.data;
+    parseAccountId(accountId);
+    const { page, pageSize } = parseWith(
+      listListingsQuerySchema,
+      query,
+      'Invalid query: status must be "active", page an integer from 1, pageSize an integer from 1 to 100',
+    );
     const { items, total } = await this.deps.ebay.listActiveListings(accountId, { page, pageSize });
     return { items, page, pageSize, total };
   }
