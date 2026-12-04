@@ -6,7 +6,7 @@ Tickets locaux (pas d'issues GitHub). Source : [PLAN.md](../../PLAN.md), phase 4
 |---|---|---|---|---|
 | 01 | [Annonces actives paginées](01-annonces-actives.md) | AFK | phases 1-3 | Fait |
 | 02 | [Détail d'une annonce](02-detail-annonce.md) | AFK | 01 | À faire |
-| 03 | [Scope des commandes et reconnexion d'un compte connecté](03-scope-commandes.md) | AFK | phases 1-3 | En revue |
+| 03 | [Scope des commandes et reconnexion d'un compte connecté](03-scope-commandes.md) | AFK | phases 1-3 | Fait |
 | 04 | [Liste des commandes paginée](04-liste-commandes.md) | AFK | 01, 03 | À faire |
 | 05 | [Détail d'une commande](05-detail-commande.md) | AFK | 04 | À faire |
 | 06 | [Refresh forcé sur un 401 eBay](06-refresh-force-401.md) | AFK | phases 1-3 | Fait |

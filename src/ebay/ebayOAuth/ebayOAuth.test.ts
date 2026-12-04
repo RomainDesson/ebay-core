@@ -2,7 +2,7 @@ import { AxiosError, AxiosHeaders, type InternalAxiosRequestConfig } from 'axios
 import type { EbayConfig } from '../../config/env';
 import { AppError } from '../../errors';
 import type { EbayHttpRequest } from '../ebayApi';
-import { EBAY_SCOPES } from '../scopes';
+import { EBAY_SCOPES, FULFILLMENT_SCOPE } from '../scopes';
 import { createEbayOAuthClient } from '.';
 
 const config: EbayConfig = {
@@ -91,6 +91,20 @@ describe('createEbayOAuthClient', () => {
         state,
         prompt: 'login',
       });
+    });
+
+    it('should request the sell.fulfillment scope to read and ship orders', () => {
+      // Given
+      const client = createEbayOAuthClient(config, request);
+
+      // When
+      const url = new URL(client.authorizationUrl('st'));
+
+      // Then
+      expect(FULFILLMENT_SCOPE).toBe('https://api.ebay.com/oauth/api_scope/sell.fulfillment');
+      expect(url.searchParams.get('scope')?.split(' ')).toContain(
+        'https://api.ebay.com/oauth/api_scope/sell.fulfillment',
+      );
     });
 
     it('should work with the default ebay-api HTTP layer (no request given)', () => {

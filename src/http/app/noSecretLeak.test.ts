@@ -262,6 +262,7 @@ const makeStack = (failure: Failure = 'none') => {
     rename: answer(STORED_ACCOUNT),
     delete: answer(true),
     connect: answer(STORED_ACCOUNT),
+    requestReauth: answer(true),
     setStatus: answer(undefined),
   };
   const tokenStore: jest.Mocked<TokenStore> = {

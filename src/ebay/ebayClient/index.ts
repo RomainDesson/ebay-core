@@ -24,20 +24,30 @@ export interface EbayClientDependencies {
   now?: () => number;
 }
 
+export interface ForAccountOptions {
+  /** Scopes the call needs: missing ones → EBAY_AUTH_REQUIRED, before any token is read. */
+  requiredScopes?: string[];
+}
+
 /** Single entry point to eBay for one seller account (REST routes, later MCP tools). */
 export interface EbayClientFactory {
   /**
    * An ebay-api client for the account, with a valid access token: tokens are read from the
    * TokenStore on every call (no client cache) and refreshed first when about to expire.
-   * Rejects with NOT_FOUND (unknown account) or EBAY_AUTH_REQUIRED (account to re-authorize).
+   * Rejects with NOT_FOUND (unknown account) or EBAY_AUTH_REQUIRED (account to re-authorize, or
+   * lacking a required scope: its status is left unchanged).
    */
-  forAccount(accountId: string): Promise<EbayApiClient>;
+  forAccount(accountId: string, options?: ForAccountOptions): Promise<EbayApiClient>;
   /**
    * Runs `call` with a client for the account. When eBay answers 401 on an access token not yet
    * expired, forces one refresh (same per-account lock) and replays `call` once; a second 401
    * gives EBAY_AUTH_EXPIRED. Errors are translated like `fromEbayError`.
    */
-  withAccount<T>(accountId: string, call: (client: EbayApiClient) => Promise<T>): Promise<T>;
+  withAccount<T>(
+    accountId: string,
+    call: (client: EbayApiClient) => Promise<T>,
+    options?: ForAccountOptions,
+  ): Promise<T>;
 }
 
 const authRequired = (cause?: unknown) =>
@@ -130,11 +140,18 @@ export function createEbayClientFactory({
     return pending;
   };
 
-  const load = async (accountId: string) => {
+  const load = async (accountId: string, { requiredScopes = [] }: ForAccountOptions = {}) => {
     if (!UUID.test(accountId)) throw new AppError('NOT_FOUND', 'Account not found');
     const account = await accountStore.get(accountId);
     if (!account) throw new AppError('NOT_FOUND', 'Account not found');
     if (account.status !== 'CONNECTED') throw authRequired();
+    // Before any token read or eBay call; the status is left unchanged (listings keep working).
+    if (!requiredScopes.every((scope) => account.scopes.includes(scope))) {
+      throw new AppError(
+        'EBAY_AUTH_REQUIRED',
+        `The account lacks an eBay scope: reconnect it with POST /accounts/${accountId}/reauth`,
+      );
+    }
 
     let tokens = await readTokens(accountId);
     if (isExpired(tokens)) tokens = await refreshOnce(account);
@@ -142,13 +159,13 @@ export function createEbayClientFactory({
   };
 
   return {
-    async forAccount(accountId) {
-      const { account, tokens } = await load(accountId);
+    async forAccount(accountId, options) {
+      const { account, tokens } = await load(accountId, options);
       return clientFor(account, tokens);
     },
 
-    async withAccount(accountId, call) {
-      const { account, tokens } = await load(accountId);
+    async withAccount(accountId, call, options) {
+      const { account, tokens } = await load(accountId, options);
       try {
         return await call(clientFor(account, tokens));
       } catch (error) {

@@ -132,6 +132,81 @@ const setup = ({
 };
 
 describe('createEbayClientFactory().forAccount', () => {
+  describe('required scopes', () => {
+    const REQUIRED = ['scope/orders'];
+
+    it('should reject a CONNECTED account lacking a scope with EBAY_AUTH_REQUIRED pointing to /reauth, touching nothing', async () => {
+      // Given
+      const { factory, tokenStore, accountStore, request } = setup();
+
+      // When
+      const error = await rejectionOf(factory.forAccount(ACCOUNT_ID, { requiredScopes: REQUIRED }));
+
+      // Then
+      expect(error.code).toBe('EBAY_AUTH_REQUIRED');
+      expect(error.message).toContain('/reauth');
+      expect(tokenStore.get).not.toHaveBeenCalled();
+      expect(accountStore.setStatus).not.toHaveBeenCalled();
+      expect(request.get).not.toHaveBeenCalled();
+      expect(request.postForm).not.toHaveBeenCalled();
+    });
+
+    it('should not refresh an expired token when a scope is missing', async () => {
+      // Given
+      const { factory, request, tokenStore } = setup({ stored: tokens(EXPIRED) });
+
+      // When
+      const error = await rejectionOf(factory.forAccount(ACCOUNT_ID, { requiredScopes: REQUIRED }));
+
+      // Then
+      expect(error.code).toBe('EBAY_AUTH_REQUIRED');
+      expect(request.postForm).not.toHaveBeenCalled();
+      expect(tokenStore.save).not.toHaveBeenCalled();
+    });
+
+    it('should reject withAccount on a CONNECTED account lacking a scope, without calling anything', async () => {
+      // Given
+      const { factory, tokenStore, accountStore, request } = setup();
+      const call = jest.fn();
+
+      // When
+      const error = await rejectionOf(
+        factory.withAccount(ACCOUNT_ID, call, { requiredScopes: REQUIRED }),
+      );
+
+      // Then
+      expect(error.code).toBe('EBAY_AUTH_REQUIRED');
+      expect(error.message).toContain('/reauth');
+      expect(call).not.toHaveBeenCalled();
+      expect(tokenStore.get).not.toHaveBeenCalled();
+      expect(accountStore.setStatus).not.toHaveBeenCalled();
+      expect(request.get).not.toHaveBeenCalled();
+      expect(request.postForm).not.toHaveBeenCalled();
+    });
+
+    it('should return a client when the account has every required scope', async () => {
+      // Given
+      const { factory } = setup({ found: account({ scopes: ['scope/a', 'scope/orders'] }) });
+
+      // When
+      const client = await factory.forAccount(ACCOUNT_ID, { requiredScopes: REQUIRED });
+
+      // Then
+      expect(client.OAuth2.getUserAccessToken()).toBe('old-access');
+    });
+
+    it('should not check any scope when none is required', async () => {
+      // Given
+      const { factory } = setup();
+
+      // When
+      const client = await factory.forAccount(ACCOUNT_ID, {});
+
+      // Then
+      expect(client.OAuth2.getUserAccessToken()).toBe('old-access');
+    });
+  });
+
   describe('account lookup', () => {
     it('should reject an unknown account with NOT_FOUND, without reading tokens', async () => {
       const { factory, tokenStore } = setup({ found: null });

@@ -82,7 +82,7 @@ export interface AccountStore {
   /** Deletes the account and its tokens; false if it did not exist. */
   delete(accountId: string): Promise<boolean>;
   /**
-   * Saves the tokens, the eBay user id and the CONNECTED status in ONE atomic write: a connected
+   * Saves the tokens, the eBay user id, the granted scopes and the CONNECTED status in ONE atomic write: a connected
    * account always has its tokens and its `ebayUserId`. Allowed from PENDING, or from NEEDS_REAUTH
    * with the same seller (or none known), checked in that same write. Otherwise rejects with
    * EbayAccountMismatchError (NEEDS_REAUTH, other seller) or AccountNotConnectableError; with
@@ -90,7 +90,12 @@ export interface AccountStore {
    */
   connect(
     accountId: string,
-    connection: { tokens: AccountTokens; ebayUserId: string },
+    connection: { tokens: AccountTokens; ebayUserId: string; scopes: string[] },
   ): Promise<Account>;
+  /**
+   * Moves a CONNECTED account lacking one of `requiredScopes` to NEEDS_REAUTH, in one atomic
+   * write. False if nothing changed (not CONNECTED, or already has every scope).
+   */
+  requestReauth(accountId: string, requiredScopes: string[]): Promise<boolean>;
   setStatus(accountId: string, status: AccountStatus): Promise<void>;
 }
