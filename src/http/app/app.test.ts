@@ -1,7 +1,11 @@
 import { inspect } from 'node:util';
 import request from 'supertest';
 import type { AppConfig, EbayConfig } from '../../config/env';
+import type { EbayOAuthClient } from '../../ebay';
 import { AppError } from '../../errors';
+import { AccountService } from '../../services/accountService';
+import { createOAuthStateSigner } from '../../services/oauthState';
+import type { AccountDetails, AccountStore } from '../../store/accountStore';
 import type { AccountServicePort, EbayServicePort } from '../routes/types';
 import { createApp, PUBLIC_ROUTES } from '.';
 
@@ -44,6 +48,14 @@ const ACCOUNT = {
   scopes: ['scope'],
   createdAt: new Date('2026-12-03T10:00:00Z'),
 };
+const SUMMARY = {
+  id: ACCOUNT.id,
+  label: ACCOUNT.label,
+  ebayUserId: 'ebay-user-1',
+  status: 'CONNECTED' as const,
+  marketplaceId: ACCOUNT.marketplaceId,
+  createdAt: ACCOUNT.createdAt,
+};
 const AUTH_URL = 'https://auth.sandbox.ebay.com/oauth2/authorize?state=signed';
 
 const makeAccountService = (): jest.Mocked<AccountServicePort> => ({
@@ -51,6 +63,11 @@ const makeAccountService = (): jest.Mocked<AccountServicePort> => ({
   defaultAccountAuthorizationUrl: jest.fn().mockResolvedValue(AUTH_URL),
   completeAuthorization: jest.fn().mockResolvedValue({ ...ACCOUNT, status: 'CONNECTED' }),
   getSellerIdentity: jest.fn(),
+  listAccounts: jest.fn().mockResolvedValue([]),
+  getAccount: jest.fn(),
+  renameAccount: jest.fn(),
+  reauthorizeAccount: jest.fn(),
+  deleteAccount: jest.fn(),
 });
 
 /** Builds the app with a generous rate limit unless `http` is given. */
@@ -208,6 +225,231 @@ describe('createApp', () => {
 
       expect(res.status).toBe(500);
       expect(res.body.error.code).toBe('INTERNAL_ERROR');
+    });
+  });
+
+  describe('account management routes', () => {
+    const NOT_FOUND = new AppError('NOT_FOUND', 'Account not found');
+    const NOT_FOUND_BODY = { error: { code: 'NOT_FOUND', message: 'Account not found' } };
+
+    describe('GET /accounts', () => {
+      it('should list the accounts', async () => {
+        const accountService = makeAccountService();
+        accountService.listAccounts.mockResolvedValue([SUMMARY]);
+
+        const res = await request(makeApp(makeService(), HTTP, accountService))
+          .get('/accounts')
+          .set(AUTH);
+
+        expect(res.status).toBe(200);
+        expect(res.body).toEqual({
+          accounts: [{ ...SUMMARY, createdAt: '2026-12-03T10:00:00.000Z' }],
+        });
+      });
+
+      it('should require the gateway API key', async () => {
+        const accountService = makeAccountService();
+
+        const res = await request(makeApp(makeService(), HTTP, accountService)).get('/accounts');
+
+        expect(res.status).toBe(401);
+        expect(accountService.listAccounts).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('GET /accounts/:id', () => {
+      it('should return the account with its refresh token expiry', async () => {
+        const accountService = makeAccountService();
+        accountService.getAccount.mockResolvedValue({
+          ...SUMMARY,
+          refreshTokenExpiresAt: new Date('2027-06-01T00:00:00Z'),
+        });
+
+        const res = await request(makeApp(makeService(), HTTP, accountService))
+          .get(`/accounts/${ACCOUNT.id}`)
+          .set(AUTH);
+
+        expect(res.status).toBe(200);
+        expect(res.body).toEqual({
+          ...SUMMARY,
+          createdAt: '2026-12-03T10:00:00.000Z',
+          refreshTokenExpiresAt: '2027-06-01T00:00:00.000Z',
+        });
+        expect(accountService.getAccount).toHaveBeenCalledWith(ACCOUNT.id);
+      });
+
+      it('should answer 404 in the unified error format', async () => {
+        const accountService = makeAccountService();
+        accountService.getAccount.mockRejectedValue(NOT_FOUND);
+
+        const res = await request(makeApp(makeService(), HTTP, accountService))
+          .get(`/accounts/${ACCOUNT.id}`)
+          .set(AUTH);
+
+        expect(res.status).toBe(404);
+        expect(res.body).toEqual(NOT_FOUND_BODY);
+      });
+    });
+
+    describe('PATCH /accounts/:id', () => {
+      it('should rename the account', async () => {
+        const accountService = makeAccountService();
+        accountService.renameAccount.mockResolvedValue({ ...SUMMARY, label: 'New' });
+
+        const res = await request(makeApp(makeService(), HTTP, accountService))
+          .patch(`/accounts/${ACCOUNT.id}`)
+          .set(AUTH)
+          .send({ label: 'New' });
+
+        expect(res.status).toBe(200);
+        expect(res.body).toMatchObject({ id: ACCOUNT.id, label: 'New' });
+        expect(accountService.renameAccount).toHaveBeenCalledWith(ACCOUNT.id, 'New');
+      });
+
+      it('should pass a missing label through to the service and answer its 400', async () => {
+        const accountService = makeAccountService();
+        accountService.renameAccount.mockRejectedValue(
+          new AppError('VALIDATION_ERROR', 'label must be a non-empty string'),
+        );
+
+        const res = await request(makeApp(makeService(), HTTP, accountService))
+          .patch(`/accounts/${ACCOUNT.id}`)
+          .set(AUTH)
+          .send({});
+
+        expect(res.status).toBe(400);
+        expect(res.body.error.code).toBe('VALIDATION_ERROR');
+        expect(accountService.renameAccount).toHaveBeenCalledWith(ACCOUNT.id, undefined);
+      });
+
+      it('should answer 404 for an unknown account', async () => {
+        const accountService = makeAccountService();
+        accountService.renameAccount.mockRejectedValue(NOT_FOUND);
+
+        const res = await request(makeApp(makeService(), HTTP, accountService))
+          .patch(`/accounts/${ACCOUNT.id}`)
+          .set(AUTH)
+          .send({ label: 'New' });
+
+        expect(res.status).toBe(404);
+        expect(res.body).toEqual(NOT_FOUND_BODY);
+      });
+    });
+
+    describe('POST /accounts/:id/reauth', () => {
+      it('should return a new authorization URL', async () => {
+        const accountService = makeAccountService();
+        accountService.reauthorizeAccount.mockResolvedValue({ authUrl: AUTH_URL });
+
+        const res = await request(makeApp(makeService(), HTTP, accountService))
+          .post(`/accounts/${ACCOUNT.id}/reauth`)
+          .set(AUTH);
+
+        expect(res.status).toBe(200);
+        expect(res.body).toEqual({ authUrl: AUTH_URL });
+        expect(accountService.reauthorizeAccount).toHaveBeenCalledWith(ACCOUNT.id);
+      });
+
+      it.each([
+        ['an unknown account', NOT_FOUND, 404],
+        [
+          'a connected account',
+          new AppError('ACCOUNT_ALREADY_CONNECTED', 'Account is already connected'),
+          409,
+        ],
+      ])('should answer %s in the unified error format', async (_label, failure, status) => {
+        const accountService = makeAccountService();
+        accountService.reauthorizeAccount.mockRejectedValue(failure);
+
+        const res = await request(makeApp(makeService(), HTTP, accountService))
+          .post(`/accounts/${ACCOUNT.id}/reauth`)
+          .set(AUTH);
+
+        expect(res.status).toBe(status);
+        expect(res.body).toEqual({ error: { code: failure.code, message: failure.message } });
+      });
+    });
+
+    describe('DELETE /accounts/:id', () => {
+      it('should delete the account', async () => {
+        const accountService = makeAccountService();
+        accountService.deleteAccount.mockResolvedValue(undefined);
+
+        const res = await request(makeApp(makeService(), HTTP, accountService))
+          .delete(`/accounts/${ACCOUNT.id}`)
+          .set(AUTH);
+
+        expect(res.status).toBe(200);
+        expect(res.body).toEqual({ id: ACCOUNT.id, deleted: true });
+        expect(accountService.deleteAccount).toHaveBeenCalledWith(ACCOUNT.id);
+      });
+
+      it('should answer 404 for an unknown account', async () => {
+        const accountService = makeAccountService();
+        accountService.deleteAccount.mockRejectedValue(NOT_FOUND);
+
+        const res = await request(makeApp(makeService(), HTTP, accountService))
+          .delete(`/accounts/${ACCOUNT.id}`)
+          .set(AUTH);
+
+        expect(res.status).toBe(404);
+        expect(res.body).toEqual(NOT_FOUND_BODY);
+      });
+    });
+
+    describe('responses never carry a token', () => {
+      it('should expose no token field through the real AccountService', async () => {
+        // Given a store whose objects carry token-like extra fields
+        const leaky = {
+          ...ACCOUNT,
+          status: 'CONNECTED' as const,
+          refreshTokenExpiresAt: null,
+          accessToken: 'SECRET_ACCESS_MARKER',
+          refreshToken: 'SECRET_REFRESH_MARKER',
+          token: { refreshTokenEncrypted: 'SECRET_ENCRYPTED_MARKER' },
+        } as unknown as AccountDetails;
+        const accountStore: jest.Mocked<AccountStore> = {
+          ensureDefaultAccount: jest.fn(),
+          setStatus: jest.fn(),
+          create: jest.fn(),
+          connect: jest.fn(),
+          get: jest.fn().mockResolvedValue(leaky),
+          list: jest.fn().mockResolvedValue([leaky]),
+          getDetails: jest.fn().mockResolvedValue(leaky),
+          rename: jest.fn().mockResolvedValue(leaky),
+          delete: jest.fn().mockResolvedValue(true),
+        };
+        const oauthClient: jest.Mocked<EbayOAuthClient> = {
+          authorizationUrl: jest.fn((state: string) => `https://auth.example/?state=${state}`),
+          exchangeCode: jest.fn(),
+          fetchUserId: jest.fn(),
+        };
+        const accountService = new AccountService({
+          accountStore,
+          oauthClient,
+          ebay: { getSellerIdentity: jest.fn() },
+          stateSigner: createOAuthStateSigner('test-oauth-state-secret-0123456789abcdef'),
+          marketplaceId: 'EBAY_FR',
+          scopes: [],
+          defaultAccountId: ACCOUNT.id,
+        });
+        const agent = request(makeApp(makeService(), HTTP, accountService));
+        const id = ACCOUNT.id;
+
+        // When every account route is called
+        const responses = [
+          await agent.get('/accounts').set(AUTH),
+          await agent.get(`/accounts/${id}`).set(AUTH),
+          await agent.patch(`/accounts/${id}`).set(AUTH).send({ label: 'New' }),
+          await agent.delete(`/accounts/${id}`).set(AUTH),
+        ];
+
+        // Then none of them contains a token
+        for (const res of responses) {
+          expect(res.status).toBe(200);
+          expect(res.text).not.toMatch(/SECRET_|accessToken|refreshToken"|"token"/);
+        }
+      });
     });
   });
 
@@ -401,6 +643,25 @@ describe('createApp', () => {
       expect(res.type).toBe('text/html');
       expect(res.text).toContain(failure.message);
       expect(res.text).toContain(failure.code);
+    });
+
+    it.each([
+      ['EBAY_ACCOUNT_MISMATCH', 'Account belongs to another eBay seller <b>x</b>'],
+      ['EBAY_ACCOUNT_ALREADY_LINKED', 'Seller already linked to another account <b>x</b>'],
+    ] as const)('should render %s as a 409 HTML page with escaped text', async (code, message) => {
+      jest.spyOn(console, 'error').mockImplementation(() => {});
+      const accountService = makeAccountService();
+      accountService.completeAuthorization.mockRejectedValue(new AppError(code, message));
+
+      const res = await request(makeApp(makeService(), HTTP, accountService)).get(
+        '/auth/ebay/callback?code=xyz&state=st',
+      );
+
+      expect(res.status).toBe(409);
+      expect(res.type).toBe('text/html');
+      expect(res.text).toContain(code);
+      expect(res.text).toContain('&lt;b&gt;x&lt;/b&gt;');
+      expect(res.text).not.toContain('<b>x</b>');
     });
 
     it('should render an unexpected error as a generic HTML 500 page', async () => {

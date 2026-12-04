@@ -44,7 +44,7 @@ interface Row {
   token: Record<string, unknown> | null;
 }
 
-/** In-memory account table honouring `update({ where: { id, status: { in } } })` like Postgres. */
+/** In-memory account table honouring the `OR` status filter of `update` like Postgres. */
 const createStatefulPrisma = () => {
   const row: Row = {
     id: ACCOUNT_ID,
@@ -64,14 +64,19 @@ const createStatefulPrisma = () => {
           where,
           data,
         }: {
-          where: { id: string; status?: { in: string[] } };
+          where: { id: string; OR: { status: string; ebayUserId?: string | null }[] };
           data: {
             status: string;
             ebayUserId: string;
             token: { upsert: { update: Record<string, unknown> } };
           };
         }) => {
-          if (where.id !== row.id || (where.status && !where.status.in.includes(row.status))) {
+          const matches = where.OR.some(
+            (clause) =>
+              clause.status === row.status &&
+              (clause.ebayUserId === undefined || clause.ebayUserId === row.ebayUserId),
+          );
+          if (where.id !== row.id || !matches) {
             throw new Prisma.PrismaClientKnownRequestError('No record was found for an update.', {
               code: 'P2025',
               clientVersion: '7.10.1',

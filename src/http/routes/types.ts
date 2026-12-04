@@ -7,5 +7,13 @@ export type EbayServicePort = Pick<EbayService, 'config' | 'getStatus' | 'getAct
 /** Account use cases exposed over HTTP. */
 export type AccountServicePort = Pick<
   AccountService,
-  'createAccount' | 'defaultAccountAuthorizationUrl' | 'completeAuthorization' | 'getSellerIdentity'
+  | 'createAccount'
+  | 'defaultAccountAuthorizationUrl'
+  | 'completeAuthorization'
+  | 'getSellerIdentity'
+  | 'listAccounts'
+  | 'getAccount'
+  | 'renameAccount'
+  | 'reauthorizeAccount'
+  | 'deleteAccount'
 >;

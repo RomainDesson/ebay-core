@@ -16,6 +16,44 @@ export function accountsRouter(accountService: AccountServicePort): Router {
     }),
   );
 
+  router.get(
+    '/accounts',
+    asyncHandler(async (_req, res) => {
+      res.json({ accounts: await accountService.listAccounts() });
+    }),
+  );
+
+  router.get(
+    '/accounts/:id',
+    asyncHandler(async (req, res) => {
+      res.json(await accountService.getAccount(req.params.id));
+    }),
+  );
+
+  router.patch(
+    '/accounts/:id',
+    asyncHandler(async (req, res) => {
+      const { label } = req.body as { label?: unknown };
+      res.json(await accountService.renameAccount(req.params.id, label));
+    }),
+  );
+
+  // New authorization URL, e.g. for a NEEDS_REAUTH account.
+  router.post(
+    '/accounts/:id/reauth',
+    asyncHandler(async (req, res) => {
+      res.json(await accountService.reauthorizeAccount(req.params.id));
+    }),
+  );
+
+  router.delete(
+    '/accounts/:id',
+    asyncHandler(async (req, res) => {
+      await accountService.deleteAccount(req.params.id);
+      res.json({ id: req.params.id, deleted: true });
+    }),
+  );
+
   // Seller identity read from eBay with the account tokens (refreshed if needed).
   router.get(
     '/accounts/:id/me',
