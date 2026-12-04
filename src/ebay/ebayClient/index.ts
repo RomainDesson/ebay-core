@@ -2,6 +2,7 @@ import type { EbayConfig } from '../../config/env';
 import { AppError } from '../../errors';
 import type { Account, AccountStore } from '../../store/accountStore';
 import { type AccountTokens, type TokenStore, UnreadableTokenError } from '../../store/tokenStore';
+import { parseAccountId } from '../../validation';
 import {
   createEbayApi,
   type EbayApiClient,
@@ -13,12 +14,10 @@ import { fromEbayError, isInvalidGrant } from '../ebayErrors';
 /** Access tokens are refreshed 5 minutes before eBay's deadline. */
 const EXPIRY_MARGIN_MS = 5 * 60 * 1000;
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 export interface EbayClientDependencies {
   config: EbayConfig;
   tokenStore: TokenStore;
-  accountStore: Pick<AccountStore, 'get' | 'setStatus'>;
+  accountStore: Pick<AccountStore, 'get' | 'markNeedsReauth'>;
   /** HTTP layer given to ebay-api (tests); ebay-api's own axios instance by default. */
   request?: EbayHttpRequest;
   now?: () => number;
@@ -53,6 +52,8 @@ export interface EbayClientFactory {
 const authRequired = (cause?: unknown) =>
   new AppError('EBAY_AUTH_REQUIRED', 'eBay authentication required', { cause });
 
+const notFound = () => new AppError('NOT_FOUND', 'Account not found');
+
 export function createEbayClientFactory({
   config,
   tokenStore,
@@ -80,6 +81,23 @@ export function createEbayClientFactory({
   const isExpired = (tokens: AccountTokens) =>
     now() >= tokens.accessTokenExpiresAt.getTime() - EXPIRY_MARGIN_MS;
 
+  /** After a refused conditional write: the account moved on (reconnected, reauth, deleted). */
+  const currentTokens = async (accountId: string): Promise<AccountTokens> => {
+    const account = await accountStore.get(accountId);
+    if (!account) throw notFound();
+    if (account.status !== 'CONNECTED') throw authRequired();
+    let tokens: AccountTokens | null;
+    try {
+      tokens = await tokenStore.get(accountId);
+    } catch (error) {
+      // No second write: whoever changed the account owns its status.
+      if (!(error instanceof UnreadableTokenError)) throw error;
+      throw authRequired(error);
+    }
+    if (!tokens) throw authRequired();
+    return tokens;
+  };
+
   /** Unreadable tokens (key changed, row altered) only disable this account. */
   const readTokens = async (accountId: string): Promise<AccountTokens> => {
     let tokens: AccountTokens | null;
@@ -87,11 +105,13 @@ export function createEbayClientFactory({
       tokens = await tokenStore.get(accountId);
     } catch (error) {
       if (!(error instanceof UnreadableTokenError)) throw error;
-      await accountStore.setStatus(accountId, 'NEEDS_REAUTH');
-      throw authRequired(error);
+      if (await accountStore.markNeedsReauth(accountId)) throw authRequired(error);
+      return currentTokens(accountId);
     }
-    if (!tokens) throw authRequired();
-    return tokens;
+    if (tokens) return tokens;
+    // No tokens: the account may have been deleted meanwhile.
+    if (!(await accountStore.get(accountId))) throw notFound();
+    throw authRequired();
   };
 
   /** `rejected`: the access token eBay answered 401 to; refreshes unless storage already moved on. */
@@ -108,8 +128,11 @@ export function createEbayClientFactory({
     } catch (error) {
       if (isInvalidGrant(error)) {
         // Refresh token expired or revoked: only a new OAuth connection can fix it.
-        await accountStore.setStatus(account.id, 'NEEDS_REAUTH');
-        throw authRequired(error);
+        // Only if nothing replaced the tokens we refreshed with (reconnection, delete).
+        if (await accountStore.markNeedsReauth(account.id, current.accessToken)) {
+          throw authRequired(error);
+        }
+        return currentTokens(account.id);
       }
       throw fromEbayError(error);
     }
@@ -128,8 +151,9 @@ export function createEbayClientFactory({
           ? null
           : new Date(time + token.refreshTokenExpiresIn * 1000),
     };
-    await tokenStore.save(account.id, refreshed);
-    return refreshed;
+    // Written only if the tokens read above are still stored: a reconnection or a delete wins.
+    if (await tokenStore.replace(account.id, current.accessToken, refreshed)) return refreshed;
+    return currentTokens(account.id);
   };
 
   const refreshOnce = (account: Account, rejected?: string): Promise<AccountTokens> => {
@@ -141,9 +165,9 @@ export function createEbayClientFactory({
   };
 
   const load = async (accountId: string, { requiredScopes = [] }: ForAccountOptions = {}) => {
-    if (!UUID.test(accountId)) throw new AppError('NOT_FOUND', 'Account not found');
+    parseAccountId(accountId);
     const account = await accountStore.get(accountId);
-    if (!account) throw new AppError('NOT_FOUND', 'Account not found');
+    if (!account) throw notFound();
     if (account.status !== 'CONNECTED') throw authRequired();
     // Before any token read or eBay call; the status is left unchanged (listings keep working).
     if (!requiredScopes.every((scope) => account.scopes.includes(scope))) {

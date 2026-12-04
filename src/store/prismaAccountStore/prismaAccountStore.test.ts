@@ -69,27 +69,63 @@ describe('PrismaAccountStore', () => {
     jest.clearAllMocks();
   });
 
-  describe('setStatus', () => {
-    it.each(['PENDING', 'CONNECTED', 'NEEDS_REAUTH'] as const)(
-      'should update the status of the account to %s',
-      async (status) => {
-        const { fake, prisma } = createFakePrisma();
+  describe('markNeedsReauth', () => {
+    it('should flip a CONNECTED account observed with the given access token in one write', async () => {
+      // Given
+      const { fake, prisma } = createFakePrisma();
 
-        await expect(
-          new PrismaAccountStore(prisma, cipher).setStatus(ACCOUNT_ID, status),
-        ).resolves.toBeUndefined();
+      // When
+      const changed = await new PrismaAccountStore(prisma, cipher).markNeedsReauth(
+        ACCOUNT_ID,
+        'observed-access',
+      );
 
-        expect(fake.account.update).toHaveBeenCalledTimes(1);
-        expect(fake.account.update).toHaveBeenCalledWith({
-          where: { id: ACCOUNT_ID },
-          data: { status },
-        });
-      },
-    );
+      // Then
+      expect(changed).toBe(true);
+      expect(fake.account.updateMany).toHaveBeenCalledTimes(1);
+      expect(fake.account.updateMany).toHaveBeenCalledWith({
+        where: {
+          id: ACCOUNT_ID,
+          status: 'CONNECTED',
+          token: { is: { accessToken: 'observed-access' } },
+        },
+        data: { status: 'NEEDS_REAUTH' },
+      });
+    });
+
+    it('should not filter on the access token when none is given', async () => {
+      // Given
+      const { fake, prisma } = createFakePrisma();
+
+      // When
+      await new PrismaAccountStore(prisma, cipher).markNeedsReauth(ACCOUNT_ID);
+
+      // Then
+      expect(fake.account.updateMany).toHaveBeenCalledWith({
+        where: { id: ACCOUNT_ID, status: 'CONNECTED' },
+        data: { status: 'NEEDS_REAUTH' },
+      });
+    });
+
+    it.each([
+      [1, true],
+      [0, false],
+    ])('should resolve %i changed rows as %s', async (count, changed) => {
+      // Given
+      const { fake, prisma } = createFakePrisma();
+      fake.account.updateMany.mockResolvedValue({ count });
+
+      // When
+      const result = new PrismaAccountStore(prisma, cipher).markNeedsReauth(ACCOUNT_ID, 'a');
+
+      // Then
+      await expect(result).resolves.toBe(changed);
+    });
 
     it('should reject with a redacted StoreError when prisma rejects', async () => {
+      // Given
       const { fake, prisma } = createFakePrisma();
-      fake.account.update.mockRejectedValue(
+      fake.account.updateMany.mockRejectedValue(
         new Prisma.PrismaClientKnownRequestError(`Record to update not found. ${SECRET}`, {
           code: 'P2025',
           clientVersion: '7.10.1',
@@ -97,16 +133,18 @@ describe('PrismaAccountStore', () => {
         }),
       );
 
+      // When
       const error = await rejectionOf(
-        new PrismaAccountStore(prisma, cipher).setStatus(ACCOUNT_ID, 'CONNECTED'),
+        new PrismaAccountStore(prisma, cipher).markNeedsReauth(ACCOUNT_ID, 'a'),
       );
 
+      // Then
       expect(error).toBeInstanceOf(StoreError);
       expect(error).toMatchObject({
-        operation: 'set account status',
+        operation: 'mark account needs reauth',
         prisma: { name: 'PrismaClientKnownRequestError', code: 'P2025' },
         message:
-          'Database operation failed: set account status (PrismaClientKnownRequestError P2025)',
+          'Database operation failed: mark account needs reauth (PrismaClientKnownRequestError P2025)',
       });
       expect('cause' in error).toBe(false);
       expect(JSON.stringify(error)).not.toContain(SECRET);

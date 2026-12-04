@@ -10,6 +10,8 @@ const CRYPTO_DIR = path.join(SRC_DIR, 'crypto');
 const SERVICES_DIR = path.join(SRC_DIR, 'services');
 const HTTP_DIR = path.join(SRC_DIR, 'http');
 const EBAY_DIR = path.join(SRC_DIR, 'ebay');
+const ERRORS_DIR = path.join(SRC_DIR, 'errors');
+const VALIDATION_DIR = path.join(SRC_DIR, 'validation');
 
 /** Production .ts files under `dir` (tests and src/generated excluded). */
 const listSourceFiles = (dir: string): string[] =>
@@ -108,6 +110,22 @@ const forbiddenInHttp = (specifier: string, file: string): boolean =>
 const isInternalImport = (specifier: string, file: string): boolean =>
   resolveRelative(file, specifier) !== undefined;
 
+/** src/validation stays neutral: packages and src/errors only. */
+const forbiddenInValidation = (specifier: string, file: string): boolean => {
+  const target = resolveRelative(file, specifier);
+  return target !== undefined && !isInside(target, ERRORS_DIR) && !isInside(target, VALIDATION_DIR);
+};
+
+/** A service folder never imports another service folder, except the shared modules. */
+const SHARED_SERVICE_MODULES = ['pagination', 'oauthState'];
+const forbiddenCrossService = (specifier: string, file: string): boolean => {
+  const target = resolveRelative(file, specifier);
+  if (target === undefined || !isInside(target, SERVICES_DIR)) return false;
+  const [own] = path.relative(SERVICES_DIR, file).split(path.sep);
+  const [other] = path.relative(SERVICES_DIR, target).split(path.sep);
+  return other !== own && !SHARED_SERVICE_MODULES.includes(other);
+};
+
 describe('architecture', () => {
   it('should have no import or require at all in src/errors', () => {
     const files = sourceFilesIn('errors');
@@ -187,6 +205,20 @@ describe('architecture', () => {
     expect(files.length).toBeGreaterThan(0);
 
     expect(forbiddenImports(files, isInternalImport)).toEqual([]);
+  });
+
+  it('should only import packages and src/errors from src/validation', () => {
+    const files = sourceFilesIn('validation');
+    expect(files.length).toBeGreaterThan(0);
+
+    expect(forbiddenImports(files, forbiddenInValidation)).toEqual([]);
+  });
+
+  it('should not import a service folder from another service folder', () => {
+    const files = sourceFilesIn('services');
+    expect(files.length).toBeGreaterThan(0);
+
+    expect(forbiddenImports(files, forbiddenCrossService)).toEqual([]);
   });
 
   it('should only set HTTP statuses in the error handler', () => {
@@ -323,6 +355,28 @@ describe('architecture', () => {
       expect(forbiddenInHttp('@/ebay/ebayClient', file)).toBe(true);
       expect(forbiddenInHttp('../../services/accountService', file)).toBe(false);
       expect(forbiddenInHttp('../../errors', file)).toBe(false);
+    });
+
+    it('should detect an internal module other than src/errors imported from src/validation', () => {
+      const file = fileIn('validation');
+
+      expect(forbiddenInValidation('../services/accountService', file)).toBe(true);
+      expect(forbiddenInValidation('@/ebay', file)).toBe(true);
+      expect(forbiddenInValidation('../store/accountStore', file)).toBe(true);
+      expect(forbiddenInValidation('../errors', file)).toBe(false);
+      expect(forbiddenInValidation('./helpers', file)).toBe(false);
+      expect(forbiddenInValidation('zod', file)).toBe(false);
+    });
+
+    it('should detect a service folder imported from another one', () => {
+      const file = fileIn('services', 'listingService');
+
+      expect(forbiddenCrossService('../accountService/schemas', file)).toBe(true);
+      expect(forbiddenCrossService('@/services/accountService', file)).toBe(true);
+      expect(forbiddenCrossService('../pagination', file)).toBe(false);
+      expect(forbiddenCrossService('../oauthState', file)).toBe(false);
+      expect(forbiddenCrossService('./schemas', file)).toBe(false);
+      expect(forbiddenCrossService('../../validation', file)).toBe(false);
     });
 
     it('should detect any internal module imported from src/crypto', () => {

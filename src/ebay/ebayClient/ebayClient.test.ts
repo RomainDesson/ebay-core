@@ -114,12 +114,12 @@ const setup = ({
 } = {}) => {
   const tokenStore = {
     get: jest.fn().mockResolvedValue(stored),
-    save: jest.fn().mockResolvedValue(undefined),
+    replace: jest.fn().mockResolvedValue(true),
   } satisfies TokenStore;
   const accountStore = {
     get: jest.fn().mockResolvedValue(found),
-    setStatus: jest.fn().mockResolvedValue(undefined),
-  } satisfies Pick<AccountStore, 'get' | 'setStatus'>;
+    markNeedsReauth: jest.fn().mockResolvedValue(true),
+  } satisfies Pick<AccountStore, 'get' | 'markNeedsReauth'>;
   const request = fakeRequest();
   const factory = createEbayClientFactory({
     config,
@@ -146,7 +146,7 @@ describe('createEbayClientFactory().forAccount', () => {
       expect(error.code).toBe('EBAY_AUTH_REQUIRED');
       expect(error.message).toContain('/reauth');
       expect(tokenStore.get).not.toHaveBeenCalled();
-      expect(accountStore.setStatus).not.toHaveBeenCalled();
+      expect(accountStore.markNeedsReauth).not.toHaveBeenCalled();
       expect(request.get).not.toHaveBeenCalled();
       expect(request.postForm).not.toHaveBeenCalled();
     });
@@ -161,7 +161,7 @@ describe('createEbayClientFactory().forAccount', () => {
       // Then
       expect(error.code).toBe('EBAY_AUTH_REQUIRED');
       expect(request.postForm).not.toHaveBeenCalled();
-      expect(tokenStore.save).not.toHaveBeenCalled();
+      expect(tokenStore.replace).not.toHaveBeenCalled();
     });
 
     it('should reject withAccount on a CONNECTED account lacking a scope, without calling anything', async () => {
@@ -179,7 +179,7 @@ describe('createEbayClientFactory().forAccount', () => {
       expect(error.message).toContain('/reauth');
       expect(call).not.toHaveBeenCalled();
       expect(tokenStore.get).not.toHaveBeenCalled();
-      expect(accountStore.setStatus).not.toHaveBeenCalled();
+      expect(accountStore.markNeedsReauth).not.toHaveBeenCalled();
       expect(request.get).not.toHaveBeenCalled();
       expect(request.postForm).not.toHaveBeenCalled();
     });
@@ -222,6 +222,7 @@ describe('createEbayClientFactory().forAccount', () => {
       ['not a UUID', 'not-a-uuid'],
       ['an empty id', ''],
       ['a UUID with trailing text', `${ACCOUNT_ID}x`],
+      ['an all-a pseudo UUID', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'],
     ])('should reject %s with NOT_FOUND without querying the stores', async (_label, id) => {
       const { factory, accountStore, tokenStore } = setup();
 
@@ -291,7 +292,7 @@ describe('createEbayClientFactory().forAccount', () => {
       const error = await rejectionOf(factory.forAccount(ACCOUNT_ID));
 
       expect(error.code).toBe('EBAY_AUTH_REQUIRED');
-      expect(accountStore.setStatus).not.toHaveBeenCalled();
+      expect(accountStore.markNeedsReauth).not.toHaveBeenCalled();
     });
 
     it('should mark an account with unreadable tokens NEEDS_REAUTH and answer EBAY_AUTH_REQUIRED', async () => {
@@ -301,7 +302,7 @@ describe('createEbayClientFactory().forAccount', () => {
       const error = await rejectionOf(factory.forAccount(ACCOUNT_ID));
 
       expect(error.code).toBe('EBAY_AUTH_REQUIRED');
-      expect(accountStore.setStatus).toHaveBeenCalledWith(ACCOUNT_ID, 'NEEDS_REAUTH');
+      expect(accountStore.markNeedsReauth).toHaveBeenCalledWith(ACCOUNT_ID);
     });
 
     it('should propagate any other token store failure without changing the status', async () => {
@@ -310,7 +311,7 @@ describe('createEbayClientFactory().forAccount', () => {
       tokenStore.get.mockRejectedValue(failure);
 
       await expect(factory.forAccount(ACCOUNT_ID)).rejects.toBe(failure);
-      expect(accountStore.setStatus).not.toHaveBeenCalled();
+      expect(accountStore.markNeedsReauth).not.toHaveBeenCalled();
     });
   });
 
@@ -341,8 +342,8 @@ describe('createEbayClientFactory().forAccount', () => {
 
       const client = await factory.forAccount(ACCOUNT_ID);
 
-      expect(tokenStore.save).toHaveBeenCalledTimes(1);
-      expect(tokenStore.save).toHaveBeenCalledWith(ACCOUNT_ID, {
+      expect(tokenStore.replace).toHaveBeenCalledTimes(1);
+      expect(tokenStore.replace).toHaveBeenCalledWith(ACCOUNT_ID, 'old-access', {
         accessToken: 'new-access',
         accessTokenExpiresAt: new Date(NOW + 7200 * 1000),
         refreshToken: 'the-refresh',
@@ -359,8 +360,9 @@ describe('createEbayClientFactory().forAccount', () => {
 
       await factory.forAccount(ACCOUNT_ID);
 
-      expect(tokenStore.save).toHaveBeenCalledWith(
+      expect(tokenStore.replace).toHaveBeenCalledWith(
         ACCOUNT_ID,
+        'old-access',
         expect.objectContaining({
           refreshToken: 'rotated',
           refreshTokenExpiresAt: new Date(NOW + 1000 * 1000),
@@ -374,8 +376,9 @@ describe('createEbayClientFactory().forAccount', () => {
 
       await factory.forAccount(ACCOUNT_ID);
 
-      expect(tokenStore.save).toHaveBeenCalledWith(
+      expect(tokenStore.replace).toHaveBeenCalledWith(
         ACCOUNT_ID,
+        'old-access',
         expect.objectContaining({ refreshToken: 'rotated', refreshTokenExpiresAt: null }),
       );
     });
@@ -384,7 +387,7 @@ describe('createEbayClientFactory().forAccount', () => {
       jest.spyOn(Date, 'now').mockReturnValue(NOW);
       const tokenStore = {
         get: jest.fn().mockResolvedValue(tokens(EXPIRED)),
-        save: jest.fn().mockResolvedValue(undefined),
+        replace: jest.fn().mockResolvedValue(true),
       };
       const request = fakeRequest();
       request.postForm.mockResolvedValue(refreshed({ expires_in: 10 }));
@@ -393,14 +396,16 @@ describe('createEbayClientFactory().forAccount', () => {
         tokenStore,
         accountStore: {
           get: jest.fn().mockResolvedValue(account()),
-          setStatus: jest.fn(),
+          markNeedsReauth: jest.fn(),
         },
         request,
       });
 
       await factory.forAccount(ACCOUNT_ID);
 
-      expect(tokenStore.save.mock.calls[0][1].accessTokenExpiresAt).toEqual(new Date(NOW + 10_000));
+      expect(tokenStore.replace.mock.calls[0][2].accessTokenExpiresAt).toEqual(
+        new Date(NOW + 10_000),
+      );
       jest.restoreAllMocks();
     });
 
@@ -415,14 +420,14 @@ describe('createEbayClientFactory().forAccount', () => {
 
       expect(error.code).toBe('EBAY_API_ERROR');
       expect(error.message).not.toContain('the-refresh');
-      expect(tokenStore.save).not.toHaveBeenCalled();
+      expect(tokenStore.replace).not.toHaveBeenCalled();
     });
 
     it('should propagate a failure to save the new tokens (never swallowed)', async () => {
       const { factory, request, tokenStore } = setup({ stored: tokens(EXPIRED) });
       request.postForm.mockResolvedValue(refreshed());
       const failure = new Error('write failed');
-      tokenStore.save.mockRejectedValue(failure);
+      tokenStore.replace.mockRejectedValue(failure);
 
       await expect(factory.forAccount(ACCOUNT_ID)).rejects.toBe(failure);
     });
@@ -436,8 +441,8 @@ describe('createEbayClientFactory().forAccount', () => {
       expect(error).toBeInstanceOf(AppError);
       expect(error.code).toBe('EBAY_AUTH_REQUIRED');
       expect(error.message).not.toContain('the-refresh');
-      expect(accountStore.setStatus).toHaveBeenCalledWith(ACCOUNT_ID, 'NEEDS_REAUTH');
-      expect(tokenStore.save).not.toHaveBeenCalled();
+      expect(accountStore.markNeedsReauth).toHaveBeenCalledWith(ACCOUNT_ID, 'old-access');
+      expect(tokenStore.replace).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -457,7 +462,7 @@ describe('createEbayClientFactory().forAccount', () => {
         const error = await rejectionOf(factory.forAccount(ACCOUNT_ID));
 
         expect(error.code).toBe(code);
-        expect(accountStore.setStatus).not.toHaveBeenCalled();
+        expect(accountStore.markNeedsReauth).not.toHaveBeenCalled();
       },
     );
   });
@@ -476,7 +481,7 @@ describe('createEbayClientFactory().forAccount', () => {
       const clients = await Promise.all([first, second]);
 
       expect(request.postForm).toHaveBeenCalledTimes(1);
-      expect(tokenStore.save).toHaveBeenCalledTimes(1);
+      expect(tokenStore.replace).toHaveBeenCalledTimes(1);
       expect(clients.map((client) => client.OAuth2.getUserAccessToken())).toEqual([
         'new-access',
         'new-access',
@@ -500,7 +505,7 @@ describe('createEbayClientFactory().forAccount', () => {
         'EBAY_AUTH_REQUIRED',
       ]);
       expect(request.postForm).toHaveBeenCalledTimes(1);
-      expect(accountStore.setStatus).toHaveBeenCalledTimes(1);
+      expect(accountStore.markNeedsReauth).toHaveBeenCalledTimes(1);
     });
 
     it('should release the lock once the refresh is over (success or failure)', async () => {
@@ -527,7 +532,7 @@ describe('createEbayClientFactory().forAccount', () => {
       const client = await factory.forAccount(ACCOUNT_ID);
 
       expect(request.postForm).not.toHaveBeenCalled();
-      expect(tokenStore.save).not.toHaveBeenCalled();
+      expect(tokenStore.replace).not.toHaveBeenCalled();
       expect(client.OAuth2.getUserAccessToken()).toBe('fresh-access');
     });
 
@@ -573,7 +578,7 @@ describe('createEbayClientFactory().withAccount', () => {
       expect(result).toEqual(USER);
       expect(bearerOf(request, 0)).toBe('Bearer old-access');
       expect(request.postForm).not.toHaveBeenCalled();
-      expect(tokenStore.save).not.toHaveBeenCalled();
+      expect(tokenStore.replace).not.toHaveBeenCalled();
     });
   });
 
@@ -593,9 +598,10 @@ describe('createEbayClientFactory().withAccount', () => {
       // Then
       expect(result).toMatchObject({ userId: 'ebay-user-1' });
       expect(request.postForm).toHaveBeenCalledTimes(1);
-      expect(tokenStore.save).toHaveBeenCalledTimes(1);
-      expect(tokenStore.save).toHaveBeenCalledWith(
+      expect(tokenStore.replace).toHaveBeenCalledTimes(1);
+      expect(tokenStore.replace).toHaveBeenCalledWith(
         ACCOUNT_ID,
+        'old-access',
         expect.objectContaining({ accessToken: 'new-access' }),
       );
       expect(request.get).toHaveBeenCalledTimes(2);
@@ -636,8 +642,8 @@ describe('createEbayClientFactory().withAccount', () => {
 
       // Then
       expect(error.code).toBe('EBAY_AUTH_REQUIRED');
-      expect(accountStore.setStatus).toHaveBeenCalledWith(ACCOUNT_ID, 'NEEDS_REAUTH');
-      expect(tokenStore.save).not.toHaveBeenCalled();
+      expect(accountStore.markNeedsReauth).toHaveBeenCalledWith(ACCOUNT_ID, 'old-access');
+      expect(tokenStore.replace).not.toHaveBeenCalled();
       expect(request.get).toHaveBeenCalledTimes(1);
     });
 
@@ -652,7 +658,7 @@ describe('createEbayClientFactory().withAccount', () => {
 
       // Then
       expect(error.code).toBe('EBAY_API_ERROR');
-      expect(accountStore.setStatus).not.toHaveBeenCalled();
+      expect(accountStore.markNeedsReauth).not.toHaveBeenCalled();
       expect(request.get).toHaveBeenCalledTimes(1);
     });
   });
@@ -677,7 +683,7 @@ describe('createEbayClientFactory().withAccount', () => {
       // Then
       expect(results).toEqual([USER, USER]);
       expect(request.postForm).toHaveBeenCalledTimes(1);
-      expect(tokenStore.save).toHaveBeenCalledTimes(1);
+      expect(tokenStore.replace).toHaveBeenCalledTimes(1);
     });
 
     it('should not refresh again when the stored token is no longer the one that took the 401', async () => {
@@ -695,7 +701,7 @@ describe('createEbayClientFactory().withAccount', () => {
       // Then
       expect(result).toEqual(USER);
       expect(request.postForm).not.toHaveBeenCalled();
-      expect(tokenStore.save).not.toHaveBeenCalled();
+      expect(tokenStore.replace).not.toHaveBeenCalled();
       expect(bearerOf(request, 1)).toBe('Bearer other-access');
     });
   });
@@ -746,6 +752,295 @@ describe('createEbayClientFactory().withAccount', () => {
       expect(error.code).toBe('INTERNAL_ERROR');
       expect(call).toHaveBeenCalledTimes(1);
       expect(request.postForm).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe('createEbayClientFactory() with writes racing a refresh', () => {
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+  /** In-memory stores honouring the conditional-write contract of TokenStore and AccountStore. */
+  const memoryStores = ({
+    stored = tokens(EXPIRED) as AccountTokens | null,
+    found = account() as Account | null,
+  } = {}) => {
+    const state = { account: found, tokens: stored, unreadable: false };
+    const tokenStore = {
+      get: jest.fn(async (): Promise<AccountTokens | null> => {
+        if (state.unreadable) throw new UnreadableTokenError(ACCOUNT_ID);
+        return state.tokens;
+      }),
+      replace: jest.fn(async (_id: string, expected: string, next: AccountTokens) => {
+        if (!state.tokens || state.tokens.accessToken !== expected) return false;
+        state.tokens = next;
+        return true;
+      }),
+    } satisfies TokenStore;
+    const accountStore = {
+      get: jest.fn(async () => state.account),
+      markNeedsReauth: jest.fn(async (_id: string, observed?: string) => {
+        if (state.account?.status !== 'CONNECTED') return false;
+        if (observed !== undefined && state.tokens?.accessToken !== observed) return false;
+        state.account = { ...state.account, status: 'NEEDS_REAUTH' };
+        return true;
+      }),
+    } satisfies Pick<AccountStore, 'get' | 'markNeedsReauth'>;
+    const clock = { now: NOW };
+    const request = fakeRequest();
+    const factory = createEbayClientFactory({
+      config,
+      tokenStore,
+      accountStore,
+      request,
+      now: () => clock.now,
+    });
+    return { factory, state, tokenStore, accountStore, request, clock };
+  };
+
+  const reconnect = (state: { tokens: AccountTokens | null }) => {
+    state.tokens = tokens(VALID, {
+      accessToken: 'reconnected-access',
+      refreshToken: 'reconnected-refresh',
+    });
+  };
+
+  const remove = (state: { account: Account | null; tokens: AccountTokens | null }) => {
+    state.account = null;
+    state.tokens = null;
+  };
+
+  describe('reconnection during a refresh', () => {
+    it('should keep the reconnected tokens and proceed with them when the refresh succeeds', async () => {
+      // Given
+      const { factory, state, request } = memoryStores();
+      const response = deferred<unknown>();
+      request.postForm.mockReturnValue(response.promise);
+      const call = factory.forAccount(ACCOUNT_ID);
+      await flush();
+
+      // When
+      reconnect(state);
+      response.resolve(refreshed());
+      const client = await call;
+
+      // Then
+      expect(state.tokens?.accessToken).toBe('reconnected-access');
+      expect(state.tokens?.refreshToken).toBe('reconnected-refresh');
+      expect(client.OAuth2.getUserAccessToken()).toBe('reconnected-access');
+    });
+
+    it('should keep the account CONNECTED with its new tokens when the refresh answers invalid_grant', async () => {
+      // Given
+      const { factory, state, request } = memoryStores();
+      const response = deferred<unknown>();
+      request.postForm.mockReturnValue(response.promise);
+      const call = factory.forAccount(ACCOUNT_ID);
+      await flush();
+
+      // When
+      reconnect(state);
+      response.reject(INVALID_GRANT());
+      const client = await call;
+
+      // Then
+      expect(state.account?.status).toBe('CONNECTED');
+      expect(state.tokens?.accessToken).toBe('reconnected-access');
+      expect(client.OAuth2.getUserAccessToken()).toBe('reconnected-access');
+    });
+  });
+
+  describe('deletion during a refresh', () => {
+    it('should answer NOT_FOUND and recreate nothing when the refresh succeeds', async () => {
+      // Given
+      const { factory, state, request } = memoryStores();
+      const response = deferred<unknown>();
+      request.postForm.mockReturnValue(response.promise);
+      const call = rejectionOf(factory.forAccount(ACCOUNT_ID));
+      await flush();
+
+      // When
+      remove(state);
+      response.resolve(refreshed());
+      const error = await call;
+
+      // Then
+      expect(error).toBeInstanceOf(AppError);
+      expect(error.code).toBe('NOT_FOUND');
+      expect(state.account).toBeNull();
+      expect(state.tokens).toBeNull();
+    });
+
+    it('should answer NOT_FOUND when the refresh answers invalid_grant', async () => {
+      // Given
+      const { factory, state, request } = memoryStores();
+      const response = deferred<unknown>();
+      request.postForm.mockReturnValue(response.promise);
+      const call = rejectionOf(factory.forAccount(ACCOUNT_ID));
+      await flush();
+
+      // When
+      remove(state);
+      response.reject(INVALID_GRANT());
+      const error = await call;
+
+      // Then
+      expect(error.code).toBe('NOT_FOUND');
+      expect(state.account).toBeNull();
+    });
+
+    it('should answer NOT_FOUND when the account is deleted during a forced refresh', async () => {
+      // Given
+      const { factory, state, request } = memoryStores({ stored: tokens(VALID) });
+      request.get.mockRejectedValue(tokenEndpointError(401, { errors: [{ errorId: 1001 }] }));
+      const response = deferred<unknown>();
+      request.postForm.mockReturnValue(response.promise);
+      const call = rejectionOf(
+        factory.withAccount(ACCOUNT_ID, (client) => client.commerce.identity.getUser()),
+      );
+      await flush();
+
+      // When
+      remove(state);
+      response.resolve(refreshed());
+      const error = await call;
+
+      // Then
+      expect(error.code).toBe('NOT_FOUND');
+      expect(state.tokens).toBeNull();
+      expect(request.get).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('reauthorization requested during a refresh', () => {
+    it('should answer EBAY_AUTH_REQUIRED and leave the status NEEDS_REAUTH on invalid_grant', async () => {
+      // Given
+      const { factory, state, request } = memoryStores();
+      const response = deferred<unknown>();
+      request.postForm.mockReturnValue(response.promise);
+      const call = rejectionOf(factory.forAccount(ACCOUNT_ID));
+      await flush();
+
+      // When
+      state.account = account({ status: 'NEEDS_REAUTH' });
+      response.reject(INVALID_GRANT());
+      const error = await call;
+
+      // Then
+      expect(error.code).toBe('EBAY_AUTH_REQUIRED');
+      expect(state.account?.status).toBe('NEEDS_REAUTH');
+    });
+  });
+
+  describe('successive refreshes', () => {
+    it('should let the second refresh replace the tokens stored by the first one', async () => {
+      // Given
+      const { factory, state, request, tokenStore, clock } = memoryStores();
+      request.postForm.mockResolvedValueOnce(refreshed({ access_token: 'first-access' }));
+      await factory.forAccount(ACCOUNT_ID);
+      clock.now = NOW + 3 * 60 * MINUTE;
+      request.postForm.mockResolvedValueOnce(refreshed({ access_token: 'second-access' }));
+
+      // When
+      const client = await factory.forAccount(ACCOUNT_ID);
+
+      // Then
+      expect(tokenStore.replace).toHaveBeenNthCalledWith(
+        2,
+        ACCOUNT_ID,
+        'first-access',
+        expect.objectContaining({ accessToken: 'second-access' }),
+      );
+      expect(state.tokens?.accessToken).toBe('second-access');
+      expect(client.OAuth2.getUserAccessToken()).toBe('second-access');
+    });
+  });
+
+  describe('tokens missing or unreadable', () => {
+    it('should answer NOT_FOUND when there are no tokens because the account was deleted', async () => {
+      // Given
+      const { factory, accountStore } = memoryStores({ stored: null });
+      // Found when the call starts, gone when the missing tokens are explained.
+      accountStore.get
+        .mockImplementationOnce(async () => account())
+        .mockImplementation(async () => null);
+
+      // When
+      const error = await rejectionOf(factory.forAccount(ACCOUNT_ID));
+
+      // Then
+      expect(error.code).toBe('NOT_FOUND');
+    });
+
+    it('should answer EBAY_AUTH_REQUIRED and write nothing when the account is no longer CONNECTED', async () => {
+      // Given
+      const { factory, state, accountStore, tokenStore } = memoryStores();
+      state.unreadable = true;
+      accountStore.get.mockImplementationOnce(async () => account());
+      state.account = account({ status: 'NEEDS_REAUTH' });
+
+      // When
+      const error = await rejectionOf(factory.forAccount(ACCOUNT_ID));
+
+      // Then
+      expect(error.code).toBe('EBAY_AUTH_REQUIRED');
+      expect(accountStore.markNeedsReauth).toHaveBeenCalledWith(ACCOUNT_ID);
+      expect(state.account?.status).toBe('NEEDS_REAUTH');
+      expect(tokenStore.replace).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('re-read after a refused write', () => {
+    /** The write is refused; the 3rd token read (after the refresh's own two) gives `outcome`. */
+    const refusedWriteThenRead = async (outcome: () => Promise<AccountTokens | null>) => {
+      const stores = memoryStores();
+      stores.tokenStore.replace.mockResolvedValue(false);
+      stores.request.postForm.mockResolvedValue(refreshed());
+      stores.tokenStore.get
+        .mockResolvedValueOnce(tokens(EXPIRED))
+        .mockResolvedValueOnce(tokens(EXPIRED))
+        .mockImplementationOnce(outcome);
+      return stores;
+    };
+
+    it('should answer EBAY_AUTH_REQUIRED without a second write when the tokens are unreadable', async () => {
+      // Given
+      const { factory, accountStore } = await refusedWriteThenRead(async () => {
+        throw new UnreadableTokenError(ACCOUNT_ID);
+      });
+
+      // When
+      const error = await rejectionOf(factory.forAccount(ACCOUNT_ID));
+
+      // Then
+      expect(error.code).toBe('EBAY_AUTH_REQUIRED');
+      expect(accountStore.markNeedsReauth).not.toHaveBeenCalled();
+    });
+
+    it('should propagate any other failure of the re-read as is', async () => {
+      // Given
+      const failure = new Error('database down');
+      const { factory, accountStore } = await refusedWriteThenRead(async () => {
+        throw failure;
+      });
+
+      // When
+      const error = factory.forAccount(ACCOUNT_ID);
+
+      // Then
+      await expect(error).rejects.toBe(failure);
+      expect(accountStore.markNeedsReauth).not.toHaveBeenCalled();
+    });
+
+    it('should answer EBAY_AUTH_REQUIRED when the re-read finds no tokens', async () => {
+      // Given
+      const { factory, accountStore } = await refusedWriteThenRead(async () => null);
+
+      // When
+      const error = await rejectionOf(factory.forAccount(ACCOUNT_ID));
+
+      // Then
+      expect(error.code).toBe('EBAY_AUTH_REQUIRED');
+      expect(accountStore.markNeedsReauth).not.toHaveBeenCalled();
     });
   });
 });

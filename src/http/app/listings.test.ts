@@ -86,7 +86,7 @@ const setup = (account: Account | null = connectedAccount()) => {
   const ebayRequest = fakeHttp as typeof fakeHttp & EbayHttpRequest;
   const accountStore = {
     get: jest.fn().mockResolvedValue(account),
-    setStatus: jest.fn(),
+    markNeedsReauth: jest.fn(),
   } as unknown as jest.Mocked<AccountStore>;
   const tokenStore: TokenStore = {
     get: jest.fn().mockResolvedValue({
@@ -95,7 +95,7 @@ const setup = (account: Account | null = connectedAccount()) => {
       refreshToken: 'refresh-token',
       refreshTokenExpiresAt: null,
     }),
-    save: jest.fn(),
+    replace: jest.fn(),
   };
   const ebay = createEbayGateway({
     clients: createEbayClientFactory({
@@ -245,6 +245,9 @@ describe('GET /accounts/:id/listings', () => {
         // Then
         expect(res.status).toBe(400);
         expect(res.body.error.code).toBe('VALIDATION_ERROR');
+        expect(res.body.error.details.issues).toEqual([
+          { path: expect.any(String), message: expect.any(String) },
+        ]);
         expect(page.ebayRequest.post).not.toHaveBeenCalled();
       },
     );

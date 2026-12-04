@@ -71,7 +71,7 @@ curl http://localhost:3000/accounts -H "Authorization: Bearer $GATEWAY_API_KEY"
 |---|---|
 | `GET /health` | Santé du serveur (publique) |
 | `POST /accounts` | Crée un compte, renvoie l'URL d'autorisation eBay |
-| `GET /accounts` | Liste des comptes |
+| `GET /accounts` | Comptes paginés : `?page=1&pageSize=25` (1 à 100) → `{ items, page, pageSize, total }` ; paramètre invalide → `400 VALIDATION_ERROR` |
 | `GET /accounts/:id` | Un compte, avec l'expiration de son refresh token |
 | `PATCH /accounts/:id` | Renomme un compte (`{ "label": "..." }`) |
 | `DELETE /accounts/:id` | Supprime un compte et ses tokens |

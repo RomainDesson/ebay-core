@@ -21,8 +21,8 @@ export function accountsRouter(
 
   router.get(
     '/accounts',
-    asyncHandler(async (_req, res) => {
-      res.json({ accounts: await accountService.listAccounts() });
+    asyncHandler(async (req, res) => {
+      res.json(await accountService.listAccounts(req.query));
     }),
   );
 

@@ -107,12 +107,12 @@ const setup = ({ sandbox = true, found = ACCOUNT as Account | null } = {}) => {
       refreshToken: 'refresh-token',
       refreshTokenExpiresAt: null,
     }),
-    save: jest.fn(),
+    replace: jest.fn().mockResolvedValue(true),
   };
   const clients = createEbayClientFactory({
     config: { ...config, sandbox },
     tokenStore,
-    accountStore: { get: jest.fn().mockResolvedValue(found), setStatus: jest.fn() },
+    accountStore: { get: jest.fn().mockResolvedValue(found), markNeedsReauth: jest.fn() },
     request,
     now: () => NOW,
   });
@@ -278,8 +278,9 @@ describe('createEbayGateway', () => {
       // Then
       expect(identity.ebayUserId).toBe('ebay-user-1');
       expect(request.postForm).toHaveBeenCalledTimes(1);
-      expect(tokenStore.save).toHaveBeenCalledWith(
+      expect(tokenStore.replace).toHaveBeenCalledWith(
         ACCOUNT_ID,
+        'access-token',
         expect.objectContaining({ accessToken: 'new-access-token' }),
       );
       expect(request.get).toHaveBeenCalledTimes(2);
@@ -597,8 +598,9 @@ describe('createEbayGateway', () => {
         expect(page.total).toBe(1);
         expect(page.items).toHaveLength(1);
         expect(request.postForm).toHaveBeenCalledTimes(1);
-        expect(tokenStore.save).toHaveBeenCalledWith(
+        expect(tokenStore.replace).toHaveBeenCalledWith(
           ACCOUNT_ID,
+          'access-token',
           expect.objectContaining({ accessToken: 'new-access-token' }),
         );
         expect(request.post).toHaveBeenCalledTimes(2);
