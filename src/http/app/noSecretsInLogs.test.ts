@@ -114,6 +114,7 @@ const makeAccountStore = (): AccountStore => ({
   rename: jest.fn(),
   delete: jest.fn(),
   connect: jest.fn(),
+  requestReauth: jest.fn(),
 });
 
 const stateSigner = createOAuthStateSigner('SECRET_STATE_KEY_MARKER_0123456789abcdef');

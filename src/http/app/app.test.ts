@@ -310,6 +310,7 @@ describe('createApp', () => {
           setStatus: jest.fn(),
           create: jest.fn(),
           connect: jest.fn(),
+          requestReauth: jest.fn(),
           get: jest.fn().mockResolvedValue(leaky),
           list: jest.fn().mockResolvedValue([leaky]),
           getDetails: jest.fn().mockResolvedValue(leaky),

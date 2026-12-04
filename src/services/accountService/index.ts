@@ -89,7 +89,7 @@ export class AccountService {
    * identity, then connects the account in one write. Nothing is stored if any step fails.
    */
   async completeAuthorization({ code, state, error }: AuthorizationCallback): Promise<Account> {
-    const { accountStore, oauthClient, stateSigner } = this.deps;
+    const { accountStore, oauthClient, stateSigner, scopes } = this.deps;
     if (error === 'access_denied') {
       throw new AppError(
         'EBAY_AUTH_REQUIRED',
@@ -108,7 +108,7 @@ export class AccountService {
     const tokens = await oauthClient.exchangeCode(code);
     const ebayUserId = await oauthClient.fetchUserId(tokens.accessToken);
     try {
-      return await accountStore.connect(accountId, { tokens, ebayUserId });
+      return await accountStore.connect(accountId, { tokens, ebayUserId, scopes });
     } catch (connectError) {
       if (connectError instanceof AccountNotConnectableError) {
         throw new AppError('ACCOUNT_ALREADY_CONNECTED', 'Account is already connected');
@@ -150,13 +150,16 @@ export class AccountService {
   }
 
   /**
-   * New authorization URL (state signed for this account), e.g. for a NEEDS_REAUTH account.
-   * NOT_FOUND for an unknown or malformed id, ACCOUNT_ALREADY_CONNECTED for a connected one.
+   * New authorization URL (state signed for this account), e.g. for a NEEDS_REAUTH account. A
+   * CONNECTED account lacking a scope moves to NEEDS_REAUTH first (same seller then required).
+   * NOT_FOUND for an unknown or malformed id, ACCOUNT_ALREADY_CONNECTED for a connected account
+   * with every scope.
    */
   async reauthorizeAccount(accountId: string): Promise<{ authUrl: string }> {
-    const account = await this.deps.accountStore.get(parseAccountId(accountId));
+    const { accountStore, scopes } = this.deps;
+    const account = await accountStore.get(parseAccountId(accountId));
     if (!account) throw accountNotFound();
-    if (account.status === 'CONNECTED') {
+    if (account.status === 'CONNECTED' && !(await accountStore.requestReauth(account.id, scopes))) {
       throw new AppError('ACCOUNT_ALREADY_CONNECTED', 'Account is already connected');
     }
     return { authUrl: this.authorizationUrl(account.id) };

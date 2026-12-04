@@ -22,7 +22,7 @@ export interface EbayGatewayDependencies {
 
 export function createEbayGateway({ clients }: EbayGatewayDependencies): EbayGateway {
   return {
-    forAccount: (accountId) => clients.forAccount(accountId),
+    forAccount: (accountId, options) => clients.forAccount(accountId, options),
 
     async getSellerIdentity(accountId) {
       const user = await fetchEbayUser(await clients.forAccount(accountId));

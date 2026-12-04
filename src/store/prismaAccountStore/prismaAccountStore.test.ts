@@ -42,6 +42,7 @@ const createFakePrisma = () => {
       findUniqueOrThrow: jest.fn().mockResolvedValue({ id: 'linked-id' }),
       findMany: jest.fn().mockResolvedValue([accountRow()]),
       deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
   };
   return { fake, prisma: fake as unknown as AccountPrisma };
@@ -201,6 +202,7 @@ describe('PrismaAccountStore', () => {
       const account = await new PrismaAccountStore(prisma, cipher).connect(ACCOUNT_ID, {
         tokens,
         ebayUserId: 'ebay-user-1',
+        scopes: SCOPES,
       });
 
       expect(fake.account.update).toHaveBeenCalledTimes(1);
@@ -216,6 +218,8 @@ describe('PrismaAccountStore', () => {
       });
       expect(args.data.status).toBe('CONNECTED');
       expect(args.data.ebayUserId).toBe('ebay-user-1');
+      // The scopes asked by the authorization URL replace the ones stored at creation.
+      expect(args.data.scopes).toEqual(SCOPES);
       const { create, update } = args.data.token.upsert;
       expect(create).toEqual(update);
       expect(create).toMatchObject({
@@ -233,7 +237,11 @@ describe('PrismaAccountStore', () => {
       fake.account.update.mockRejectedValue(new Error('MARKER-REFRESH'));
 
       const error = await rejectionOf(
-        new PrismaAccountStore(prisma, cipher).connect(ACCOUNT_ID, { tokens, ebayUserId: 'u' }),
+        new PrismaAccountStore(prisma, cipher).connect(ACCOUNT_ID, {
+          tokens,
+          ebayUserId: 'u',
+          scopes: SCOPES,
+        }),
       );
 
       expect(error).toBeInstanceOf(StoreError);
@@ -252,7 +260,11 @@ describe('PrismaAccountStore', () => {
       );
 
       const error = await rejectionOf(
-        new PrismaAccountStore(prisma, cipher).connect(ACCOUNT_ID, { tokens, ebayUserId: 'u' }),
+        new PrismaAccountStore(prisma, cipher).connect(ACCOUNT_ID, {
+          tokens,
+          ebayUserId: 'u',
+          scopes: SCOPES,
+        }),
       );
 
       expect(error).toBeInstanceOf(AccountNotConnectableError);
@@ -271,7 +283,11 @@ describe('PrismaAccountStore', () => {
       fake.account.findUnique.mockResolvedValue(null);
 
       const error = await rejectionOf(
-        new PrismaAccountStore(prisma, cipher).connect(ACCOUNT_ID, { tokens, ebayUserId: 'u' }),
+        new PrismaAccountStore(prisma, cipher).connect(ACCOUNT_ID, {
+          tokens,
+          ebayUserId: 'u',
+          scopes: SCOPES,
+        }),
       );
 
       expect(error).toBeInstanceOf(AccountNotConnectableError);
@@ -286,7 +302,11 @@ describe('PrismaAccountStore', () => {
       });
 
       const error = await rejectionOf(
-        new PrismaAccountStore(prisma, cipher).connect(ACCOUNT_ID, { tokens, ebayUserId: 'u' }),
+        new PrismaAccountStore(prisma, cipher).connect(ACCOUNT_ID, {
+          tokens,
+          ebayUserId: 'u',
+          scopes: SCOPES,
+        }),
       );
 
       expect(error).toBeInstanceOf(EbayAccountMismatchError);
@@ -304,7 +324,11 @@ describe('PrismaAccountStore', () => {
       fake.account.findUniqueOrThrow.mockResolvedValue({ id: 'linked-id' });
 
       const error = await rejectionOf(
-        new PrismaAccountStore(prisma, cipher).connect(ACCOUNT_ID, { tokens, ebayUserId: 'u' }),
+        new PrismaAccountStore(prisma, cipher).connect(ACCOUNT_ID, {
+          tokens,
+          ebayUserId: 'u',
+          scopes: SCOPES,
+        }),
       );
 
       expect(fake.account.findUniqueOrThrow).toHaveBeenCalledWith({
@@ -330,7 +354,11 @@ describe('PrismaAccountStore', () => {
       fake.account.findUniqueOrThrow.mockRejectedValue(new Error(SECRET));
 
       const error = await rejectionOf(
-        new PrismaAccountStore(prisma, cipher).connect(ACCOUNT_ID, { tokens, ebayUserId: 'u' }),
+        new PrismaAccountStore(prisma, cipher).connect(ACCOUNT_ID, {
+          tokens,
+          ebayUserId: 'u',
+          scopes: SCOPES,
+        }),
       );
 
       expect(error).toBeInstanceOf(StoreError);
@@ -343,7 +371,11 @@ describe('PrismaAccountStore', () => {
       fake.account.findUnique.mockRejectedValue(new Error(SECRET));
 
       const error = await rejectionOf(
-        new PrismaAccountStore(prisma, cipher).connect(ACCOUNT_ID, { tokens, ebayUserId: 'u' }),
+        new PrismaAccountStore(prisma, cipher).connect(ACCOUNT_ID, {
+          tokens,
+          ebayUserId: 'u',
+          scopes: SCOPES,
+        }),
       );
 
       expect(error).toBeInstanceOf(StoreError);
@@ -492,6 +524,64 @@ describe('PrismaAccountStore', () => {
       const error = await rejectionOf(new PrismaAccountStore(prisma, cipher).delete(ACCOUNT_ID));
 
       expect(error).toBeInstanceOf(StoreError);
+    });
+  });
+
+  describe('requestReauth', () => {
+    const REQUIRED = ['https://api.ebay.com/oauth/api_scope/sell.fulfillment'];
+
+    it('should move a CONNECTED account lacking a required scope to NEEDS_REAUTH in one write', async () => {
+      // Given
+      const { fake, prisma } = createFakePrisma();
+
+      // When
+      const changed = await new PrismaAccountStore(prisma, cipher).requestReauth(
+        ACCOUNT_ID,
+        REQUIRED,
+      );
+
+      // Then
+      expect(changed).toBe(true);
+      expect(fake.account.updateMany).toHaveBeenCalledTimes(1);
+      expect(fake.account.updateMany).toHaveBeenCalledWith({
+        where: {
+          id: ACCOUNT_ID,
+          status: 'CONNECTED',
+          NOT: { scopes: { hasEvery: REQUIRED } },
+        },
+        data: { status: 'NEEDS_REAUTH' },
+      });
+    });
+
+    it('should return false when the account already has every required scope', async () => {
+      // Given
+      const { fake, prisma } = createFakePrisma();
+      fake.account.updateMany.mockResolvedValue({ count: 0 });
+
+      // When
+      const changed = await new PrismaAccountStore(prisma, cipher).requestReauth(
+        ACCOUNT_ID,
+        REQUIRED,
+      );
+
+      // Then
+      expect(changed).toBe(false);
+    });
+
+    it('should reject with a redacted StoreError when prisma rejects', async () => {
+      // Given
+      const { fake, prisma } = createFakePrisma();
+      fake.account.updateMany.mockRejectedValue(new Error(SECRET));
+
+      // When
+      const error = await rejectionOf(
+        new PrismaAccountStore(prisma, cipher).requestReauth(ACCOUNT_ID, REQUIRED),
+      );
+
+      // Then
+      expect(error).toBeInstanceOf(StoreError);
+      expect(error.message).toContain('request reauth');
+      expect(String(error.stack)).not.toContain(SECRET);
     });
   });
 });

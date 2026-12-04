@@ -116,6 +116,23 @@ export class PrismaAccountStore implements AccountStore {
     }
   }
 
+  /** The scope filter is part of the update: no read-then-write race with a reconnection. */
+  async requestReauth(accountId: string, requiredScopes: string[]): Promise<boolean> {
+    try {
+      const { count } = await this.prisma.account.updateMany({
+        where: {
+          id: accountId,
+          status: 'CONNECTED',
+          NOT: { scopes: { hasEvery: requiredScopes } },
+        },
+        data: { status: 'NEEDS_REAUTH' },
+      });
+      return count > 0;
+    } catch (error) {
+      throw toStoreError('request reauth', error);
+    }
+  }
+
   /**
    * One update with a nested token upsert: Prisma runs nested writes in a single transaction. The
    * status and seller filters are part of that update, so a replayed state can never overwrite a
@@ -124,7 +141,7 @@ export class PrismaAccountStore implements AccountStore {
    */
   async connect(
     accountId: string,
-    { tokens, ebayUserId }: { tokens: AccountTokens; ebayUserId: string },
+    { tokens, ebayUserId, scopes }: { tokens: AccountTokens; ebayUserId: string; scopes: string[] },
   ): Promise<Account> {
     const token = toTokenRow(this.cipher, accountId, tokens);
     try {
@@ -140,6 +157,8 @@ export class PrismaAccountStore implements AccountStore {
         data: {
           status: 'CONNECTED',
           ebayUserId,
+          // A refresh asks for the stored scopes: keep those the seller just granted.
+          scopes,
           token: { upsert: { create: token, update: token } },
         },
       });
