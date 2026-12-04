@@ -5,17 +5,10 @@
 | # | Ticket | Type | Bloqué par | Statut |
 |---|---|---|---|---|
 | 01 | [Annonces actives paginées](01-annonces-actives.md) | AFK | phases 1-3 | Fait |
-<<<<<<< HEAD
 | 02 | [Détail d'une annonce](02-detail-annonce.md) | AFK | 01 | À faire : [#1](https://github.com/RomainDesson/ebay-core/issues/1) |
-| 03 | [Scope des commandes et reconnexion d'un compte connecté](03-scope-commandes.md) | AFK | phases 1-3 | En revue |
+| 03 | [Scope des commandes et reconnexion d'un compte connecté](03-scope-commandes.md) | AFK | phases 1-3 | Fait |
 | 04 | [Liste des commandes paginée](04-liste-commandes.md) | AFK | 01, 03 | À faire : [#2](https://github.com/RomainDesson/ebay-core/issues/2) |
 | 05 | [Détail d'une commande](05-detail-commande.md) | AFK | 04 | À faire : [#3](https://github.com/RomainDesson/ebay-core/issues/3) |
-=======
-| 02 | [Détail d'une annonce](02-detail-annonce.md) | AFK | 01 | À faire |
-| 03 | [Scope des commandes et reconnexion d'un compte connecté](03-scope-commandes.md) | AFK | phases 1-3 | Fait |
-| 04 | [Liste des commandes paginée](04-liste-commandes.md) | AFK | 01, 03 | À faire |
-| 05 | [Détail d'une commande](05-detail-commande.md) | AFK | 04 | À faire |
->>>>>>> origin/main
 | 06 | [Refresh forcé sur un 401 eBay](06-refresh-force-401.md) | AFK | phases 1-3 | Fait |
 | 07 | [Recette sandbox et documentation](07-recette-sandbox.md) | HITL | 01 à 06 | À faire : [#12](https://github.com/RomainDesson/ebay-core/issues/12) |
 
