@@ -57,7 +57,7 @@ const signer = createOAuthStateSigner('test-oauth-state-secret-0123456789abcdef'
 
 const setup = () => {
   const accountStore: jest.Mocked<AccountStore> = {
-    setStatus: jest.fn(),
+    markNeedsReauth: jest.fn(),
     create: jest.fn().mockResolvedValue(account()),
     get: jest.fn().mockResolvedValue(account()),
     list: jest.fn().mockResolvedValue([]),
@@ -388,7 +388,7 @@ describe('AccountService', () => {
       // Then
       expect(error.code).toBe('ACCOUNT_ALREADY_CONNECTED');
       expect(accountStore.requestReauth).toHaveBeenCalledWith(ACCOUNT_ID, SCOPES);
-      expect(accountStore.setStatus).not.toHaveBeenCalled();
+      expect(accountStore.markNeedsReauth).not.toHaveBeenCalled();
       expect(oauthClient.authorizationUrl).not.toHaveBeenCalled();
     });
 
@@ -469,7 +469,7 @@ describe('AccountService', () => {
       expect(error.message).toMatch(/denied/i);
       expect(oauthClient.exchangeCode).not.toHaveBeenCalled();
       expect(accountStore.connect).not.toHaveBeenCalled();
-      expect(accountStore.setStatus).not.toHaveBeenCalled();
+      expect(accountStore.markNeedsReauth).not.toHaveBeenCalled();
     });
 
     it('should report any other eBay error without echoing it', async () => {

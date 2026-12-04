@@ -263,11 +263,11 @@ const makeStack = (failure: Failure = 'none') => {
     delete: answer(true),
     connect: answer(STORED_ACCOUNT),
     requestReauth: answer(true),
-    setStatus: answer(undefined),
+    markNeedsReauth: answer(true),
   };
   const tokenStore: jest.Mocked<TokenStore> = {
     get: answer(STORED_TOKENS),
-    save: answer(undefined),
+    replace: answer(true),
   };
   const ebayRequest = makeEbayRequest(failure);
   const ebay = createEbayGateway({

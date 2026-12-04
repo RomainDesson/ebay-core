@@ -77,7 +77,7 @@ const setup = (account: Account | null = connectedAccount()) => {
   const ebayRequest = fakeHttp as typeof fakeHttp & EbayHttpRequest;
   const accountStore = {
     get: jest.fn().mockResolvedValue(account),
-    setStatus: jest.fn(),
+    markNeedsReauth: jest.fn(),
   } as unknown as jest.Mocked<AccountStore>;
   const tokenStore: TokenStore = {
     get: jest.fn().mockResolvedValue({
@@ -86,7 +86,7 @@ const setup = (account: Account | null = connectedAccount()) => {
       refreshToken: 'refresh-token',
       refreshTokenExpiresAt: null,
     }),
-    save: jest.fn(),
+    replace: jest.fn(),
   };
   const ebay = createEbayGateway({
     clients: createEbayClientFactory({

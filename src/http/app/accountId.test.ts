@@ -49,12 +49,12 @@ class AccountsPage {
       get: jest.fn().mockResolvedValue(null),
       getDetails: jest.fn().mockResolvedValue(null),
       list: jest.fn().mockResolvedValue(accounts),
-      setStatus: jest.fn(),
+      markNeedsReauth: jest.fn(),
       rename: jest.fn(),
       delete: jest.fn(),
       requestReauth: jest.fn(),
     } as unknown as jest.Mocked<AccountStore>;
-    this.tokenStore = { get: jest.fn(), save: jest.fn() } as jest.Mocked<TokenStore>;
+    this.tokenStore = { get: jest.fn(), replace: jest.fn() } as jest.Mocked<TokenStore>;
     const ebay = createEbayGateway({
       clients: createEbayClientFactory({
         config: EBAY_CONFIG,
