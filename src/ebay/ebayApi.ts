@@ -5,6 +5,7 @@ import type { EbayConfig } from '../config/env';
 import { AppError } from '../errors';
 import { fromEbayError } from './ebayErrors';
 import { EBAY_SCOPES } from './scopes';
+import { tradingSiteId } from './tradingSites';
 
 /** HTTP layer used by ebay-api; injectable so tests never reach eBay. */
 export type EbayHttpRequest = IEBayApiRequest;
@@ -34,6 +35,8 @@ export function createEbayApi(
       ruName: config.ruName,
       sandbox: config.sandbox,
       marketplaceId: marketplaceId as MarketplaceId,
+      // Explicit undefined replaces ebay-api's EBAY_US default: unknown sites are refused.
+      siteId: tradingSiteId(marketplaceId),
       scope: scopes,
       autoRefreshToken: false,
     },

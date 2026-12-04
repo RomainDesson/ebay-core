@@ -12,6 +12,7 @@ import {
 } from '../../ebay';
 import { AppError, createLogSerializer, toLogSafe } from '../../errors';
 import { AccountService } from '../../services/accountService';
+import { ListingService } from '../../services/listingService';
 import { createOAuthStateSigner } from '../../services/oauthState';
 import type { Account, AccountStore } from '../../store/accountStore';
 import type { TokenStore } from '../../store/tokenStore';
@@ -198,6 +199,24 @@ const STORED_TOKENS = {
 };
 
 /** Fake HTTP layer under ebay-api: the real eBay layer runs, nothing reaches eBay. */
+/** Trading GetMyeBaySelling answer: one active listing. */
+const TRADING_LISTINGS_XML = `<?xml version="1.0" encoding="UTF-8"?>
+<GetMyeBaySellingResponse xmlns="urn:ebay:apis:eBLBaseComponents">
+  <Ack>Success</Ack>
+  <ActiveList>
+    <ItemArray>
+      <Item>
+        <ItemID>110553212345</ItemID>
+        <Title>Vintage lamp</Title>
+        <QuantityAvailable>2</QuantityAvailable>
+        <SellingStatus><CurrentPrice currencyID="EUR">12.50</CurrentPrice><QuantitySold>1</QuantitySold></SellingStatus>
+        <ListingDetails><ViewItemURL>https://www.ebay.fr/itm/110553212345</ViewItemURL></ListingDetails>
+      </Item>
+    </ItemArray>
+    <PaginationResult><TotalNumberOfEntries>1</TotalNumberOfEntries></PaginationResult>
+  </ActiveList>
+</GetMyeBaySellingResponse>`;
+
 const makeEbayRequest = (failure: Failure) => {
   const fail = () =>
     Promise.reject(failure === 'raw-error' ? rawErrorWithSecrets() : axiosErrorWithSecrets());
@@ -212,7 +231,7 @@ const makeEbayRequest = (failure: Failure) => {
       registrationMarketplaceId: 'EBAY_FR',
       email: ACCESS_TOKEN,
     }),
-    post: jest.fn().mockImplementation(fail),
+    post: answer(TRADING_LISTINGS_XML),
     postForm: answer({
       access_token: ACCESS_TOKEN,
       refresh_token: REFRESH_TOKEN,
@@ -251,23 +270,24 @@ const makeStack = (failure: Failure = 'none') => {
     save: answer(undefined),
   };
   const ebayRequest = makeEbayRequest(failure);
+  const ebay = createEbayGateway({
+    clients: createEbayClientFactory({
+      config: EBAY_CONFIG,
+      tokenStore,
+      accountStore,
+      request: ebayRequest,
+    }),
+  });
   const accountService = new AccountService({
     accountStore,
-    ebay: createEbayGateway({
-      clients: createEbayClientFactory({
-        config: EBAY_CONFIG,
-        tokenStore,
-        accountStore,
-        request: ebayRequest,
-      }),
-    }),
+    ebay,
     oauthClient: createEbayOAuthClient(EBAY_CONFIG, ebayRequest),
     stateSigner,
     marketplaceId: EBAY_CONFIG.marketplaceId,
     scopes: ['scope-a'],
   });
   const app = createApp({
-    services: { accountService },
+    services: { accountService, listingService: new ListingService({ ebay }) },
     http: HTTP,
     logSerializer: createLogSerializer([redactEbayError]),
   });

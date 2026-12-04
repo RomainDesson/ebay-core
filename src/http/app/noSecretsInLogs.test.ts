@@ -11,6 +11,7 @@ import {
 } from '../../ebay';
 import { createLogSerializer } from '../../errors';
 import { AccountService } from '../../services/accountService';
+import { ListingService } from '../../services/listingService';
 import { createOAuthStateSigner } from '../../services/oauthState';
 import type { AccountStore } from '../../store/accountStore';
 import type { TokenStore } from '../../store/tokenStore';
@@ -150,7 +151,7 @@ const makeApp = async (accessTokenExpiresAt: Date | null) => {
     scopes: [],
   });
   const app = createApp({
-    services: { accountService },
+    services: { accountService, listingService: new ListingService({ ebay }) },
     http: {
       apiKey: API_KEY,
       rateLimit: { windowMs: 60_000, max: 1000, publicMax: 1000 },

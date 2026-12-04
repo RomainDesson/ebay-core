@@ -38,6 +38,16 @@ export interface EbayClientFactory {
    * lacking a required scope: its status is left unchanged).
    */
   forAccount(accountId: string, options?: ForAccountOptions): Promise<EbayApiClient>;
+  /**
+   * Runs `call` with a client for the account. When eBay answers 401 on an access token not yet
+   * expired, forces one refresh (same per-account lock) and replays `call` once; a second 401
+   * gives EBAY_AUTH_EXPIRED. Errors are translated like `fromEbayError`.
+   */
+  withAccount<T>(
+    accountId: string,
+    call: (client: EbayApiClient) => Promise<T>,
+    options?: ForAccountOptions,
+  ): Promise<T>;
 }
 
 const authRequired = (cause?: unknown) =>
@@ -84,10 +94,13 @@ export function createEbayClientFactory({
     return tokens;
   };
 
-  const refresh = async (account: Account): Promise<AccountTokens> => {
+  /** `rejected`: the access token eBay answered 401 to; refreshes unless storage already moved on. */
+  const refresh = async (account: Account, rejected?: string): Promise<AccountTokens> => {
     // Re-read under the lock: a refresh that just ended may already have saved fresh tokens.
     const current = await readTokens(account.id);
-    if (!isExpired(current)) return current;
+    if (rejected === undefined ? !isExpired(current) : current.accessToken !== rejected) {
+      return current;
+    }
 
     let data: unknown;
     try {
@@ -119,30 +132,53 @@ export function createEbayClientFactory({
     return refreshed;
   };
 
-  const refreshOnce = (account: Account): Promise<AccountTokens> => {
+  const refreshOnce = (account: Account, rejected?: string): Promise<AccountTokens> => {
     const inFlight = refreshes.get(account.id);
     if (inFlight) return inFlight;
-    const pending = refresh(account).finally(() => refreshes.delete(account.id));
+    const pending = refresh(account, rejected).finally(() => refreshes.delete(account.id));
     refreshes.set(account.id, pending);
     return pending;
   };
 
-  return {
-    async forAccount(accountId, { requiredScopes = [] } = {}) {
-      if (!UUID.test(accountId)) throw new AppError('NOT_FOUND', 'Account not found');
-      const account = await accountStore.get(accountId);
-      if (!account) throw new AppError('NOT_FOUND', 'Account not found');
-      if (account.status !== 'CONNECTED') throw authRequired();
-      if (!requiredScopes.every((scope) => account.scopes.includes(scope))) {
-        throw new AppError(
-          'EBAY_AUTH_REQUIRED',
-          `The account lacks an eBay scope: reconnect it with POST /accounts/${accountId}/reauth`,
-        );
-      }
+  const load = async (accountId: string, { requiredScopes = [] }: ForAccountOptions = {}) => {
+    if (!UUID.test(accountId)) throw new AppError('NOT_FOUND', 'Account not found');
+    const account = await accountStore.get(accountId);
+    if (!account) throw new AppError('NOT_FOUND', 'Account not found');
+    if (account.status !== 'CONNECTED') throw authRequired();
+    // Before any token read or eBay call; the status is left unchanged (listings keep working).
+    if (!requiredScopes.every((scope) => account.scopes.includes(scope))) {
+      throw new AppError(
+        'EBAY_AUTH_REQUIRED',
+        `The account lacks an eBay scope: reconnect it with POST /accounts/${accountId}/reauth`,
+      );
+    }
 
-      let tokens = await readTokens(accountId);
-      if (isExpired(tokens)) tokens = await refreshOnce(account);
+    let tokens = await readTokens(accountId);
+    if (isExpired(tokens)) tokens = await refreshOnce(account);
+    return { account, tokens };
+  };
+
+  return {
+    async forAccount(accountId, options) {
+      const { account, tokens } = await load(accountId, options);
       return clientFor(account, tokens);
+    },
+
+    async withAccount(accountId, call, options) {
+      const { account, tokens } = await load(accountId, options);
+      try {
+        return await call(clientFor(account, tokens));
+      } catch (error) {
+        const translated = fromEbayError(error);
+        if (translated.code !== 'EBAY_AUTH_EXPIRED') throw translated;
+        // One forced refresh, one replay: a second 401 is final.
+        const fresh = await refreshOnce(account, tokens.accessToken);
+        try {
+          return await call(clientFor(account, fresh));
+        } catch (retryError) {
+          throw fromEbayError(retryError);
+        }
+      }
     },
   };
 }

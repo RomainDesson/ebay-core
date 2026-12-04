@@ -6,7 +6,7 @@ import { AppError } from '../../errors';
 import { AccountService } from '../../services/accountService';
 import { createOAuthStateSigner } from '../../services/oauthState';
 import type { AccountDetails, AccountStore } from '../../store/accountStore';
-import type { AccountServicePort } from '../routes/types';
+import type { AccountServicePort, ListingServicePort } from '../routes/types';
 import { createApp, PUBLIC_ROUTES } from '.';
 
 type HttpConfig = AppConfig['http'];
@@ -60,10 +60,15 @@ const makeAccountService = (): jest.Mocked<AccountServicePort> => ({
 });
 
 /** Builds the app with a generous rate limit unless `http` is given. */
+const makeListingService = (): jest.Mocked<ListingServicePort> => ({
+  listListings: jest.fn(),
+});
+
 const makeApp = (
   http: HttpConfig = HTTP,
   accountService: AccountServicePort = makeAccountService(),
-) => createApp({ services: { accountService }, http });
+  listingService: ListingServicePort = makeListingService(),
+) => createApp({ services: { accountService, listingService }, http });
 
 describe('createApp', () => {
   beforeEach(() => {
@@ -404,30 +409,37 @@ describe('createApp', () => {
   });
 
   describe('GET /accounts/:id/listings', () => {
-    it('should answer 501 NOT_IMPLEMENTED in the unified format, without calling any service', async () => {
-      const accountService = makeAccountService();
+    it('should return the page given by the listing service, with the id and the raw query', async () => {
+      // Given
+      const listingService = makeListingService();
+      const page = { items: [], page: 2, pageSize: 10, total: 0 };
+      listingService.listListings.mockResolvedValue(page);
 
-      const res = await request(makeApp(HTTP, accountService))
-        .get(`/accounts/${ACCOUNT.id}/listings`)
+      // When
+      const res = await request(makeApp(HTTP, makeAccountService(), listingService))
+        .get(`/accounts/${ACCOUNT.id}/listings?status=active&page=2&pageSize=10`)
         .set(AUTH);
 
-      expect(res.status).toBe(501);
-      expect(res.body).toEqual({ error: { code: 'NOT_IMPLEMENTED', message: expect.any(String) } });
-      for (const method of Object.values(accountService)) expect(method).not.toHaveBeenCalled();
-    });
-
-    it('should answer 501 whatever the account id', async () => {
-      const res = await request(makeApp()).get('/accounts/unknown/listings').set(AUTH);
-
-      expect(res.status).toBe(501);
-      expect(res.body.error.code).toBe('NOT_IMPLEMENTED');
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual(page);
+      expect(listingService.listListings).toHaveBeenCalledWith(ACCOUNT.id, {
+        status: 'active',
+        page: '2',
+        pageSize: '10',
+      });
     });
 
     it('should require the gateway key', async () => {
-      const res = await request(makeApp()).get(`/accounts/${ACCOUNT.id}/listings`);
+      const listingService = makeListingService();
+
+      const res = await request(makeApp(HTTP, makeAccountService(), listingService)).get(
+        `/accounts/${ACCOUNT.id}/listings`,
+      );
 
       expect(res.status).toBe(401);
       expect(res.body.error.code).toBe('UNAUTHORIZED');
+      expect(listingService.listListings).not.toHaveBeenCalled();
     });
   });
 
@@ -687,7 +699,7 @@ describe('createApp', () => {
 
     it('should use the key given to createApp', async () => {
       const app = createApp({
-        services: { accountService: makeAccountService() },
+        services: { accountService: makeAccountService(), listingService: makeListingService() },
         http: { ...HTTP, apiKey: 'z'.repeat(32) },
       });
 
@@ -876,7 +888,7 @@ describe('createApp', () => {
       const accountService = makeAccountService();
       accountService.listAccounts.mockRejectedValue(failure);
       const app = createApp({
-        services: { accountService },
+        services: { accountService, listingService: makeListingService() },
         http: HTTP,
         logSerializer,
       });

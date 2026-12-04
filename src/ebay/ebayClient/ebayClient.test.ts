@@ -3,7 +3,7 @@ import type { EbayConfig } from '../../config/env';
 import { AppError } from '../../errors';
 import type { Account, AccountStore } from '../../store/accountStore';
 import { type AccountTokens, type TokenStore, UnreadableTokenError } from '../../store/tokenStore';
-import type { EbayHttpRequest } from '../ebayApi';
+import { type EbayApiClient, type EbayHttpRequest, fetchEbayUser } from '../ebayApi';
 import { createEbayClientFactory } from '.';
 
 const config: EbayConfig = {
@@ -162,6 +162,26 @@ describe('createEbayClientFactory().forAccount', () => {
       expect(error.code).toBe('EBAY_AUTH_REQUIRED');
       expect(request.postForm).not.toHaveBeenCalled();
       expect(tokenStore.save).not.toHaveBeenCalled();
+    });
+
+    it('should reject withAccount on a CONNECTED account lacking a scope, without calling anything', async () => {
+      // Given
+      const { factory, tokenStore, accountStore, request } = setup();
+      const call = jest.fn();
+
+      // When
+      const error = await rejectionOf(
+        factory.withAccount(ACCOUNT_ID, call, { requiredScopes: REQUIRED }),
+      );
+
+      // Then
+      expect(error.code).toBe('EBAY_AUTH_REQUIRED');
+      expect(error.message).toContain('/reauth');
+      expect(call).not.toHaveBeenCalled();
+      expect(tokenStore.get).not.toHaveBeenCalled();
+      expect(accountStore.setStatus).not.toHaveBeenCalled();
+      expect(request.get).not.toHaveBeenCalled();
+      expect(request.postForm).not.toHaveBeenCalled();
     });
 
     it('should return a client when the account has every required scope', async () => {
@@ -519,6 +539,213 @@ describe('createEbayClientFactory().forAccount', () => {
       await Promise.all([factory.forAccount(ACCOUNT_ID), factory.forAccount(OTHER_ACCOUNT_ID)]);
 
       expect(request.postForm).toHaveBeenCalledTimes(2);
+    });
+  });
+});
+
+describe('createEbayClientFactory().withAccount', () => {
+  const USER = { userId: 'ebay-user-1', username: 'seller' };
+  const getUser = (client: EbayApiClient) => client.commerce.identity.getUser();
+
+  const unauthorized = () => tokenEndpointError(401, { errors: [{ errorId: 1001 }] });
+
+  const bearerOf = (request: ReturnType<typeof fakeRequest>, call: number) =>
+    request.get.mock.calls[call][1].headers.Authorization;
+
+  /** eBay answers 401 to the old access token and succeeds with any other one. */
+  const rejectOldToken = (request: ReturnType<typeof fakeRequest>) =>
+    request.get.mockImplementation(async (_url: string, options) =>
+      options.headers.Authorization === 'Bearer old-access'
+        ? Promise.reject(unauthorized())
+        : { data: USER },
+    );
+
+  describe('without a 401', () => {
+    it('should return the result of the call made with a client using the stored access token', async () => {
+      // Given
+      const { factory, request, tokenStore } = setup();
+      request.get.mockResolvedValue({ data: USER });
+
+      // When
+      const result = await factory.withAccount(ACCOUNT_ID, getUser);
+
+      // Then
+      expect(result).toEqual(USER);
+      expect(bearerOf(request, 0)).toBe('Bearer old-access');
+      expect(request.postForm).not.toHaveBeenCalled();
+      expect(tokenStore.save).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('a 401 on a still valid access token', () => {
+    it.each([
+      ['a raw eBay error', getUser],
+      ['an error already translated by the call', fetchEbayUser],
+    ])('should refresh once and replay the call once (%s)', async (_label, call) => {
+      // Given
+      const { factory, request, tokenStore } = setup();
+      rejectOldToken(request);
+      request.postForm.mockResolvedValue(refreshed());
+
+      // When
+      const result = await factory.withAccount(ACCOUNT_ID, call);
+
+      // Then
+      expect(result).toMatchObject({ userId: 'ebay-user-1' });
+      expect(request.postForm).toHaveBeenCalledTimes(1);
+      expect(tokenStore.save).toHaveBeenCalledTimes(1);
+      expect(tokenStore.save).toHaveBeenCalledWith(
+        ACCOUNT_ID,
+        expect.objectContaining({ accessToken: 'new-access' }),
+      );
+      expect(request.get).toHaveBeenCalledTimes(2);
+      expect(bearerOf(request, 0)).toBe('Bearer old-access');
+      expect(bearerOf(request, 1)).toBe('Bearer new-access');
+    });
+
+    it.each([
+      ['a raw eBay error', getUser],
+      ['an error already translated by the call', fetchEbayUser],
+    ])(
+      'should answer EBAY_AUTH_EXPIRED after a second 401, without looping (%s)',
+      async (_label, call) => {
+        // Given
+        const { factory, request } = setup();
+        request.get.mockRejectedValue(unauthorized());
+        request.postForm.mockResolvedValue(refreshed());
+
+        // When
+        const error = await rejectionOf(factory.withAccount(ACCOUNT_ID, call));
+
+        // Then
+        expect(error).toBeInstanceOf(AppError);
+        expect(error.code).toBe('EBAY_AUTH_EXPIRED');
+        expect(request.get).toHaveBeenCalledTimes(2);
+        expect(request.postForm).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it('should mark the account NEEDS_REAUTH and not replay when the refresh gives invalid_grant', async () => {
+      // Given
+      const { factory, request, accountStore, tokenStore } = setup();
+      request.get.mockRejectedValue(unauthorized());
+      request.postForm.mockRejectedValue(INVALID_GRANT());
+
+      // When
+      const error = await rejectionOf(factory.withAccount(ACCOUNT_ID, getUser));
+
+      // Then
+      expect(error.code).toBe('EBAY_AUTH_REQUIRED');
+      expect(accountStore.setStatus).toHaveBeenCalledWith(ACCOUNT_ID, 'NEEDS_REAUTH');
+      expect(tokenStore.save).not.toHaveBeenCalled();
+      expect(request.get).toHaveBeenCalledTimes(1);
+    });
+
+    it('should propagate a refresh failing for another reason without replaying', async () => {
+      // Given
+      const { factory, request, accountStore } = setup();
+      request.get.mockRejectedValue(unauthorized());
+      request.postForm.mockRejectedValue(tokenEndpointError(500, {}));
+
+      // When
+      const error = await rejectionOf(factory.withAccount(ACCOUNT_ID, getUser));
+
+      // Then
+      expect(error.code).toBe('EBAY_API_ERROR');
+      expect(accountStore.setStatus).not.toHaveBeenCalled();
+      expect(request.get).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('forced refresh and the refresh lock', () => {
+    it('should refresh only once for two concurrent calls taking a 401', async () => {
+      // Given
+      const { factory, request, tokenStore } = setup();
+      rejectOldToken(request);
+      const response = deferred<unknown>();
+      request.postForm.mockReturnValue(response.promise);
+
+      // When
+      const calls = [
+        factory.withAccount(ACCOUNT_ID, getUser),
+        factory.withAccount(ACCOUNT_ID, getUser),
+      ];
+      await new Promise((resolve) => setImmediate(resolve));
+      response.resolve(refreshed());
+      const results = await Promise.all(calls);
+
+      // Then
+      expect(results).toEqual([USER, USER]);
+      expect(request.postForm).toHaveBeenCalledTimes(1);
+      expect(tokenStore.save).toHaveBeenCalledTimes(1);
+    });
+
+    it('should not refresh again when the stored token is no longer the one that took the 401', async () => {
+      // Given
+      const { factory, request, tokenStore } = setup();
+      rejectOldToken(request);
+      // First read: the token that will take the 401; then someone else refreshed.
+      tokenStore.get
+        .mockResolvedValueOnce(tokens(VALID))
+        .mockResolvedValue(tokens(VALID, { accessToken: 'other-access' }));
+
+      // When
+      const result = await factory.withAccount(ACCOUNT_ID, getUser);
+
+      // Then
+      expect(result).toEqual(USER);
+      expect(request.postForm).not.toHaveBeenCalled();
+      expect(tokenStore.save).not.toHaveBeenCalled();
+      expect(bearerOf(request, 1)).toBe('Bearer other-access');
+    });
+  });
+
+  describe('errors other than 401', () => {
+    it.each([
+      [429, 'EBAY_RATE_LIMIT'],
+      [500, 'EBAY_API_ERROR'],
+    ])('should translate an eBay %i into %s without refresh nor replay', async (status, code) => {
+      // Given
+      const { factory, request } = setup();
+      request.get.mockRejectedValue(tokenEndpointError(status, {}));
+
+      // When
+      const error = await rejectionOf(factory.withAccount(ACCOUNT_ID, getUser));
+
+      // Then
+      expect(error).toBeInstanceOf(AppError);
+      expect(error.code).toBe(code);
+      expect(request.get).toHaveBeenCalledTimes(1);
+      expect(request.postForm).not.toHaveBeenCalled();
+    });
+
+    it('should not retry an AppError other than EBAY_AUTH_EXPIRED thrown by the call', async () => {
+      // Given
+      const { factory, request } = setup();
+      const failure = new AppError('EBAY_RATE_LIMIT', 'slow down');
+      const call = jest.fn().mockRejectedValue(failure);
+
+      // When
+      const error = await rejectionOf(factory.withAccount(ACCOUNT_ID, call));
+
+      // Then
+      expect(error).toBe(failure);
+      expect(call).toHaveBeenCalledTimes(1);
+      expect(request.postForm).not.toHaveBeenCalled();
+    });
+
+    it('should answer INTERNAL_ERROR for a non-eBay failure, without retry', async () => {
+      // Given
+      const { factory, request } = setup();
+      const call = jest.fn().mockRejectedValue(new Error('boom'));
+
+      // When
+      const error = await rejectionOf(factory.withAccount(ACCOUNT_ID, call));
+
+      // Then
+      expect(error.code).toBe('INTERNAL_ERROR');
+      expect(call).toHaveBeenCalledTimes(1);
+      expect(request.postForm).not.toHaveBeenCalled();
     });
   });
 });

@@ -25,3 +25,10 @@ Les commandes (Sell Fulfillment) demandent un scope que les comptes n'ont pas. C
 - [x] `GET /accounts/:id/me` marche toujours pour un compte sans le nouveau scope.
 - [x] Les réponses ne renvoient toujours pas les scopes (`AccountSummary`).
 - [x] typecheck, lint, tests passent, couverture 100 %.
+
+## Suivi
+
+- Scopes en deux chemins : l'URL d'autorisation lit `EBAY_SCOPES` dans `ebay/ebayOAuth`, mais `AccountService` reçoit `scopes` injectés depuis `index.ts` et les écrit dans `Account.scopes` (création et `connect`). Les deux valent `EBAY_SCOPES` aujourd'hui, rien ne force leur égalité. À faire : retirer `scopes` des dépendances du service et les lire depuis `ebay/` (par ex. exposés par `EbayOAuthClient`), ou assumer ce choix.
+- `Account.scopes` = scopes demandés, pas ceux qu'eBay a réellement accordés.
+- Le contrôle de scope vit dans `load()` de `ebay/ebayClient`, commun à `forAccount` et `withAccount` : il passe avant la lecture des tokens et avant le refresh forcé de p4-06. p4-04 appelle `withAccount(id, call, { requiredScopes: [FULFILLMENT_SCOPE] })` et ajoute `FULFILLMENT_SCOPE` à `src/ebay/index.ts`.
+- Après `reauth`, le compte reste `NEEDS_REAUTH` jusqu'au callback : ses annonces s'arrêtent pendant ce temps (voulu).

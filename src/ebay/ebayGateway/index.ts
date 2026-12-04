@@ -1,5 +1,8 @@
 import { fetchEbayUser, invalidResponse } from '../ebayApi';
 import type { EbayClientFactory } from '../ebayClient';
+import { fetchActiveListings, type Listing, type ListingPagination } from '../ebayListings';
+
+export type { Listing } from '../ebayListings';
 
 /** Identity of the seller behind an account, in the gateway's own format. */
 export interface SellerIdentity {
@@ -14,6 +17,10 @@ export interface SellerIdentity {
 /** eBay operations per account, returning gateway types (never raw eBay JSON). */
 export interface EbayGateway extends EbayClientFactory {
   getSellerIdentity(accountId: string): Promise<SellerIdentity>;
+  listActiveListings(
+    accountId: string,
+    pagination: ListingPagination,
+  ): Promise<{ items: Listing[]; total: number }>;
 }
 
 export interface EbayGatewayDependencies {
@@ -22,10 +29,11 @@ export interface EbayGatewayDependencies {
 
 export function createEbayGateway({ clients }: EbayGatewayDependencies): EbayGateway {
   return {
-    forAccount: (accountId, options) => clients.forAccount(accountId, options),
+    forAccount: clients.forAccount,
+    withAccount: clients.withAccount,
 
     async getSellerIdentity(accountId) {
-      const user = await fetchEbayUser(await clients.forAccount(accountId));
+      const user = await clients.withAccount(accountId, fetchEbayUser);
       if (user.username === null) throw invalidResponse('no username');
       return {
         accountId,
@@ -34,6 +42,10 @@ export function createEbayGateway({ clients }: EbayGatewayDependencies): EbayGat
         accountType: user.accountType,
         registrationMarketplaceId: user.registrationMarketplaceId,
       };
+    },
+
+    async listActiveListings(accountId, pagination) {
+      return clients.withAccount(accountId, (client) => fetchActiveListings(client, pagination));
     },
   };
 }
