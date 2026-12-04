@@ -10,6 +10,7 @@ Les routes pour lister, consulter, reconnecter et supprimer les comptes.
 - `GET /accounts/:id` → même forme, plus l'expiration du refresh token (pour savoir quand reconnecter).
 - `PATCH /accounts/:id` `{ label }` → renommer.
 - `POST /accounts/:id/reauth` → nouvelle `authUrl` (même flux que le ticket 02, `state` signé pour ce compte) ; utile pour un compte `NEEDS_REAUTH`.
+  - Un reauth reste permis sur un compte `PENDING`, pour relancer après un callback raté (voulu). Un compte `CONNECTED` répond `ACCOUNT_ALREADY_CONNECTED` (409).
 - `DELETE /accounts/:id` → supprime le compte et ses tokens.
 - Validation zod des entrées (`label` non vide, longueur max), id non-UUID → 404.
 
