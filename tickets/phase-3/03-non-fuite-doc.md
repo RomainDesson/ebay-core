@@ -1,6 +1,6 @@
 # 03 — Test de non-fuite et documentation
 
-**Type :** HITL (variable Railway à définir par Romain) · **Bloqué par :** 01, 02
+**Type :** AFK · **Bloqué par :** 01, 02
 
 ## Ce qu'il faut construire
 
@@ -11,10 +11,9 @@
   - `CLAUDE.md` du projet : routes protégées par défaut, comment déclarer une route publique, règle « aucun secret dans les réponses ni les logs ».
   - `.env.example` : `GATEWAY_API_KEY`, `TRUST_PROXY`, `RATE_LIMIT_*`, `CORS_ORIGINS`.
   - `PLAN.md` : phase 3 faite.
-- **Railway (avec Romain)** : générer une clé, la définir dans les variables du service, vérifier en production qu'un appel sans clé → 401 et avec clé → 200.
+- **Vérification en production** (sans appel sans clé → 401, avec clé → 200) : reportée au déploiement (PLAN.md, phase 7), hébergement à choisir.
 
 ## Critères d'acceptation
 
 - [ ] Le test de non-fuite échoue si l'on ajoute une route qui renvoie un token (vérifié en l'essayant).
 - [ ] Documentation à jour et commandes du README vérifiées en les exécutant.
-- [ ] Vérification sur Railway faite avec Romain.

@@ -2,6 +2,8 @@
 
 **Type :** AFK · **Bloqué par :** 01
 
+> Note (2026-12-04) : l'hébergement prévu à l'origine est abandonné et pas encore choisi (PLAN.md, phase 7). Le reste du ticket est conservé tel quel.
+
 ## Ce qu'il faut construire
 
 Un module de configuration unique qui lit les variables d'environnement, les valide avec **zod** et expose un objet typé. Si une variable obligatoire manque ou est invalide, le serveur refuse de démarrer avec un message clair listant les problèmes.
@@ -19,5 +21,5 @@ Un module de configuration unique qui lit les variables d'environnement, les val
 
 ## Décisions prises (modifiables)
 
-- **Renommer les variables sans suffixe `_1`** (`EBAY_APP_ID`, `EBAY_CERT_ID`…) : en phase 2, une seule application eBay sert tous les comptes vendeur. ⚠️ Penser à mettre à jour `.env` local et les variables Railway.
+- **Renommer les variables sans suffixe `_1`** (`EBAY_APP_ID`, `EBAY_CERT_ID`…) : en phase 2, une seule application eBay sert tous les comptes vendeur. ⚠️ Penser à mettre à jour `.env` local et les variables de l'hébergement.
 - `EBAY_USERNAME_1` n'est utilisé nulle part → supprimé.

@@ -1,33 +1,15 @@
 import { inspect } from 'node:util';
 import request from 'supertest';
-import type { AppConfig, EbayConfig } from '../../config/env';
+import type { AppConfig } from '../../config/env';
 import type { EbayOAuthClient } from '../../ebay';
 import { AppError } from '../../errors';
 import { AccountService } from '../../services/accountService';
 import { createOAuthStateSigner } from '../../services/oauthState';
 import type { AccountDetails, AccountStore } from '../../store/accountStore';
-import type { AccountServicePort, EbayServicePort } from '../routes/types';
+import type { AccountServicePort } from '../routes/types';
 import { createApp, PUBLIC_ROUTES } from '.';
 
 type HttpConfig = AppConfig['http'];
-
-const makeConfig = (overrides: Partial<EbayConfig> = {}): EbayConfig => ({
-  appId: 'TestApp-1234567890',
-  certId: 'cert',
-  devId: 'dev',
-  sandbox: true,
-  marketplaceId: 'EBAY_FR',
-  ruName: 'Test-RuName',
-  ...overrides,
-});
-
-const makeService = (overrides: Partial<EbayServicePort> = {}): jest.Mocked<EbayServicePort> =>
-  ({
-    config: makeConfig(),
-    getStatus: jest.fn().mockResolvedValue({ hasToken: false, tokenExpiration: null }),
-    getActiveListings: jest.fn(),
-    ...overrides,
-  }) as jest.Mocked<EbayServicePort>;
 
 const API_KEY = 'test-gateway-api-key-0123456789abcdef';
 const AUTH = { Authorization: `Bearer ${API_KEY}` };
@@ -35,7 +17,7 @@ const AUTH = { Authorization: `Bearer ${API_KEY}` };
 const HTTP: HttpConfig = {
   apiKey: API_KEY,
   rateLimit: { windowMs: 60_000, max: 1000, publicMax: 1000 },
-  trustProxy: 1,
+  trustProxy: 0,
   corsOrigins: [],
 };
 
@@ -60,7 +42,6 @@ const AUTH_URL = 'https://auth.sandbox.ebay.com/oauth2/authorize?state=signed';
 
 const makeAccountService = (): jest.Mocked<AccountServicePort> => ({
   createAccount: jest.fn().mockResolvedValue({ account: ACCOUNT, authUrl: AUTH_URL }),
-  defaultAccountAuthorizationUrl: jest.fn().mockResolvedValue(AUTH_URL),
   completeAuthorization: jest.fn().mockResolvedValue({ ...ACCOUNT, status: 'CONNECTED' }),
   getSellerIdentity: jest.fn(),
   listAccounts: jest.fn().mockResolvedValue([]),
@@ -72,10 +53,9 @@ const makeAccountService = (): jest.Mocked<AccountServicePort> => ({
 
 /** Builds the app with a generous rate limit unless `http` is given. */
 const makeApp = (
-  ebayService: EbayServicePort,
   http: HttpConfig = HTTP,
   accountService: AccountServicePort = makeAccountService(),
-) => createApp({ services: { ebayService, accountService }, http });
+) => createApp({ services: { accountService }, http });
 
 describe('createApp', () => {
   beforeEach(() => {
@@ -87,38 +67,12 @@ describe('createApp', () => {
     jest.restoreAllMocks();
   });
 
-  /** Sets process.env.EBAY_SANDBOX for one test to prove routes ignore it. */
-  const withEnvSandbox = async (value: string, run: () => Promise<void>) => {
-    const original = process.env.EBAY_SANDBOX;
-    process.env.EBAY_SANDBOX = value;
-    try {
-      await run();
-    } finally {
-      if (original === undefined) delete process.env.EBAY_SANDBOX;
-      else process.env.EBAY_SANDBOX = original;
-    }
-  };
-
   describe('GET /health', () => {
     it('should return 200 with { status: "ok" }', async () => {
-      const res = await request(makeApp(makeService())).get('/health');
+      const res = await request(makeApp()).get('/health');
 
       expect(res.status).toBe(200);
       expect(res.body).toEqual({ status: 'ok' });
-    });
-  });
-
-  describe('GET /auth/ebay/url', () => {
-    it('should return the signed authorization URL of the default account', async () => {
-      const accountService = makeAccountService();
-
-      const res = await request(makeApp(makeService(), HTTP, accountService))
-        .get('/auth/ebay/url')
-        .set(AUTH);
-
-      expect(res.status).toBe(200);
-      expect(res.body).toEqual({ authUrl: AUTH_URL });
-      expect(accountService.defaultAccountAuthorizationUrl).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -126,7 +80,7 @@ describe('createApp', () => {
     it('should create the account and return it with its authorization URL', async () => {
       const accountService = makeAccountService();
 
-      const res = await request(makeApp(makeService(), HTTP, accountService))
+      const res = await request(makeApp(HTTP, accountService))
         .post('/accounts')
         .set(AUTH)
         .send({ label: 'Shop' });
@@ -145,9 +99,7 @@ describe('createApp', () => {
         new AppError('VALIDATION_ERROR', 'label is required'),
       );
 
-      const res = await request(makeApp(makeService(), HTTP, accountService))
-        .post('/accounts')
-        .set(AUTH);
+      const res = await request(makeApp(HTTP, accountService)).post('/accounts').set(AUTH);
 
       expect(accountService.createAccount).toHaveBeenCalledWith(undefined);
       expect(res.status).toBe(400);
@@ -159,72 +111,12 @@ describe('createApp', () => {
     it('should require the gateway key', async () => {
       const accountService = makeAccountService();
 
-      const res = await request(makeApp(makeService(), HTTP, accountService))
+      const res = await request(makeApp(HTTP, accountService))
         .post('/accounts')
         .send({ label: 'Shop' });
 
       expect(res.status).toBe(401);
       expect(accountService.createAccount).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('GET /status', () => {
-    it('should report sandbox environment and token state', async () => {
-      const ebayService = makeService({
-        getStatus: jest.fn().mockResolvedValue({ hasToken: true, tokenExpiration: 1234 }),
-      });
-
-      const res = await request(makeApp(ebayService)).get('/status').set(AUTH);
-
-      expect(res.status).toBe(200);
-      expect(res.body).toEqual({
-        status: 'ok',
-        environment: 'sandbox',
-        hasToken: true,
-        tokenExpiration: 1234,
-      });
-    });
-
-    it('should report production and no token', async () => {
-      const ebayService = makeService({ config: makeConfig({ sandbox: false }) });
-
-      const res = await request(makeApp(ebayService)).get('/status').set(AUTH);
-
-      expect(res.body).toEqual({
-        status: 'ok',
-        environment: 'production',
-        hasToken: false,
-        tokenExpiration: null,
-      });
-    });
-
-    it('should derive the environment from the service config, not process.env', async () => {
-      await withEnvSandbox('true', async () => {
-        const ebayService = makeService({ config: makeConfig({ sandbox: false }) });
-
-        const res = await request(makeApp(ebayService)).get('/status').set(AUTH);
-
-        expect(res.body.environment).toBe('production');
-      });
-      await withEnvSandbox('false', async () => {
-        const res = await request(makeApp(makeService())).get('/status').set(AUTH);
-
-        expect(res.body.environment).toBe('sandbox');
-      });
-    });
-  });
-
-  describe('GET /status failures', () => {
-    it('should answer through the error handler when the status cannot be read', async () => {
-      jest.spyOn(console, 'error').mockImplementation(() => {});
-      const ebayService = makeService({
-        getStatus: jest.fn().mockRejectedValue(new Error('database down')),
-      });
-
-      const res = await request(makeApp(ebayService)).get('/status').set(AUTH);
-
-      expect(res.status).toBe(500);
-      expect(res.body.error.code).toBe('INTERNAL_ERROR');
     });
   });
 
@@ -237,9 +129,7 @@ describe('createApp', () => {
         const accountService = makeAccountService();
         accountService.listAccounts.mockResolvedValue([SUMMARY]);
 
-        const res = await request(makeApp(makeService(), HTTP, accountService))
-          .get('/accounts')
-          .set(AUTH);
+        const res = await request(makeApp(HTTP, accountService)).get('/accounts').set(AUTH);
 
         expect(res.status).toBe(200);
         expect(res.body).toEqual({
@@ -250,7 +140,7 @@ describe('createApp', () => {
       it('should require the gateway API key', async () => {
         const accountService = makeAccountService();
 
-        const res = await request(makeApp(makeService(), HTTP, accountService)).get('/accounts');
+        const res = await request(makeApp(HTTP, accountService)).get('/accounts');
 
         expect(res.status).toBe(401);
         expect(accountService.listAccounts).not.toHaveBeenCalled();
@@ -265,7 +155,7 @@ describe('createApp', () => {
           refreshTokenExpiresAt: new Date('2027-06-01T00:00:00Z'),
         });
 
-        const res = await request(makeApp(makeService(), HTTP, accountService))
+        const res = await request(makeApp(HTTP, accountService))
           .get(`/accounts/${ACCOUNT.id}`)
           .set(AUTH);
 
@@ -282,7 +172,7 @@ describe('createApp', () => {
         const accountService = makeAccountService();
         accountService.getAccount.mockRejectedValue(NOT_FOUND);
 
-        const res = await request(makeApp(makeService(), HTTP, accountService))
+        const res = await request(makeApp(HTTP, accountService))
           .get(`/accounts/${ACCOUNT.id}`)
           .set(AUTH);
 
@@ -296,7 +186,7 @@ describe('createApp', () => {
         const accountService = makeAccountService();
         accountService.renameAccount.mockResolvedValue({ ...SUMMARY, label: 'New' });
 
-        const res = await request(makeApp(makeService(), HTTP, accountService))
+        const res = await request(makeApp(HTTP, accountService))
           .patch(`/accounts/${ACCOUNT.id}`)
           .set(AUTH)
           .send({ label: 'New' });
@@ -312,7 +202,7 @@ describe('createApp', () => {
           new AppError('VALIDATION_ERROR', 'label must be a non-empty string'),
         );
 
-        const res = await request(makeApp(makeService(), HTTP, accountService))
+        const res = await request(makeApp(HTTP, accountService))
           .patch(`/accounts/${ACCOUNT.id}`)
           .set(AUTH)
           .send({});
@@ -326,7 +216,7 @@ describe('createApp', () => {
         const accountService = makeAccountService();
         accountService.renameAccount.mockRejectedValue(NOT_FOUND);
 
-        const res = await request(makeApp(makeService(), HTTP, accountService))
+        const res = await request(makeApp(HTTP, accountService))
           .patch(`/accounts/${ACCOUNT.id}`)
           .set(AUTH)
           .send({ label: 'New' });
@@ -341,7 +231,7 @@ describe('createApp', () => {
         const accountService = makeAccountService();
         accountService.reauthorizeAccount.mockResolvedValue({ authUrl: AUTH_URL });
 
-        const res = await request(makeApp(makeService(), HTTP, accountService))
+        const res = await request(makeApp(HTTP, accountService))
           .post(`/accounts/${ACCOUNT.id}/reauth`)
           .set(AUTH);
 
@@ -361,7 +251,7 @@ describe('createApp', () => {
         const accountService = makeAccountService();
         accountService.reauthorizeAccount.mockRejectedValue(failure);
 
-        const res = await request(makeApp(makeService(), HTTP, accountService))
+        const res = await request(makeApp(HTTP, accountService))
           .post(`/accounts/${ACCOUNT.id}/reauth`)
           .set(AUTH);
 
@@ -375,7 +265,7 @@ describe('createApp', () => {
         const accountService = makeAccountService();
         accountService.deleteAccount.mockResolvedValue(undefined);
 
-        const res = await request(makeApp(makeService(), HTTP, accountService))
+        const res = await request(makeApp(HTTP, accountService))
           .delete(`/accounts/${ACCOUNT.id}`)
           .set(AUTH);
 
@@ -388,7 +278,7 @@ describe('createApp', () => {
         const accountService = makeAccountService();
         accountService.deleteAccount.mockRejectedValue(NOT_FOUND);
 
-        const res = await request(makeApp(makeService(), HTTP, accountService))
+        const res = await request(makeApp(HTTP, accountService))
           .delete(`/accounts/${ACCOUNT.id}`)
           .set(AUTH);
 
@@ -409,7 +299,6 @@ describe('createApp', () => {
           token: { refreshTokenEncrypted: 'SECRET_ENCRYPTED_MARKER' },
         } as unknown as AccountDetails;
         const accountStore: jest.Mocked<AccountStore> = {
-          ensureDefaultAccount: jest.fn(),
           setStatus: jest.fn(),
           create: jest.fn(),
           connect: jest.fn(),
@@ -431,9 +320,8 @@ describe('createApp', () => {
           stateSigner: createOAuthStateSigner('test-oauth-state-secret-0123456789abcdef'),
           marketplaceId: 'EBAY_FR',
           scopes: [],
-          defaultAccountId: ACCOUNT.id,
         });
-        const agent = request(makeApp(makeService(), HTTP, accountService));
+        const agent = request(makeApp(HTTP, accountService));
         const id = ACCOUNT.id;
 
         // When every account route is called
@@ -466,7 +354,7 @@ describe('createApp', () => {
       const accountService = makeAccountService();
       accountService.getSellerIdentity.mockResolvedValue(IDENTITY);
 
-      const res = await request(makeApp(makeService(), HTTP, accountService))
+      const res = await request(makeApp(HTTP, accountService))
         .get(`/accounts/${ACCOUNT.id}/me`)
         .set(AUTH);
 
@@ -488,7 +376,7 @@ describe('createApp', () => {
       const accountService = makeAccountService();
       accountService.getSellerIdentity.mockRejectedValue(failure);
 
-      const res = await request(makeApp(makeService(), HTTP, accountService))
+      const res = await request(makeApp(HTTP, accountService))
         .get(`/accounts/${ACCOUNT.id}/me`)
         .set(AUTH);
 
@@ -499,89 +387,58 @@ describe('createApp', () => {
     it('should require the gateway API key', async () => {
       const accountService = makeAccountService();
 
-      const res = await request(makeApp(makeService(), HTTP, accountService)).get(
-        `/accounts/${ACCOUNT.id}/me`,
-      );
+      const res = await request(makeApp(HTTP, accountService)).get(`/accounts/${ACCOUNT.id}/me`);
 
       expect(res.status).toBe(401);
       expect(accountService.getSellerIdentity).not.toHaveBeenCalled();
     });
   });
 
-  describe('GET /api/listings', () => {
-    it('should return the listings from the service', async () => {
-      const ebayService = makeService();
-      ebayService.getActiveListings.mockResolvedValue({ total: 1, items: [{ id: '1' }] });
+  describe('GET /accounts/:id/listings', () => {
+    it('should answer 501 NOT_IMPLEMENTED in the unified format, without calling any service', async () => {
+      const accountService = makeAccountService();
 
-      const res = await request(makeApp(ebayService)).get('/api/listings').set(AUTH);
+      const res = await request(makeApp(HTTP, accountService))
+        .get(`/accounts/${ACCOUNT.id}/listings`)
+        .set(AUTH);
 
-      expect(res.status).toBe(200);
-      expect(res.body).toEqual({ total: 1, items: [{ id: '1' }] });
+      expect(res.status).toBe(501);
+      expect(res.body).toEqual({ error: { code: 'NOT_IMPLEMENTED', message: expect.any(String) } });
+      for (const method of Object.values(accountService)) expect(method).not.toHaveBeenCalled();
     });
 
-    it('should render an AppError from the service in the unified format', async () => {
-      const ebayService = makeService();
-      ebayService.getActiveListings.mockRejectedValue(
-        new AppError('EBAY_AUTH_REQUIRED', 'Authentication required'),
-      );
+    it('should answer 501 whatever the account id', async () => {
+      const res = await request(makeApp()).get('/accounts/unknown/listings').set(AUTH);
 
-      const res = await request(makeApp(ebayService)).get('/api/listings').set(AUTH);
-
-      expect(res.status).toBe(409);
-      expect(res.body).toEqual({
-        error: { code: 'EBAY_AUTH_REQUIRED', message: 'Authentication required' },
-      });
+      expect(res.status).toBe(501);
+      expect(res.body.error.code).toBe('NOT_IMPLEMENTED');
     });
 
-    it('should answer 502 when the eBay authorization has expired', async () => {
-      jest.spyOn(console, 'error').mockImplementation(() => {});
-      const ebayService = makeService();
-      ebayService.getActiveListings.mockRejectedValue(
-        new AppError('EBAY_AUTH_EXPIRED', 'eBay authentication expired'),
-      );
+    it('should require the gateway key', async () => {
+      const res = await request(makeApp()).get(`/accounts/${ACCOUNT.id}/listings`);
 
-      const res = await request(makeApp(ebayService)).get('/api/listings').set(AUTH);
-
-      expect(res.status).toBe(502);
-      expect(res.body).toEqual({
-        error: { code: 'EBAY_AUTH_EXPIRED', message: 'eBay authentication expired' },
-      });
+      expect(res.status).toBe(401);
+      expect(res.body.error.code).toBe('UNAUTHORIZED');
     });
+  });
 
-    it('should render validation details with a 400', async () => {
-      const details = [{ field: 'limit', issue: 'must be a positive integer' }];
-      const ebayService = makeService();
-      ebayService.getActiveListings.mockRejectedValue(
-        new AppError('VALIDATION_ERROR', 'Invalid query', { details }),
-      );
+  describe('legacy single-account routes (removed)', () => {
+    it.each(['/status', '/auth/ebay/url', '/api/listings'])(
+      'should return a JSON 404 NOT_FOUND on GET %s',
+      async (path) => {
+        const res = await request(makeApp()).get(path).set(AUTH);
 
-      const res = await request(makeApp(ebayService)).get('/api/listings').set(AUTH);
-
-      expect(res.status).toBe(400);
-      expect(res.body).toEqual({
-        error: { code: 'VALIDATION_ERROR', message: 'Invalid query', details },
-      });
-    });
-
-    it('should hide unexpected service errors behind 500 INTERNAL_ERROR', async () => {
-      jest.spyOn(console, 'error').mockImplementation(() => {});
-      const ebayService = makeService();
-      ebayService.getActiveListings.mockRejectedValue(new Error('boom'));
-
-      const res = await request(makeApp(ebayService)).get('/api/listings').set(AUTH);
-
-      expect(res.status).toBe(500);
-      expect(res.body.error.code).toBe('INTERNAL_ERROR');
-      expect(typeof res.body.error.message).toBe('string');
-      expect(res.text).not.toContain('boom');
-    });
+        expect(res.status).toBe(404);
+        expect(res.body.error.code).toBe('NOT_FOUND');
+      },
+    );
   });
 
   describe('GET /auth/ebay/callback', () => {
     it('should complete the authorization and render an HTML page with the label', async () => {
       const accountService = makeAccountService();
 
-      const res = await request(makeApp(makeService(), HTTP, accountService)).get(
+      const res = await request(makeApp(HTTP, accountService)).get(
         '/auth/ebay/callback?code=xyz&state=st',
       );
 
@@ -599,7 +456,7 @@ describe('createApp', () => {
     it('should forward the eBay error parameter and ignore non-string values', async () => {
       const accountService = makeAccountService();
 
-      await request(makeApp(makeService(), HTTP, accountService)).get(
+      await request(makeApp(HTTP, accountService)).get(
         '/auth/ebay/callback?error=access_denied&code=a&code=b',
       );
 
@@ -617,7 +474,7 @@ describe('createApp', () => {
         label: `<script>alert("x")</script>&'`,
       });
 
-      const res = await request(makeApp(makeService(), HTTP, accountService)).get(
+      const res = await request(makeApp(HTTP, accountService)).get(
         '/auth/ebay/callback?code=xyz&state=st',
       );
 
@@ -635,7 +492,7 @@ describe('createApp', () => {
       const accountService = makeAccountService();
       accountService.completeAuthorization.mockRejectedValue(failure);
 
-      const res = await request(makeApp(makeService(), HTTP, accountService)).get(
+      const res = await request(makeApp(HTTP, accountService)).get(
         '/auth/ebay/callback?code=xyz&state=st',
       );
 
@@ -653,7 +510,7 @@ describe('createApp', () => {
       const accountService = makeAccountService();
       accountService.completeAuthorization.mockRejectedValue(new AppError(code, message));
 
-      const res = await request(makeApp(makeService(), HTTP, accountService)).get(
+      const res = await request(makeApp(HTTP, accountService)).get(
         '/auth/ebay/callback?code=xyz&state=st',
       );
 
@@ -669,7 +526,7 @@ describe('createApp', () => {
       const accountService = makeAccountService();
       accountService.completeAuthorization.mockRejectedValue(new Error('<b>boom</b>'));
 
-      const res = await request(makeApp(makeService(), HTTP, accountService)).get(
+      const res = await request(makeApp(HTTP, accountService)).get(
         '/auth/ebay/callback?code=xyz&state=st',
       );
 
@@ -682,7 +539,7 @@ describe('createApp', () => {
 
   describe('GET /debug/config (removed)', () => {
     it('should return a JSON 404 NOT_FOUND', async () => {
-      const res = await request(makeApp(makeService())).get('/debug/config').set(AUTH);
+      const res = await request(makeApp()).get('/debug/config').set(AUTH);
 
       expect(res.status).toBe(404);
       expect(res.body.error.code).toBe('NOT_FOUND');
@@ -691,7 +548,7 @@ describe('createApp', () => {
 
   describe('unknown routes', () => {
     it('should return a JSON 404 NOT_FOUND', async () => {
-      const res = await request(makeApp(makeService())).get('/nope').set(AUTH);
+      const res = await request(makeApp()).get('/nope').set(AUTH);
 
       expect(res.status).toBe(404);
       expect(res.headers['content-type']).toMatch(/json/);
@@ -702,7 +559,7 @@ describe('createApp', () => {
 
   describe('JSON body parsing', () => {
     it('should answer malformed JSON with 400 INVALID_JSON', async () => {
-      const res = await request(makeApp(makeService()))
+      const res = await request(makeApp())
         .post('/api/listings')
         .set(AUTH)
         .set('Content-Type', 'application/json')
@@ -715,7 +572,7 @@ describe('createApp', () => {
     it('should answer a JSON body larger than 100kb with 413 PAYLOAD_TOO_LARGE', async () => {
       const body = JSON.stringify({ data: 'x'.repeat(110 * 1024) });
 
-      const res = await request(makeApp(makeService()))
+      const res = await request(makeApp())
         .post('/api/listings')
         .set(AUTH)
         .set('Content-Type', 'application/json')
@@ -726,7 +583,7 @@ describe('createApp', () => {
     });
 
     it('should answer an unsupported charset with 415 UNSUPPORTED_MEDIA_TYPE', async () => {
-      const res = await request(makeApp(makeService()))
+      const res = await request(makeApp())
         .post('/api/listings')
         .set(AUTH)
         .set('Content-Type', 'application/json; charset=latin-9')
@@ -744,19 +601,20 @@ describe('createApp', () => {
       ['a wrong key', { Authorization: `Bearer ${'x'.repeat(API_KEY.length)}` }],
     ];
 
-    it.each(UNAUTHORIZED_HEADERS)('should reject GET /status with %s', async (_label, headers) => {
-      const res = await request(makeApp(makeService())).get('/status').set(headers);
+    it.each(UNAUTHORIZED_HEADERS)(
+      'should reject GET /accounts with %s',
+      async (_label, headers) => {
+        const res = await request(makeApp()).get('/accounts').set(headers);
 
-      expect(res.status).toBe(401);
-      expect(res.headers['www-authenticate']).toBe('Bearer');
-      expect(res.body).toEqual({ error: { code: 'UNAUTHORIZED', message: expect.any(String) } });
-    });
+        expect(res.status).toBe(401);
+        expect(res.headers['www-authenticate']).toBe('Bearer');
+        expect(res.body).toEqual({ error: { code: 'UNAUTHORIZED', message: expect.any(String) } });
+      },
+    );
 
     it('should return an identical 401 whatever the rejection reason', async () => {
       const responses = await Promise.all(
-        UNAUTHORIZED_HEADERS.map(([, headers]) =>
-          request(makeApp(makeService())).get('/status').set(headers),
-        ),
+        UNAUTHORIZED_HEADERS.map(([, headers]) => request(makeApp()).get('/accounts').set(headers)),
       );
 
       const shapes = responses.map((res) => ({
@@ -770,29 +628,29 @@ describe('createApp', () => {
       }
     });
 
-    it('should accept GET /status with the right key', async () => {
-      const res = await request(makeApp(makeService())).get('/status').set(AUTH);
+    it('should accept GET /accounts with the right key', async () => {
+      const res = await request(makeApp()).get('/accounts').set(AUTH);
 
       expect(res.status).toBe(200);
     });
 
     it('should not call the service when the key is missing', async () => {
-      const ebayService = makeService();
+      const accountService = makeAccountService();
 
-      const res = await request(makeApp(ebayService)).get('/api/listings');
+      const res = await request(makeApp(HTTP, accountService)).get('/accounts');
 
       expect(res.status).toBe(401);
-      expect(ebayService.getActiveListings).not.toHaveBeenCalled();
+      expect(accountService.listAccounts).not.toHaveBeenCalled();
     });
 
     it('should serve GET /health without a key', async () => {
-      const res = await request(makeApp(makeService())).get('/health');
+      const res = await request(makeApp()).get('/health');
 
       expect(res.status).toBe(200);
     });
 
     it('should serve GET /auth/ebay/callback without a key', async () => {
-      const res = await request(makeApp(makeService())).get('/auth/ebay/callback?code=xyz');
+      const res = await request(makeApp()).get('/auth/ebay/callback?code=xyz');
 
       expect(res.status).toBe(200);
     });
@@ -801,7 +659,7 @@ describe('createApp', () => {
       // Routers are mounted after requireApiKey, so any new route is protected unless it is
       // listed in PUBLIC_ROUTES. Without a key: 401; with the key: the request goes through
       // (here to the JSON 404, since /brand-new does not exist).
-      const app = makeApp(makeService());
+      const app = makeApp();
 
       const denied = await request(app).get('/brand-new');
       const allowed = await request(app).get('/brand-new').set(AUTH);
@@ -813,22 +671,22 @@ describe('createApp', () => {
     });
 
     it('should return 401 on an unknown route without a key', async () => {
-      const res = await request(makeApp(makeService())).get('/unknown-route');
+      const res = await request(makeApp()).get('/unknown-route');
 
       expect(res.status).toBe(401);
     });
 
     it('should use the key given to createApp', async () => {
       const app = createApp({
-        services: { ebayService: makeService(), accountService: makeAccountService() },
+        services: { accountService: makeAccountService() },
         http: { ...HTTP, apiKey: 'z'.repeat(32) },
       });
 
-      expect((await request(app).get('/status').set(AUTH)).status).toBe(401);
+      expect((await request(app).get('/accounts').set(AUTH)).status).toBe(401);
       expect(
         (
           await request(app)
-            .get('/status')
+            .get('/accounts')
             .set('Authorization', `Bearer ${'z'.repeat(32)}`)
         ).status,
       ).toBe(200);
@@ -843,8 +701,10 @@ describe('createApp', () => {
   });
 
   describe('rate limiting', () => {
-    const limited = (rateLimit: Partial<HttpConfig['rateLimit']>) =>
-      makeApp(makeService(), { ...HTTP, rateLimit: { ...HTTP.rateLimit, ...rateLimit } });
+    const limited = (
+      rateLimit: Partial<HttpConfig['rateLimit']>,
+      trustProxy: HttpConfig['trustProxy'] = 0,
+    ) => makeApp({ ...HTTP, trustProxy, rateLimit: { ...HTTP.rateLimit, ...rateLimit } });
 
     it('should answer 429 RATE_LIMITED in the unified format on a public route over publicMax', async () => {
       const app = limited({ publicMax: 1 });
@@ -863,7 +723,7 @@ describe('createApp', () => {
 
       const first = await request(app).get('/auth/ebay/callback?code=xyz&state=st');
       const second = await request(app).get('/auth/ebay/callback?code=xyz&state=st');
-      const withKey = await request(app).get('/status').set(AUTH);
+      const withKey = await request(app).get('/accounts').set(AUTH);
 
       expect(first.status).toBe(200);
       expect(second.status).toBe(429);
@@ -883,7 +743,7 @@ describe('createApp', () => {
 
     it('should expose standard RateLimit headers with the configured limit', async () => {
       const res = await request(limited({ max: 7 }))
-        .get('/status')
+        .get('/accounts')
         .set(AUTH);
 
       expect(res.headers['ratelimit-limit'] ?? res.headers['ratelimit-policy']).toContain('7');
@@ -894,7 +754,7 @@ describe('createApp', () => {
 
       const statuses = [];
       for (let i = 0; i < 3; i++) {
-        statuses.push((await request(app).get('/status').set(AUTH)).status);
+        statuses.push((await request(app).get('/accounts').set(AUTH)).status);
       }
 
       expect(statuses).toEqual([200, 200, 429]);
@@ -906,9 +766,9 @@ describe('createApp', () => {
       const bad = { Authorization: 'Bearer wrong' };
       const rejected = [];
       for (let i = 0; i < 3; i++) {
-        rejected.push((await request(app).get('/status').set(bad)).status);
+        rejected.push((await request(app).get('/accounts').set(bad)).status);
       }
-      const authenticated = await request(app).get('/status').set(AUTH);
+      const authenticated = await request(app).get('/accounts').set(AUTH);
 
       expect(rejected).toEqual([401, 401, 429]);
       expect(authenticated.status).toBe(200);
@@ -917,15 +777,15 @@ describe('createApp', () => {
     it('should not count authenticated requests in the per-IP counter', async () => {
       const app = limited({ max: 100, publicMax: 1 });
 
-      await request(app).get('/status').set(AUTH);
-      await request(app).get('/status').set(AUTH);
+      await request(app).get('/accounts').set(AUTH);
+      await request(app).get('/accounts').set(AUTH);
       const res = await request(app).get('/health');
 
       expect(res.status).toBe(200);
     });
 
     it('should use X-Forwarded-For to tell clients apart behind a proxy', async () => {
-      const app = limited({ publicMax: 1 });
+      const app = limited({ publicMax: 1 }, 1);
 
       const a1 = await request(app).get('/health').set('X-Forwarded-For', '203.0.113.1');
       const a2 = await request(app).get('/health').set('X-Forwarded-For', '203.0.113.1');
@@ -935,11 +795,7 @@ describe('createApp', () => {
     });
 
     it('should ignore X-Forwarded-For when trustProxy is 0', async () => {
-      const app = makeApp(makeService(), {
-        ...HTTP,
-        trustProxy: 0,
-        rateLimit: { ...HTTP.rateLimit, publicMax: 1 },
-      });
+      const app = limited({ publicMax: 1 }, 0);
 
       await request(app).get('/health').set('X-Forwarded-For', '203.0.113.1');
       const res = await request(app).get('/health').set('X-Forwarded-For', '203.0.113.2');
@@ -949,7 +805,7 @@ describe('createApp', () => {
   });
 
   describe('CORS', () => {
-    const withOrigins = (corsOrigins: string[]) => makeApp(makeService(), { ...HTTP, corsOrigins });
+    const withOrigins = (corsOrigins: string[]) => makeApp({ ...HTTP, corsOrigins });
 
     it('should send no Access-Control-Allow-Origin by default', async () => {
       const res = await request(withOrigins([])).get('/health').set('Origin', 'https://a.example');
@@ -978,13 +834,13 @@ describe('createApp', () => {
 
   describe('hardening', () => {
     it('should not expose x-powered-by', async () => {
-      const res = await request(makeApp(makeService())).get('/health');
+      const res = await request(makeApp()).get('/health');
 
       expect(res.headers['x-powered-by']).toBeUndefined();
     });
 
     it('should answer 413 in the unified format when the JSON body exceeds 100kb', async () => {
-      const res = await request(makeApp(makeService()))
+      const res = await request(makeApp())
         .post('/anything')
         .set(AUTH)
         .send({ data: 'x'.repeat(200 * 1024) });
@@ -994,7 +850,7 @@ describe('createApp', () => {
     });
 
     it('should accept a JSON body under the limit', async () => {
-      const res = await request(makeApp(makeService()))
+      const res = await request(makeApp())
         .post('/anything')
         .set(AUTH)
         .send({ data: 'x'.repeat(1024) });
@@ -1008,15 +864,15 @@ describe('createApp', () => {
       const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
       const logSerializer = jest.fn(() => ({ serialized: 'SERIALIZED_MARKER' }));
       const failure = new AppError('EBAY_API_ERROR', 'eBay down');
-      const ebayService = makeService();
-      ebayService.getActiveListings.mockRejectedValue(failure);
+      const accountService = makeAccountService();
+      accountService.listAccounts.mockRejectedValue(failure);
       const app = createApp({
-        services: { ebayService, accountService: makeAccountService() },
+        services: { accountService },
         http: HTTP,
         logSerializer,
       });
 
-      await request(app).get('/api/listings').set(AUTH);
+      await request(app).get('/accounts').set(AUTH);
 
       expect(logSerializer).toHaveBeenCalledWith(failure);
       expect(errorSpy).toHaveBeenCalledWith(expect.anything(), {
@@ -1027,10 +883,10 @@ describe('createApp', () => {
     it('should default to toLogSafe (no raw error in the logs)', async () => {
       const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
       const failure = Object.assign(new Error('boom'), { password: 'SECRET_PASSWORD_MARKER' });
-      const ebayService = makeService();
-      ebayService.getActiveListings.mockRejectedValue(failure);
+      const accountService = makeAccountService();
+      accountService.listAccounts.mockRejectedValue(failure);
 
-      await request(makeApp(ebayService)).get('/api/listings').set(AUTH);
+      await request(makeApp(HTTP, accountService)).get('/accounts').set(AUTH);
 
       const output = errorSpy.mock.calls
         .flat()

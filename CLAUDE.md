@@ -1,6 +1,6 @@
 # ebay-core
 
-Gateway Node/Express auto-hébergée (Railway) qui gère l'OAuth de comptes vendeur eBay et expose une API REST simplifiée. Feuille de route : [PLAN.md](PLAN.md). Tickets locaux par phase : `tickets/phase-N/` (pas d'issues GitHub).
+Gateway Node/Express auto-hébergée (hébergement à choisir) qui gère l'OAuth de comptes vendeur eBay et expose une API REST simplifiée. Feuille de route : [PLAN.md](PLAN.md). Tickets locaux par phase : `tickets/phase-N/` (pas d'issues GitHub).
 
 ## Commandes
 
@@ -8,7 +8,7 @@ Gateway Node/Express auto-hébergée (Railway) qui gère l'OAuth de comptes vend
 |---|---|
 | `npm run dev` | Serveur en watch (`tsx watch src/index.ts`) |
 | `npm run build` | `tsc -p tsconfig.build.json` → `dist/` (tests exclus) |
-| `npm start` | `node dist/index.js` (Railway exécute `build` avant) |
+| `npm start` | `node dist/index.js` (lancer `build` avant) |
 | `npm test` | Jest |
 | `npm run test:coverage` | Jest + coverage (objectif 100 %) |
 | `npm run typecheck` | `tsc --noEmit`, tests compris |
@@ -32,7 +32,7 @@ TypeScript strict, CommonJS, Node ≥ 20, imports relatifs (l'alias `@/` n'exist
 | `errors/` | Erreurs neutres (`AppError` à code stable, sans status HTTP) et sérialiseur de logs générique |
 | `http/` | Adaptateur entrant Express : routes, middleware, table code → status HTTP |
 | `mcp/` (à venir) | Second point d'entrée (serveur MCP), au même niveau que `http/`, sur les mêmes services |
-| `services/` | Cas d'usage (comptes, OAuth, routes legacy mono-compte) ; parlent à eBay via les interfaces de `ebay/` |
+| `services/` | Cas d'usage (comptes, OAuth) ; parlent à eBay via les interfaces de `ebay/` |
 | `ebay/` | Seul endroit qui parle à eBay (`ebay-api`, `axios`) : client par compte avec refresh, OAuth, scopes (liste unique `EBAY_SCOPES`), erreurs eBay → `AppError` |
 | `store/` | Persistance Postgres via Prisma : interfaces `TokenStore` (tokens) et `AccountStore` (comptes, statuts) et leurs implémentations Prisma ; Prisma ne sort jamais de cette couche |
 | `crypto/` | Chiffrement des secrets stockés (AES-256-GCM, `accountId` en donnée authentifiée) |
@@ -45,7 +45,7 @@ Règles d'import (celles qui sont vérifiables le sont dans `src/architecture.te
 - `ebay-api` et `axios` ne sont importés que dans `ebay/` ; `ebay/` n'importe ni `http/`, ni `services/`, ni Prisma (il utilise les interfaces de `store/`). Les types eBay bruts ne sortent pas de `ebay/` (ex. `SellerIdentity`).
 - `store/` n'importe ni `services/` ni `http/` ; `@prisma/client`, l'adaptateur et `src/generated/` ne sont importés que dans `store/`.
 - Les dépendances sont injectées depuis `index.ts` (configs, stockage, services, sérialiseur de logs) ; pas de singleton avec état.
-- Les services prennent un `accountId` explicite et ne gardent pas d'état de token entre deux appels (cible de la phase 2 : l'`EbayService` actuel, mono-compte, n'y est pas encore).
+- Les services prennent un `accountId` explicite et ne gardent pas d'état de token entre deux appels.
 
 ## Stockage (`store/`) et chiffrement (`crypto/`)
 
@@ -70,13 +70,13 @@ Voir [.env.example](.env.example). Validées au démarrage par `src/config/env` 
 - **Pas de secret dans les logs** : ni token, ni identifiants d'application, ni corps de réponse eBay, ni en-têtes. Jamais d'objet d'erreur brut dans un log : passer par le sérialiseur (`toLogSafe`, ou celui construit avec les expurgeurs de chaque source, ex. `redactEbayError` côté eBay pour les erreurs axios et `ebay-api`, dont le `meta` contient en-têtes et corps, `redactPrismaLog` côté `store/`). Une valeur qui n'est pas une `Error` n'est jamais loguée, seulement son type. Les 5xx sont logués par le middleware, pas les 4xx.
 - **Connexion d'un compte (OAuth)** : `POST /accounts` crée un compte `PENDING` et renvoie l'URL eBay ; le `state` est signé HMAC-SHA256 (`OAUTH_STATE_SECRET`, `services/oauthState`) avec `accountId`, expiration (15 min) et nonce. Le callback vérifie le `state` avant tout appel eBay, puis `AccountStore.connect` écrit tokens + `ebayUserId` + `CONNECTED` en une seule écriture. Un compte = un seul vendeur eBay : `connect` n'accepte que `PENDING`, ou `NEEDS_REAUTH` avec le même `ebayUserId` (ou aucun connu), contrôlé dans la même écriture (filtre du `where`, jamais lire puis écrire) ; un autre vendeur → `EBAY_ACCOUNT_MISMATCH` (409). `ebayUserId` est unique en base : un vendeur déjà rattaché à un autre compte → `EBAY_ACCOUNT_ALREADY_LINKED` (409, id du compte existant dans `details`). Dans les deux cas rien n'est écrit. Seule exception au format JSON : les erreurs du callback (ouvert dans le navigateur) sont rendues en page HTML par le middleware central (`res.locals.htmlErrors`), texte échappé.
 - **Gestion des comptes** : `GET /accounts`, `GET|PATCH|DELETE /accounts/:id`, `POST /accounts/:id/reauth`. Les entrées sont validées par les schémas zod de `services/accountService/schemas.ts` (réutilisables par le futur MCP) ; un id non UUID → `NOT_FOUND` sans requête en base. Les réponses passent par `AccountSummary` (liste blanche de champs : jamais de token ni de scopes). La suppression efface les tokens par cascade (`onDelete: Cascade`).
-- **Réponses normalisées** : ne pas renvoyer le JSON brut d'eBay dans les nouvelles routes (format maison stable, voir PLAN.md phase 4).
+- **Réponses normalisées** : ne pas renvoyer le JSON brut d'eBay dans les nouvelles routes (format maison stable, voir PLAN.md phase 4). `GET /accounts/:id/listings` répond `501 NOT_IMPLEMENTED` en attendant.
 - **OAuth** : corps de requête construits avec `URLSearchParams`, jamais par concaténation.
-- Tests HTTP : `supertest` sur `createApp(...)` avec des ports de services mockés. Pour faire tourner la vraie couche `ebay/`, injecter une fausse couche HTTP `ebay-api` (`EbayHttpRequest` : `get`, `postForm`… en `jest.fn`) dans `createEbayClientFactory` / `createEbayOAuthClient` ; les erreurs simulées sont de vraies `AxiosError`. Ne jamais lire le vrai `.env`, écrire `tokens.json` ni toucher une vraie base depuis les tests.
+- Tests HTTP : `supertest` sur `createApp(...)` avec des ports de services mockés. Pour faire tourner la vraie couche `ebay/`, injecter une fausse couche HTTP `ebay-api` (`EbayHttpRequest` : `get`, `postForm`… en `jest.fn`) dans `createEbayClientFactory` / `createEbayOAuthClient` ; les erreurs simulées sont de vraies `AxiosError`. Ne jamais lire le vrai `.env` ni toucher une vraie base depuis les tests.
 
 ## Fichiers locaux sensibles
 
-`.env` et `tokens.json` sont ignorés par Git mais nécessaires en local : ne pas les supprimer, les afficher ni les commiter. Le dépôt GitHub est public.
+`.env` est ignoré par Git mais nécessaire en local : ne pas le supprimer, l'afficher ni le commiter. `tokens.json` (ancien stockage mono-compte, plus lu par le code) reste ignoré : ne jamais l'afficher ni le commiter. Le dépôt GitHub est public.
 
 ## Workflow Git
 

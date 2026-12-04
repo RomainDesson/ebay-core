@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { AppError } from '../../errors';
 import { asyncHandler } from '../asyncHandler';
 import type { AccountServicePort } from './types';
 
@@ -61,6 +62,11 @@ export function accountsRouter(accountService: AccountServicePort): Router {
       res.json(await accountService.getSellerIdentity(req.params.id));
     }),
   );
+
+  // Rebuilt in phase 4 with a normalized format.
+  router.get('/accounts/:id/listings', (_req, _res, next) => {
+    next(new AppError('NOT_IMPLEMENTED', 'Listings are not available yet'));
+  });
 
   return router;
 }

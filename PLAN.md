@@ -2,7 +2,7 @@
 
 ## Objectif
 
-Une **gateway eBay** auto-hébergée (Railway) qui :
+Une **gateway eBay** auto-hébergée (hébergement à choisir) qui :
 
 - gère l'authentification OAuth d'**un ou plusieurs comptes vendeur** eBay (connexion, stockage, rafraîchissement des tokens) ;
 - expose une **API REST simple et stable** pour agir sur ces comptes sans connaître les détails d'eBay (Trading API XML, Inventory, Fulfillment, scopes…) ;
@@ -24,7 +24,7 @@ Une **gateway eBay** auto-hébergée (Railway) qui :
 | Langage | **TypeScript** | Types des réponses eBay, refactor sûr, prépare le SDK MCP (TS natif) |
 | Serveur | Express (gardé) | Déjà en place, suffisant |
 | Client eBay | **lib `ebay-api`** (déjà installée, v9) | Gère OAuth, refresh auto, Trading API (XML→JSON), Sell APIs REST, sandbox |
-| Stockage | **Postgres (Railway) + Prisma** | Le disque Railway est éphémère : `tokens.json` est perdu à chaque déploiement |
+| Stockage | **Postgres + Prisma** | Plusieurs comptes, écritures atomiques, et un disque d'hébergement souvent éphémère (l'ancien `tokens.json` aurait été perdu à chaque déploiement) |
 | Secrets | Refresh tokens **chiffrés** (AES-256-GCM, clé en variable d'env) | Un refresh token eBay donne accès au compte pendant ~18 mois |
 | Validation | `zod` | Valider entrées REST (et réutilisable pour les schémas d'outils MCP) |
 | Tests | Jest + ts-jest | Conventions globales |
@@ -67,6 +67,8 @@ Une **gateway eBay** auto-hébergée (Railway) qui :
 **Terminé quand :** `npm run dev`, `npm run build`, `npm test` fonctionnent ; `/health` répond.
 
 ### Phase 2 — Multi-comptes & OAuth
+
+> ✅ Faite (tickets `tickets/phase-2/`) : l'ancien système mono-compte (`tokens.json`) est retiré. Reste à vérifier avec Romain une connexion sandbox de bout en bout en local.
 
 1. **Modèle de données** (Prisma) :
    - `Account` : `id`, `label`, `ebayUserId`, `environment` (sandbox/production), `marketplaceId`, `scopes`, `createdAt`.
@@ -123,12 +125,12 @@ Corriger la récupération des annonces (l'endpoint actuel `/sell/marketplace/v1
 - Tests unitaires des services (client `ebay-api` mocké), du TokenStore (chiffrement/déchiffrement), du middleware clé API, du `state` OAuth.
 - Tests des routes avec `supertest` sur `createApp()`.
 
-### Phase 7 — Déploiement & doc
+### Phase 7 — Déploiement (hébergement à choisir)
 
-1. Railway : service Node + plugin Postgres, migrations Prisma au déploiement, variables d'env.
-2. Configurer le RuName eBay avec l'URL Railway du callback.
+1. Choisir l'hébergement : service Node + Postgres, `prisma migrate deploy` au déploiement, variables d'env. Régler `TRUST_PROXY` selon le proxy de l'hébergeur (défaut `0` = aucun).
+2. Configurer le RuName eBay avec l'URL publique du callback.
 3. Passage en **production** eBay (clés prod, nouveau RuName), sandbox conservé pour le dev.
-4. `README.md` : installation, variables, connexion d'un compte, exemples `curl`.
+4. `README.md` : déploiement, variables, connexion d'un compte, exemples `curl`.
 5. Logs structurés (`pino`) sans données sensibles.
 
 ### Ensuite — MCP (hors périmètre de ce plan)

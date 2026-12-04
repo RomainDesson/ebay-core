@@ -6,8 +6,6 @@ import {
   AccountNotConnectableError,
   type AccountStatus,
   type AccountStore,
-  DEFAULT_ACCOUNT_ID,
-  DEFAULT_ACCOUNT_LABEL,
   EbayAccountAlreadyLinkedError,
   EbayAccountMismatchError,
 } from '../accountStore';
@@ -40,25 +38,6 @@ export class PrismaAccountStore implements AccountStore {
     private readonly prisma: Pick<PrismaClient, 'account'>,
     private readonly cipher: TokenCipher,
   ) {}
-
-  async ensureDefaultAccount({
-    marketplaceId,
-    scopes,
-  }: {
-    marketplaceId: string;
-    scopes: string[];
-  }): Promise<string> {
-    try {
-      await this.prisma.account.upsert({
-        where: { id: DEFAULT_ACCOUNT_ID },
-        create: { id: DEFAULT_ACCOUNT_ID, label: DEFAULT_ACCOUNT_LABEL, marketplaceId, scopes },
-        update: {},
-      });
-    } catch (error) {
-      throw toStoreError('ensure default account', error);
-    }
-    return DEFAULT_ACCOUNT_ID;
-  }
 
   async setStatus(accountId: string, status: AccountStatus): Promise<void> {
     try {

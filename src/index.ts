@@ -10,7 +10,6 @@ import {
 import { createLogSerializer } from './errors';
 import { createApp } from './http/app';
 import { AccountService } from './services/accountService';
-import { EbayService } from './services/ebayService';
 import { createOAuthStateSigner } from './services/oauthState';
 import { PrismaAccountStore } from './store/prismaAccountStore';
 import { createPrismaClient } from './store/prismaClient';
@@ -26,17 +25,10 @@ async function main(): Promise<void> {
   const accountStore = new PrismaAccountStore(prisma, cipher);
   const tokenStore = new PrismaTokenStore(prisma, cipher);
 
-  // The legacy single-account OAuth flow stores its tokens on a default account.
-  const accountId = await accountStore.ensureDefaultAccount({
-    marketplaceId: config.ebay.marketplaceId,
-    scopes: EBAY_SCOPES,
-  });
   // Tokens are read on each eBay call, never at startup: an unreadable account blocks nothing.
   const ebay = createEbayGateway({
     clients: createEbayClientFactory({ config: config.ebay, tokenStore, accountStore }),
-    config: config.ebay,
   });
-  const ebayService = new EbayService(config.ebay, { ebay, tokenStore, accountId });
   const accountService = new AccountService({
     accountStore,
     oauthClient: createEbayOAuthClient(config.ebay),
@@ -44,10 +36,9 @@ async function main(): Promise<void> {
     stateSigner: createOAuthStateSigner(config.oauth.stateSecret),
     marketplaceId: config.ebay.marketplaceId,
     scopes: EBAY_SCOPES,
-    defaultAccountId: accountId,
   });
   const app = createApp({
-    services: { ebayService, accountService },
+    services: { accountService },
     http: config.http,
     logSerializer: logSafe,
   });

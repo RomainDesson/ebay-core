@@ -2,6 +2,8 @@
 
 **Type :** AFK (après réponse aux questions ouvertes) · **Bloqué par :** aucun
 
+> Note (2026-12-04) : l'hébergement prévu à l'origine est abandonné et pas encore choisi (PLAN.md, phase 7). Le reste du ticket est conservé tel quel.
+
 ## Ce qu'il faut construire
 
 Migrer le serveur Express existant vers TypeScript, avec un outillage complet (dev, build, start, tests), sans changer le comportement des routes existantes (`/api/listings`, `/auth/ebay/url`, `/auth/ebay/callback`, `/status`, `/debug/config`).
@@ -10,7 +12,7 @@ Migrer le serveur Express existant vers TypeScript, avec un outillage complet (d
 - Structure cible (voir PLAN.md, phase 1) : `config/`, `http/` (app, routes, middleware), `ebay/`, `services/`, `store/`, `index.ts`.
 - Nouvelle route `GET /health` → `{ status: "ok" }`.
 - `npm run dev` (tsx en watch), `npm run build` (tsc → `dist/`), `npm start` (node `dist/index.js`), `npm test` (Jest + ts-jest), `npm run typecheck`.
-- Railway doit toujours démarrer : vérifier que le build est exécuté avant `npm start` (script `build` détecté par Nixpacks, ou `Procfile` adapté).
+- L'hébergement doit toujours démarrer : vérifier que le build est exécuté avant `npm start`.
 - Supprimer `nodemon` / `nodemon.json` / `.nodemonignore` s'ils ne servent plus.
 
 ## Critères d'acceptation

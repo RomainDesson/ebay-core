@@ -2,9 +2,11 @@
 
 **Type :** AFK · **Bloqué par :** phase 1 (tickets 02 à 04)
 
+> Note (2026-12-04) : l'hébergement prévu à l'origine est abandonné et pas encore choisi (PLAN.md, phase 7). Le reste du ticket est conservé tel quel.
+
 ## Ce qu'il faut construire
 
-Remplacer le stockage fichier (`tokens.json`, effacé à chaque déploiement Railway) par Postgres via Prisma, avec les refresh tokens chiffrés. Le flux OAuth existant (`/auth/ebay/url` → `/auth/ebay/callback`) enregistre désormais ses tokens en base, rattachés à un compte par défaut, sans changer encore les routes.
+Remplacer le stockage fichier (`tokens.json`, effacé à chaque déploiement sur un disque éphémère) par Postgres via Prisma, avec les refresh tokens chiffrés. Le flux OAuth existant (`/auth/ebay/url` → `/auth/ebay/callback`) enregistre désormais ses tokens en base, rattachés à un compte par défaut, sans changer encore les routes.
 
 - `docker-compose.yml` avec Postgres ; scripts `db:up`, `db:down`, `db:migrate`, `db:studio`.
 - Schéma Prisma :

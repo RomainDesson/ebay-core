@@ -87,7 +87,7 @@ const setup = ({ sandbox = true, found = ACCOUNT as Account | null } = {}) => {
     request,
     now: () => NOW,
   });
-  const gateway = createEbayGateway({ clients, config: { ...config, sandbox } });
+  const gateway = createEbayGateway({ clients });
   return { gateway, request };
 };
 
@@ -189,42 +189,6 @@ describe('createEbayGateway', () => {
 
       expect(error.code).toBe('NOT_FOUND');
       expect(request.get).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('getActiveListings (legacy single-account route)', () => {
-    it.each([
-      [true, 'https://api.sandbox.ebay.com/sell/marketplace/v1/item'],
-      [false, 'https://api.ebay.com/sell/marketplace/v1/item'],
-    ])(
-      'should GET the active listings with the account token and marketplace (sandbox=%s)',
-      async (sandbox, url) => {
-        const { gateway, request } = setup({ sandbox });
-        request.get.mockResolvedValue({ data: { total: 1, items: [{ sku: 'A' }] } });
-
-        await expect(gateway.getActiveListings(ACCOUNT_ID)).resolves.toEqual({
-          total: 1,
-          items: [{ sku: 'A' }],
-        });
-
-        expect(request.get).toHaveBeenCalledWith(url, {
-          headers: {
-            Authorization: 'Bearer access-token',
-            'Content-Type': 'application/json',
-            'X-EBAY-C-MARKETPLACE-ID': 'EBAY_DE',
-          },
-          params: { limit: 100, offset: 0, filter: 'status:{ACTIVE}' },
-        });
-      },
-    );
-
-    it('should translate an eBay failure', async () => {
-      const { gateway, request } = setup();
-      request.get.mockRejectedValue(httpError(503));
-
-      const error = await rejectionOf(gateway.getActiveListings(ACCOUNT_ID));
-
-      expect(error.code).toBe('EBAY_API_ERROR');
     });
   });
 });

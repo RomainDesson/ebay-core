@@ -11,7 +11,6 @@ import {
 } from '../../ebay';
 import { createLogSerializer } from '../../errors';
 import { AccountService } from '../../services/accountService';
-import { EbayService } from '../../services/ebayService';
 import { createOAuthStateSigner } from '../../services/oauthState';
 import type { AccountStore } from '../../store/accountStore';
 import type { TokenStore } from '../../store/tokenStore';
@@ -76,13 +75,6 @@ const secretAxiosError = (
   );
 };
 
-const listingsError = (status: number) =>
-  secretAxiosError(status, {
-    method: 'get',
-    url: 'https://api.sandbox.ebay.com/sell/marketplace/v1/item',
-    authorization: 'Bearer SECRET_ACCESS_MARKER',
-  });
-
 const tokenError = (status: number, data: string) =>
   secretAxiosError(status, {
     method: 'post',
@@ -106,7 +98,6 @@ const makeTokenStore = (accessTokenExpiresAt: Date | null): TokenStore => ({
 });
 
 const makeAccountStore = (): AccountStore => ({
-  ensureDefaultAccount: jest.fn().mockResolvedValue(ACCOUNT_ID),
   setStatus: jest.fn().mockResolvedValue(undefined),
   create: jest.fn(),
   get: jest.fn().mockResolvedValue({
@@ -148,9 +139,7 @@ const makeApp = async (accessTokenExpiresAt: Date | null) => {
   const accountStore = makeAccountStore();
   const ebay = createEbayGateway({
     clients: createEbayClientFactory({ config, tokenStore, accountStore, request: ebayRequest }),
-    config,
   });
-  const ebayService = new EbayService(config, { ebay, tokenStore, accountId: ACCOUNT_ID });
   const accountService = new AccountService({
     accountStore,
     ebay,
@@ -158,14 +147,13 @@ const makeApp = async (accessTokenExpiresAt: Date | null) => {
     stateSigner,
     marketplaceId: config.marketplaceId,
     scopes: [],
-    defaultAccountId: ACCOUNT_ID,
   });
   const app = createApp({
-    services: { ebayService, accountService },
+    services: { accountService },
     http: {
       apiKey: API_KEY,
       rateLimit: { windowMs: 60_000, max: 1000, publicMax: 1000 },
-      trustProxy: 1,
+      trustProxy: 0,
       corsOrigins: [],
     },
     logSerializer: createLogSerializer([redactEbayError]),
@@ -216,48 +204,12 @@ describe('no secrets in logs (createApp + real services and eBay layer)', () => 
     jest.restoreAllMocks();
   });
 
-  it('GET /api/listings success: logs neither the token nor the eBay response body', async () => {
-    getSpy.mockResolvedValue({ data: { total: 1, items: [{ sku: 'SECRET_BODY_MARKER' }] } });
-
-    const res = await (await makeApp(VALID)).get('/api/listings');
-
-    expect(res.status).toBe(200);
-    expectNoSecrets(loggedText());
-  });
-
-  it('GET /api/listings eBay 500: logs code and eBay status, no secrets', async () => {
-    getSpy.mockRejectedValue(listingsError(500));
-
-    const res = await (await makeApp(VALID)).get('/api/listings');
-
-    expect(res.status).toBe(502);
-    expect(res.text).toContain('EBAY_API_ERROR');
-    expectNoSecrets(loggedText());
-    expectNoSecrets(res.text);
-    const errorLog = errorLogText();
-    expect(errorLog).toContain('EBAY_API_ERROR');
-    expect(errorLog).toContain('500');
-  });
-
-  it('GET /api/listings with a refused refresh token: no secrets logged', async () => {
-    const error = tokenError(400, 'grant_type=refresh_token&refresh_token=SECRET_REFRESH_MARKER');
-    (error.response as { data: unknown }).data = { error: 'invalid_grant' };
-    postSpy.mockRejectedValue(error);
-
-    const res = await (await makeApp(EXPIRED)).get('/api/listings');
-
-    expect(res.status).toBe(409);
-    expect(res.body.error.code).toBe('EBAY_AUTH_REQUIRED');
-    expectNoSecrets(loggedText());
-    expectNoSecrets(res.text);
-  });
-
-  it('GET /api/listings with a refresh failing on eBay 503: logs code and status, no secrets', async () => {
+  it('GET /accounts/:id/me with a refresh failing on eBay 503: logs code and status, no secrets', async () => {
     postSpy.mockRejectedValue(
       tokenError(503, 'grant_type=refresh_token&refresh_token=SECRET_REFRESH_MARKER'),
     );
 
-    const res = await (await makeApp(EXPIRED)).get('/api/listings');
+    const res = await (await makeApp(EXPIRED)).get(`/accounts/${ACCOUNT_ID}/me`);
 
     expect(res.status).toBe(502);
     expectNoSecrets(loggedText());
@@ -285,11 +237,11 @@ describe('no secrets in logs (createApp + real services and eBay layer)', () => 
     expect(errorLog).toContain('400');
   });
 
-  it('GET /api/listings with an expired token: refresh then listings, no secrets logged', async () => {
+  it('GET /accounts/:id/me with an expired token: refresh then identity, no secrets logged', async () => {
     postSpy.mockResolvedValue({ data: { access_token: 'SECRET_ACCESS_MARKER', expires_in: 7200 } });
-    getSpy.mockResolvedValue({ data: { items: [] } });
+    getSpy.mockResolvedValue({ data: { userId: 'ebay-user-1', username: 'seller' } });
 
-    const res = await (await makeApp(EXPIRED)).get('/api/listings');
+    const res = await (await makeApp(EXPIRED)).get(`/accounts/${ACCOUNT_ID}/me`);
 
     expect(res.status).toBe(200);
     expect(postSpy).toHaveBeenCalledTimes(1);
@@ -339,14 +291,5 @@ describe('no secrets in logs (createApp + real services and eBay layer)', () => 
     expect(res.body.error.code).toBe('EBAY_AUTH_REQUIRED');
     expectNoSecrets(res.text);
     expectNoSecrets(loggedText());
-  });
-
-  it('GET /auth/ebay/url: logs neither the full app id nor the full auth URL', async () => {
-    const res = await (await makeApp(null)).get('/auth/ebay/url');
-
-    expect(res.status).toBe(200);
-    const output = loggedText();
-    expect(output).not.toContain(config.appId);
-    expect(output).not.toContain(res.body.authUrl);
   });
 });
