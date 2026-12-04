@@ -1,16 +1,16 @@
 # Phase 4 — Fonctionnalités eBay (lecture)
 
-Tickets locaux (pas d'issues GitHub). Source : [PLAN.md](../../PLAN.md), phase 4. **Prérequis : phases 1 à 3 terminées** (client eBay par compte avec refresh, gestion des comptes, clé API).
+**Archive : le suivi se fait dans les [issues GitHub](https://github.com/RomainDesson/ebay-core/milestone/1) ; les tickets ouverts renvoient vers leur issue.** Source : [PLAN.md](../../PLAN.md), phase 4. **Prérequis : phases 1 à 3 terminées** (client eBay par compte avec refresh, gestion des comptes, clé API).
 
 | # | Ticket | Type | Bloqué par | Statut |
 |---|---|---|---|---|
 | 01 | [Annonces actives paginées](01-annonces-actives.md) | AFK | phases 1-3 | Fait |
-| 02 | [Détail d'une annonce](02-detail-annonce.md) | AFK | 01 | À faire |
+| 02 | [Détail d'une annonce](02-detail-annonce.md) | AFK | 01 | À faire : [#1](https://github.com/RomainDesson/ebay-core/issues/1) |
 | 03 | [Scope des commandes et reconnexion d'un compte connecté](03-scope-commandes.md) | AFK | phases 1-3 | Fait |
-| 04 | [Liste des commandes paginée](04-liste-commandes.md) | AFK | 01, 03 | À faire |
-| 05 | [Détail d'une commande](05-detail-commande.md) | AFK | 04 | À faire |
+| 04 | [Liste des commandes paginée](04-liste-commandes.md) | AFK | 01, 03 | À faire : [#2](https://github.com/RomainDesson/ebay-core/issues/2) |
+| 05 | [Détail d'une commande](05-detail-commande.md) | AFK | 04 | À faire : [#3](https://github.com/RomainDesson/ebay-core/issues/3) |
 | 06 | [Refresh forcé sur un 401 eBay](06-refresh-force-401.md) | AFK | phases 1-3 | Fait |
-| 07 | [Recette sandbox et documentation](07-recette-sandbox.md) | HITL | 01 à 06 | À faire |
+| 07 | [Recette sandbox et documentation](07-recette-sandbox.md) | HITL | 01 à 06 | À faire : [#12](https://github.com/RomainDesson/ebay-core/issues/12) |
 
 01, 03 et 06 peuvent démarrer en parallèle (fichiers distincts, sauf `src/ebay/ebayGateway` et `src/index.ts` : rebaser sur `main` à jour avant le merge). 04 attend 01 pour réutiliser le format de pagination.
 
