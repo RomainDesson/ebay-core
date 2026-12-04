@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { asyncHandler } from '../asyncHandler';
 import type { EbayServicePort } from './types';
 
 const environmentOf = (ebayService: EbayServicePort): string =>
@@ -11,14 +12,18 @@ export function statusRouter(ebayService: EbayServicePort): Router {
     res.json({ status: 'ok' });
   });
 
-  router.get('/status', (_req, res) => {
-    res.json({
-      status: 'ok',
-      environment: environmentOf(ebayService),
-      hasToken: !!ebayService.accessToken,
-      tokenExpiration: ebayService.tokenExpiration,
-    });
-  });
+  router.get(
+    '/status',
+    asyncHandler(async (_req, res) => {
+      const { hasToken, tokenExpiration } = await ebayService.getStatus();
+      res.json({
+        status: 'ok',
+        environment: environmentOf(ebayService),
+        hasToken,
+        tokenExpiration,
+      });
+    }),
+  );
 
   return router;
 }

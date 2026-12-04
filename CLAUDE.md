@@ -32,8 +32,8 @@ TypeScript strict, CommonJS, Node ≥ 20, imports relatifs (l'alias `@/` n'exist
 | `errors/` | Erreurs neutres (`AppError` à code stable, sans status HTTP) et sérialiseur de logs générique |
 | `http/` | Adaptateur entrant Express : routes, middleware, table code → status HTTP |
 | `mcp/` (à venir) | Second point d'entrée (serveur MCP), au même niveau que `http/`, sur les mêmes services |
-| `services/` | Cas d'usage ; aujourd'hui aussi l'accès eBay (`services/ebayService/`), qui partira dans `ebay/` |
-| `ebay/` (à venir) | Seul endroit qui parle à eBay ; traduit les erreurs eBay en `AppError` |
+| `services/` | Cas d'usage (comptes, OAuth, routes legacy mono-compte) ; parlent à eBay via les interfaces de `ebay/` |
+| `ebay/` | Seul endroit qui parle à eBay (`ebay-api`, `axios`) : client par compte avec refresh, OAuth, scopes (liste unique `EBAY_SCOPES`), erreurs eBay → `AppError` |
 | `store/` | Persistance Postgres via Prisma : interfaces `TokenStore` (tokens) et `AccountStore` (comptes, statuts) et leurs implémentations Prisma ; Prisma ne sort jamais de cette couche |
 | `crypto/` | Chiffrement des secrets stockés (AES-256-GCM, `accountId` en donnée authentifiée) |
 
@@ -41,7 +41,8 @@ Règles d'import (celles qui sont vérifiables le sont dans `src/architecture.te
 
 - `errors/`, `config/` et `crypto/` ne dépendent d'aucune autre couche ; `errors/` n'importe même aucune lib.
 - `http/` (et `mcp/`) n'importent ni `store/`, ni `ebay/`, ni les libs eBay (`axios`, `ebay-api`), ni Prisma : seulement les services (via des interfaces), `errors/` et les types de `config/`.
-- `services/` n'importe ni Express ni `crypto/` ; Prisma reste dans `store/`, les libs eBay dans `ebay/` (aujourd'hui `services/ebayService/`).
+- `services/` n'importe ni Express ni `crypto/` ; Prisma reste dans `store/`, les libs eBay dans `ebay/`.
+- `ebay-api` et `axios` ne sont importés que dans `ebay/` ; `ebay/` n'importe ni `http/`, ni `services/`, ni Prisma (il utilise les interfaces de `store/`). Les types eBay bruts ne sortent pas de `ebay/` (ex. `SellerIdentity`).
 - `store/` n'importe ni `services/` ni `http/` ; `@prisma/client`, l'adaptateur et `src/generated/` ne sont importés que dans `store/`.
 - Les dépendances sont injectées depuis `index.ts` (configs, stockage, services, sérialiseur de logs) ; pas de singleton avec état.
 - Les services prennent un `accountId` explicite et ne gardent pas d'état de token entre deux appels (cible de la phase 2 : l'`EbayService` actuel, mono-compte, n'y est pas encore).
@@ -53,7 +54,8 @@ Règles d'import (celles qui sont vérifiables le sont dans `src/architecture.te
 - Le refresh token n'est jamais stocké en clair : chiffré par `crypto/tokenCipher` avec l'`accountId` en donnée authentifiée (un token ne se déchiffre que pour son compte). `TOKEN_ENCRYPTION_KEY` ne change pas sans reconnecter les comptes.
 - Aucune erreur Prisma brute ne sort de `store/` : tout passe par `StoreError` (nom + code Prisma, jamais le message, qui recopie les arguments de l'appel). `redactPrismaLog` est l'expurgeur Prisma du sérialiseur de logs construit dans `index.ts`.
 - Un token illisible (clé changée, ligne altérée) devient `UnreadableTokenError` (code interne `TOKEN_UNREADABLE`) ; le service le traduit en `EBAY_AUTH_REQUIRED` pour ce compte seulement.
-- Les tokens sont chargés à la demande (premier appel eBay d'un compte), jamais au démarrage : un compte illisible ne bloque ni le démarrage ni les autres comptes.
+- Les tokens sont lus dans le `TokenStore` à chaque appel eBay (`ebay/ebayClient`, `forAccount(accountId)`), jamais au démarrage, et le client `ebay-api` est recréé à chaque fois (pas de cache de clients) : un compte illisible ne bloque ni le démarrage ni les autres comptes, et rien n'est à invalider à la reconnexion.
+- Refresh : access token rafraîchi 5 min avant l'échéance, nouveaux tokens sauvés avant usage. Seul état en mémoire : le verrou de refresh par compte (`Map<accountId, Promise>`, vidé à la fin du refresh), qui relit les tokens sous verrou. `invalid_grant` (ou tokens illisibles) → compte `NEEDS_REAUTH` + `EBAY_AUTH_REQUIRED` (409) ; un compte non `CONNECTED` répond `EBAY_AUTH_REQUIRED` sans appel eBay ; un id inconnu ou mal formé → `NOT_FOUND`.
 - Tests : Prisma est mocké (faux client `jest.fn`) ; `npm test` n'a jamais besoin de base.
 
 ## Variables d'environnement
@@ -65,11 +67,11 @@ Voir [.env.example](.env.example). Validées au démarrage par `src/config/env` 
 - **`process.env` uniquement dans `src/config/env/`** (vérifié par `src/architecture.test.ts`, qui interdit aussi tout `.js` dans `src/`).
 - **Erreurs** : lever une `AppError(code, message, { cause, details })`. Toute erreur sort par `next(err)` (handlers async enveloppés dans `asyncHandler`) jusqu'au middleware central, qui rend `{ "error": { "code", "message", "details"? } }`. Aucune route ni middleware ne répond lui-même une erreur. Le status HTTP vient d'une seule table dans `http/` : 401 est réservé à la clé de la gateway, les erreurs d'autorisation eBay ne sont jamais en 401. Codes en `MAJUSCULES_ANGLAISES`. Chaque adaptateur sortant traduit ses propres erreurs (eBay → `fromEbayError`).
 - **Messages d'erreur, logs, noms et commentaires en anglais.**
-- **Pas de secret dans les logs** : ni token, ni identifiants d'application, ni corps de réponse eBay, ni en-têtes. Jamais d'objet d'erreur brut dans un log : passer par le sérialiseur (`toLogSafe`, ou celui construit avec les expurgeurs de chaque source, ex. axios côté eBay, Prisma côté `store/`). Une valeur qui n'est pas une `Error` n'est jamais loguée, seulement son type. Les 5xx sont logués par le middleware, pas les 4xx.
+- **Pas de secret dans les logs** : ni token, ni identifiants d'application, ni corps de réponse eBay, ni en-têtes. Jamais d'objet d'erreur brut dans un log : passer par le sérialiseur (`toLogSafe`, ou celui construit avec les expurgeurs de chaque source, ex. `redactEbayError` côté eBay pour les erreurs axios et `ebay-api`, dont le `meta` contient en-têtes et corps, `redactPrismaLog` côté `store/`). Une valeur qui n'est pas une `Error` n'est jamais loguée, seulement son type. Les 5xx sont logués par le middleware, pas les 4xx.
 - **Connexion d'un compte (OAuth)** : `POST /accounts` crée un compte `PENDING` et renvoie l'URL eBay ; le `state` est signé HMAC-SHA256 (`OAUTH_STATE_SECRET`, `services/oauthState`) avec `accountId`, expiration (15 min) et nonce. Le callback vérifie le `state` avant tout appel eBay, puis `AccountStore.connect` écrit tokens + `ebayUserId` + `CONNECTED` en une seule écriture. Seule exception au format JSON : les erreurs du callback (ouvert dans le navigateur) sont rendues en page HTML par le middleware central (`res.locals.htmlErrors`), texte échappé.
 - **Réponses normalisées** : ne pas renvoyer le JSON brut d'eBay dans les nouvelles routes (format maison stable, voir PLAN.md phase 4).
 - **OAuth** : corps de requête construits avec `URLSearchParams`, jamais par concaténation.
-- Tests HTTP : `supertest` sur `createApp(...)` avec un `EbayServicePort` mocké ; `axios` espionné avec `jest.spyOn` (garder le vrai `axios.isAxiosError`). Ne jamais lire le vrai `.env`, écrire `tokens.json` ni toucher une vraie base depuis les tests.
+- Tests HTTP : `supertest` sur `createApp(...)` avec des ports de services mockés. Pour faire tourner la vraie couche `ebay/`, injecter une fausse couche HTTP `ebay-api` (`EbayHttpRequest` : `get`, `postForm`… en `jest.fn`) dans `createEbayClientFactory` / `createEbayOAuthClient` ; les erreurs simulées sont de vraies `AxiosError`. Ne jamais lire le vrai `.env`, écrire `tokens.json` ni toucher une vraie base depuis les tests.
 
 ## Fichiers locaux sensibles
 

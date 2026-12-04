@@ -20,9 +20,7 @@ const makeConfig = (overrides: Partial<EbayConfig> = {}): EbayConfig => ({
 const makeService = (overrides: Partial<EbayServicePort> = {}): jest.Mocked<EbayServicePort> =>
   ({
     config: makeConfig(),
-    baseUrl: 'https://api.sandbox.ebay.com',
-    accessToken: null,
-    tokenExpiration: null,
+    getStatus: jest.fn().mockResolvedValue({ hasToken: false, tokenExpiration: null }),
     getActiveListings: jest.fn(),
     ...overrides,
   }) as jest.Mocked<EbayServicePort>;
@@ -52,6 +50,7 @@ const makeAccountService = (): jest.Mocked<AccountServicePort> => ({
   createAccount: jest.fn().mockResolvedValue({ account: ACCOUNT, authUrl: AUTH_URL }),
   defaultAccountAuthorizationUrl: jest.fn().mockResolvedValue(AUTH_URL),
   completeAuthorization: jest.fn().mockResolvedValue({ ...ACCOUNT, status: 'CONNECTED' }),
+  getSellerIdentity: jest.fn(),
 });
 
 /** Builds the app with a generous rate limit unless `http` is given. */
@@ -154,7 +153,9 @@ describe('createApp', () => {
 
   describe('GET /status', () => {
     it('should report sandbox environment and token state', async () => {
-      const ebayService = makeService({ accessToken: 'abc', tokenExpiration: 1234 });
+      const ebayService = makeService({
+        getStatus: jest.fn().mockResolvedValue({ hasToken: true, tokenExpiration: 1234 }),
+      });
 
       const res = await request(makeApp(ebayService)).get('/status').set(AUTH);
 
@@ -193,6 +194,75 @@ describe('createApp', () => {
 
         expect(res.body.environment).toBe('sandbox');
       });
+    });
+  });
+
+  describe('GET /status failures', () => {
+    it('should answer through the error handler when the status cannot be read', async () => {
+      jest.spyOn(console, 'error').mockImplementation(() => {});
+      const ebayService = makeService({
+        getStatus: jest.fn().mockRejectedValue(new Error('database down')),
+      });
+
+      const res = await request(makeApp(ebayService)).get('/status').set(AUTH);
+
+      expect(res.status).toBe(500);
+      expect(res.body.error.code).toBe('INTERNAL_ERROR');
+    });
+  });
+
+  describe('GET /accounts/:id/me', () => {
+    const IDENTITY = {
+      accountId: ACCOUNT.id,
+      ebayUserId: 'ebay-user-1',
+      username: 'seller',
+      accountType: 'INDIVIDUAL',
+      registrationMarketplaceId: 'EBAY_FR',
+    };
+
+    it('should return the seller identity of the account', async () => {
+      const accountService = makeAccountService();
+      accountService.getSellerIdentity.mockResolvedValue(IDENTITY);
+
+      const res = await request(makeApp(makeService(), HTTP, accountService))
+        .get(`/accounts/${ACCOUNT.id}/me`)
+        .set(AUTH);
+
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual(IDENTITY);
+      expect(accountService.getSellerIdentity).toHaveBeenCalledWith(ACCOUNT.id);
+    });
+
+    it.each([
+      ['an unknown account', new AppError('NOT_FOUND', 'Account not found'), 404],
+      [
+        'an account to re-authorize',
+        new AppError('EBAY_AUTH_REQUIRED', 'eBay authentication required'),
+        409,
+      ],
+      ['an eBay failure', new AppError('EBAY_API_ERROR', 'eBay API request failed'), 502],
+    ])('should answer %s in the unified error format', async (_label, failure, status) => {
+      jest.spyOn(console, 'error').mockImplementation(() => {});
+      const accountService = makeAccountService();
+      accountService.getSellerIdentity.mockRejectedValue(failure);
+
+      const res = await request(makeApp(makeService(), HTTP, accountService))
+        .get(`/accounts/${ACCOUNT.id}/me`)
+        .set(AUTH);
+
+      expect(res.status).toBe(status);
+      expect(res.body).toEqual({ error: { code: failure.code, message: failure.message } });
+    });
+
+    it('should require the gateway API key', async () => {
+      const accountService = makeAccountService();
+
+      const res = await request(makeApp(makeService(), HTTP, accountService)).get(
+        `/accounts/${ACCOUNT.id}/me`,
+      );
+
+      expect(res.status).toBe(401);
+      expect(accountService.getSellerIdentity).not.toHaveBeenCalled();
     });
   });
 

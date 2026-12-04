@@ -1,10 +1,10 @@
+import type { EbayGateway, EbayOAuthClient, SellerIdentity } from '../../ebay';
 import { AppError } from '../../errors';
 import {
   type Account,
   AccountNotConnectableError,
   type AccountStore,
 } from '../../store/accountStore';
-import type { EbayOAuthClient } from '../ebayService';
 import type { OAuthStateSigner } from '../oauthState';
 
 const MAX_LABEL_LENGTH = 100;
@@ -12,6 +12,8 @@ const MAX_LABEL_LENGTH = 100;
 export interface AccountServiceDependencies {
   accountStore: AccountStore;
   oauthClient: EbayOAuthClient;
+  /** Per-account eBay calls (tokens loaded and refreshed by the eBay layer). */
+  ebay: Pick<EbayGateway, 'getSellerIdentity'>;
   stateSigner: OAuthStateSigner;
   /** Marketplace and scopes given to new accounts (one eBay environment per instance). */
   marketplaceId: string;
@@ -83,6 +85,14 @@ export class AccountService {
       if (!(connectError instanceof AccountNotConnectableError)) throw connectError;
       throw new AppError('ACCOUNT_ALREADY_CONNECTED', 'Account is already connected');
     }
+  }
+
+  /**
+   * Identity of the seller, read from eBay with the account tokens: end-to-end proof that the
+   * account works. NOT_FOUND for an unknown account, EBAY_AUTH_REQUIRED if it must reconnect.
+   */
+  async getSellerIdentity(accountId: string): Promise<SellerIdentity> {
+    return this.deps.ebay.getSellerIdentity(accountId);
   }
 
   private authorizationUrl(accountId: string): string {

@@ -1,8 +1,10 @@
 import { inspect } from 'node:util';
 import { AxiosError, AxiosHeaders, type InternalAxiosRequestConfig } from 'axios';
+import { EBayApiError } from 'ebay-api/lib/errors';
 import type { AppConfig } from './config/env';
+import type { EbayGateway } from './ebay';
+import { EBAY_SCOPES } from './ebay';
 import { Prisma } from './generated/prisma/client';
-import { EBAY_SCOPES } from './services/ebayService';
 import { StoreError } from './store/prismaErrors';
 
 jest.mock('./config/env', () => ({
@@ -13,6 +15,10 @@ jest.mock('./http/app', () => ({ createApp: jest.fn() }));
 jest.mock('./services/ebayService', () => ({
   ...jest.requireActual('./services/ebayService'),
   EbayService: jest.fn(),
+}));
+jest.mock('./services/accountService', () => ({
+  ...jest.requireActual('./services/accountService'),
+  AccountService: jest.fn(),
 }));
 jest.mock('./store/prismaClient', () => ({ createPrismaClient: jest.fn() }));
 jest.mock('./crypto/tokenCipher', () => ({ createTokenCipher: jest.fn() }));
@@ -48,12 +54,13 @@ interface Mocks {
   env: EnvModule;
   createApp: jest.Mock;
   EbayService: jest.Mock;
+  AccountService: jest.Mock;
   createPrismaClient: jest.Mock;
   createTokenCipher: jest.Mock;
   PrismaTokenStore: jest.Mock;
   PrismaAccountStore: jest.Mock;
   tokenStore: { get: jest.Mock; save: jest.Mock };
-  accountStore: { ensureDefaultAccount: jest.Mock; setStatus: jest.Mock };
+  accountStore: Record<string, jest.Mock>;
   listen: jest.Mock;
   prisma: object;
   cipher: object;
@@ -76,6 +83,9 @@ const startServer = (setup: (mocks: Mocks) => void): Mocks => {
     const env = require('./config/env') as EnvModule;
     const { createApp } = require('./http/app') as { createApp: jest.Mock };
     const { EbayService } = require('./services/ebayService') as { EbayService: jest.Mock };
+    const { AccountService } = require('./services/accountService') as {
+      AccountService: jest.Mock;
+    };
     const { createPrismaClient } = require('./store/prismaClient') as {
       createPrismaClient: jest.Mock;
     };
@@ -92,7 +102,7 @@ const startServer = (setup: (mocks: Mocks) => void): Mocks => {
     const prisma = { kind: 'prisma' };
     const cipher = { kind: 'cipher' };
     const tokenStore = { get: jest.fn(), save: jest.fn() };
-    const accountStore = {
+    const accountStore: Record<string, jest.Mock> = {
       ensureDefaultAccount: jest.fn().mockResolvedValue(ACCOUNT_ID),
       setStatus: jest.fn(),
     };
@@ -105,6 +115,7 @@ const startServer = (setup: (mocks: Mocks) => void): Mocks => {
       env,
       createApp,
       EbayService,
+      AccountService,
       createPrismaClient,
       createTokenCipher,
       PrismaTokenStore,
@@ -222,16 +233,44 @@ describe('src/index (server bootstrap)', () => {
       });
     });
 
-    it('should wire EbayService to the token store, the account store and the default account', async () => {
-      const { EbayService, tokenStore, accountStore } = startServer(validSetup);
+    it('should wire EbayService to the eBay gateway, the token store and the default account', async () => {
+      const { EbayService, tokenStore } = startServer(validSetup);
       await flush();
 
       expect(EbayService).toHaveBeenCalledTimes(1);
       expect(EbayService).toHaveBeenCalledWith(config.ebay, {
+        ebay: expect.objectContaining({ getActiveListings: expect.any(Function) }),
         tokenStore,
-        accountStore,
         accountId: ACCOUNT_ID,
       });
+    });
+
+    it('should give AccountService the same eBay gateway, the account store and the unified scopes', async () => {
+      const { EbayService, AccountService, accountStore } = startServer(validSetup);
+      await flush();
+
+      expect(AccountService).toHaveBeenCalledTimes(1);
+      const deps = AccountService.mock.calls[0][0];
+      expect(deps).toMatchObject({
+        accountStore,
+        marketplaceId: 'EBAY_FR',
+        scopes: EBAY_SCOPES,
+        defaultAccountId: ACCOUNT_ID,
+      });
+      expect(deps.ebay).toBe(EbayService.mock.calls[0][1].ebay);
+      expect((deps.ebay as EbayGateway).getSellerIdentity).toEqual(expect.any(Function));
+      expect(deps.oauthClient.authorizationUrl('st')).toContain('auth.sandbox.ebay.com');
+    });
+
+    it('should build the eBay gateway on the token and account stores (no eBay call at startup)', async () => {
+      const { EbayService, accountStore, tokenStore } = startServer(validSetup);
+      await flush();
+      const gateway = EbayService.mock.calls[0][1].ebay as EbayGateway;
+      accountStore.get = jest.fn().mockResolvedValue(null);
+
+      await expect(gateway.forAccount(ACCOUNT_ID)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      expect(accountStore.get).toHaveBeenCalledWith(ACCOUNT_ID);
+      expect(tokenStore.get).not.toHaveBeenCalled();
     });
 
     it('should use the account id returned by ensureDefaultAccount', async () => {
@@ -254,13 +293,13 @@ describe('src/index (server bootstrap)', () => {
     });
 
     it('should create the app with the service, the http config and a log serializer', async () => {
-      const { createApp, EbayService, listen } = startServer(validSetup);
+      const { createApp, EbayService, AccountService, listen } = startServer(validSetup);
       await flush();
 
       expect(createApp).toHaveBeenCalledWith({
         services: {
           ebayService: EbayService.mock.instances[0],
-          accountService: expect.any(Object),
+          accountService: AccountService.mock.instances[0],
         },
         http: config.http,
         logSerializer: expect.any(Function),
@@ -304,6 +343,23 @@ describe('src/index (server bootstrap)', () => {
 
       for (const secret of SECRETS) expect(output).not.toContain(secret);
       expect(output).toContain('https://api.ebay.com/sell/inventory');
+      expect(output).toContain('503');
+    });
+
+    it('should give the app a log serializer that redacts ebay-api errors', async () => {
+      const { createApp } = startServer(validSetup);
+      await flush();
+      const { logSerializer } = createApp.mock.calls[0][0] as {
+        logSerializer: (error: unknown) => unknown;
+      };
+      const libError = new EBayApiError('SECRET_BODY_MARKER', 'SECRET_BODY_MARKER', {
+        req: { headers: { Authorization: 'Bearer SECRET_ACCESS_MARKER' }, url: 'https://x/y' },
+        res: { status: 503, data: 'SECRET_BODY_MARKER' },
+      } as never);
+
+      const output = serialize(logSerializer(libError));
+
+      for (const secret of SECRETS) expect(output).not.toContain(secret);
       expect(output).toContain('503');
     });
 

@@ -16,5 +16,13 @@ export function accountsRouter(accountService: AccountServicePort): Router {
     }),
   );
 
+  // Seller identity read from eBay with the account tokens (refreshed if needed).
+  router.get(
+    '/accounts/:id/me',
+    asyncHandler(async (req, res) => {
+      res.json(await accountService.getSellerIdentity(req.params.id));
+    }),
+  );
+
   return router;
 }

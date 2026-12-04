@@ -1,0 +1,88 @@
+import axios from 'axios';
+import { EBayError, EBayInvalidGrant } from 'ebay-api/lib/errors';
+import { AppError, type LogRedactor } from '../../errors';
+
+/** What ebay-api keeps in `meta`: request (headers with the token!) and response (eBay body). */
+interface LibErrorMeta {
+  req?: { method?: string; url?: string };
+  res?: { status?: number };
+}
+
+type LibError = Error & { meta?: unknown; errorCode?: unknown };
+
+/**
+ * An ebay-api error. Also recognised by shape (EBay* name + `meta`), since `instanceof` fails
+ * when another copy of the library threw it: an unrecognised one would be logged with its
+ * message, which comes from the eBay response body.
+ */
+const isLibError = (error: unknown): error is LibError =>
+  error instanceof EBayError ||
+  (error instanceof Error &&
+    /^EBay|^Ebay/.test(error.name) &&
+    typeof (error as LibError).meta === 'object');
+
+const metaOf = (error: LibError): LibErrorMeta => (error.meta ?? {}) as LibErrorMeta;
+
+/** Translates an error raised while calling eBay (axios or ebay-api) into a stable AppError. */
+export function fromEbayError(error: unknown): AppError {
+  if (error instanceof AppError) return error;
+
+  let status: number | undefined;
+  if (axios.isAxiosError(error)) {
+    status = error.response?.status;
+  } else if (isLibError(error)) {
+    status = metaOf(error).res?.status;
+  } else {
+    return new AppError('INTERNAL_ERROR', 'Internal server error', { cause: error });
+  }
+
+  if (status === 401) {
+    return new AppError('EBAY_AUTH_EXPIRED', 'eBay authentication expired', { cause: error });
+  }
+  if (status === 429) {
+    return new AppError('EBAY_RATE_LIMIT', 'eBay rate limit reached', { cause: error });
+  }
+  const detail = status ? `status ${status}` : 'no response';
+  return new AppError('EBAY_API_ERROR', `eBay API request failed (${detail})`, { cause: error });
+}
+
+/**
+ * True when eBay refused the refresh token itself (expired or revoked): the account must be
+ * re-authorized. ebay-api throws the raw axios error from the token endpoint.
+ */
+export function isInvalidGrant(error: unknown): boolean {
+  if (error instanceof EBayInvalidGrant) return true;
+  if (isLibError(error)) return error.name === 'EBayInvalidGrant';
+  if (!axios.isAxiosError(error)) return false;
+  const data: unknown = error.response?.data;
+  return (
+    typeof data === 'object' && data !== null && 'error' in data && data.error === 'invalid_grant'
+  );
+}
+
+/**
+ * Keeps what helps diagnosing an eBay call (method, URL without query, status, eBay error code),
+ * never headers, bodies nor eBay messages (they come from the response body).
+ */
+export const redactEbayError: LogRedactor = (error) => {
+  if (axios.isAxiosError(error)) {
+    return {
+      message: error.message,
+      code: error.code,
+      method: error.config?.method?.toUpperCase(),
+      url: error.config?.url?.split('?')[0],
+      status: error.response?.status,
+    };
+  }
+  if (isLibError(error)) {
+    const meta = metaOf(error);
+    return {
+      name: error.name,
+      errorCode: error.errorCode,
+      method: meta.req?.method?.toUpperCase(),
+      url: meta.req?.url?.split('?')[0],
+      status: meta.res?.status,
+    };
+  }
+  return undefined;
+};
