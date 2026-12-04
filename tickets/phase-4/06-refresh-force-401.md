@@ -15,10 +15,10 @@ Aujourd'hui, un 401 d'eBay sur un access token encore valide (révoqué, ou horl
 
 ## Critères d'acceptation
 
-- [ ] 401 puis succès après refresh → 200, nouveaux tokens en base, un seul refresh (test avec une fausse couche HTTP `ebay-api`).
-- [ ] 401, refresh, 401 → 502 `EBAY_AUTH_EXPIRED`, deux appels eBay au total, pas plus.
-- [ ] 401 puis `invalid_grant` → compte `NEEDS_REAUTH`, 409 `EBAY_AUTH_REQUIRED`.
-- [ ] Deux appels concurrents qui prennent un 401 → un seul refresh.
-- [ ] `GET /accounts/:id/me` profite du mécanisme (test).
-- [ ] Le refresh avant échéance (5 min) marche comme avant (tests existants verts).
-- [ ] typecheck, lint, tests passent, couverture 100 %.
+- [x] 401 puis succès après refresh → 200, nouveaux tokens en base, un seul refresh (test avec une fausse couche HTTP `ebay-api`).
+- [x] 401, refresh, 401 → 502 `EBAY_AUTH_EXPIRED`, deux appels eBay au total, pas plus.
+- [x] 401 puis `invalid_grant` → compte `NEEDS_REAUTH`, 409 `EBAY_AUTH_REQUIRED`.
+- [x] Deux appels concurrents qui prennent un 401 → un seul refresh.
+- [x] `GET /accounts/:id/me` profite du mécanisme (test).
+- [x] Le refresh avant échéance (5 min) marche comme avant (tests existants verts).
+- [x] typecheck, lint, tests passent, couverture 100 %.

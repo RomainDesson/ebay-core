@@ -29,10 +29,11 @@ export interface EbayGatewayDependencies {
 
 export function createEbayGateway({ clients }: EbayGatewayDependencies): EbayGateway {
   return {
-    forAccount: (accountId) => clients.forAccount(accountId),
+    forAccount: clients.forAccount,
+    withAccount: clients.withAccount,
 
     async getSellerIdentity(accountId) {
-      const user = await fetchEbayUser(await clients.forAccount(accountId));
+      const user = await clients.withAccount(accountId, fetchEbayUser);
       if (user.username === null) throw invalidResponse('no username');
       return {
         accountId,
@@ -44,7 +45,7 @@ export function createEbayGateway({ clients }: EbayGatewayDependencies): EbayGat
     },
 
     async listActiveListings(accountId, pagination) {
-      return fetchActiveListings(await clients.forAccount(accountId), pagination);
+      return clients.withAccount(accountId, (client) => fetchActiveListings(client, pagination));
     },
   };
 }

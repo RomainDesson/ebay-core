@@ -97,23 +97,24 @@ const rejectionOf = async (promise: Promise<unknown>): Promise<AppError> => {
 /** Real client factory on fake stores (valid token) and a fake HTTP layer. */
 const setup = ({ sandbox = true, found = ACCOUNT as Account | null } = {}) => {
   const request = fakeRequest();
+  const tokenStore = {
+    get: jest.fn().mockResolvedValue({
+      accessToken: 'access-token',
+      accessTokenExpiresAt: new Date(NOW + 60 * 60 * 1000),
+      refreshToken: 'refresh-token',
+      refreshTokenExpiresAt: null,
+    }),
+    save: jest.fn(),
+  };
   const clients = createEbayClientFactory({
     config: { ...config, sandbox },
-    tokenStore: {
-      get: jest.fn().mockResolvedValue({
-        accessToken: 'access-token',
-        accessTokenExpiresAt: new Date(NOW + 60 * 60 * 1000),
-        refreshToken: 'refresh-token',
-        refreshTokenExpiresAt: null,
-      }),
-      save: jest.fn(),
-    },
+    tokenStore,
     accountStore: { get: jest.fn().mockResolvedValue(found), setStatus: jest.fn() },
     request,
     now: () => NOW,
   });
   const gateway = createEbayGateway({ clients });
-  return { gateway, request };
+  return { gateway, request, tokenStore };
 };
 
 /** What eBay's commerce.identity getUser returns, personal data included. */
@@ -194,7 +195,6 @@ describe('createEbayGateway', () => {
     });
 
     it.each([
-      [401, 'EBAY_AUTH_EXPIRED'],
       [429, 'EBAY_RATE_LIMIT'],
       [500, 'EBAY_API_ERROR'],
     ])('should translate an eBay %i into %s', async (status, code) => {
@@ -205,6 +205,52 @@ describe('createEbayGateway', () => {
 
       expect(error).toBeInstanceOf(AppError);
       expect(error.code).toBe(code);
+    });
+
+    it('should refresh once and replay the call when eBay answers 401 on a valid access token', async () => {
+      // Given
+      const { gateway, request, tokenStore } = setup();
+      request.get.mockRejectedValueOnce(httpError(401)).mockResolvedValueOnce({ data: EBAY_USER });
+      request.postForm.mockResolvedValue({
+        data: {
+          access_token: 'new-access-token',
+          expires_in: 7200,
+          token_type: 'User Access Token',
+        },
+      });
+
+      // When
+      const identity = await gateway.getSellerIdentity(ACCOUNT_ID);
+
+      // Then
+      expect(identity.ebayUserId).toBe('ebay-user-1');
+      expect(request.postForm).toHaveBeenCalledTimes(1);
+      expect(tokenStore.save).toHaveBeenCalledWith(
+        ACCOUNT_ID,
+        expect.objectContaining({ accessToken: 'new-access-token' }),
+      );
+      expect(request.get).toHaveBeenCalledTimes(2);
+      expect(request.get.mock.calls[1][1].headers.Authorization).toBe('Bearer new-access-token');
+    });
+
+    it('should answer EBAY_AUTH_EXPIRED when eBay still answers 401 after the refresh', async () => {
+      // Given
+      const { gateway, request } = setup();
+      request.get.mockRejectedValue(httpError(401));
+      request.postForm.mockResolvedValue({
+        data: {
+          access_token: 'new-access-token',
+          expires_in: 7200,
+          token_type: 'User Access Token',
+        },
+      });
+
+      // When
+      const error = await rejectionOf(gateway.getSellerIdentity(ACCOUNT_ID));
+
+      // Then
+      expect(error.code).toBe('EBAY_AUTH_EXPIRED');
+      expect(request.get).toHaveBeenCalledTimes(2);
     });
 
     it('should propagate the client factory errors (unknown account)', async () => {
@@ -379,6 +425,57 @@ describe('createEbayGateway', () => {
         expect(error).toBeInstanceOf(AppError);
         expect(error.code).toBe('INTERNAL_ERROR');
         expect(error.message).not.toContain('secret-proxy-text');
+      });
+    });
+
+    describe('401 from eBay', () => {
+      const refreshResponse = {
+        data: {
+          access_token: 'new-access-token',
+          expires_in: 7200,
+          token_type: 'User Access Token',
+        },
+      };
+
+      it('should refresh once, replay the call with the new token and return the listings when eBay answers 401', async () => {
+        // Given
+        const { gateway, request, tokenStore } = frSetup();
+        request.post
+          .mockRejectedValueOnce(tradingHttpError(401))
+          .mockResolvedValueOnce({ data: activeList([itemXml()], 1) });
+        request.postForm.mockResolvedValue(refreshResponse);
+
+        // When
+        const page = await gateway.listActiveListings(ACCOUNT_ID, PAGINATION);
+
+        // Then
+        expect(page.total).toBe(1);
+        expect(page.items).toHaveLength(1);
+        expect(request.postForm).toHaveBeenCalledTimes(1);
+        expect(tokenStore.save).toHaveBeenCalledWith(
+          ACCOUNT_ID,
+          expect.objectContaining({ accessToken: 'new-access-token' }),
+        );
+        expect(request.post).toHaveBeenCalledTimes(2);
+        const firstOptions = request.post.mock.calls[0][2];
+        const replayOptions = request.post.mock.calls[1][2];
+        expect(firstOptions.headers['X-EBAY-API-IAF-TOKEN']).toBe('access-token');
+        expect(replayOptions.headers['X-EBAY-API-IAF-TOKEN']).toBe('new-access-token');
+      });
+
+      it('should answer EBAY_AUTH_EXPIRED after exactly two Trading calls and one refresh when eBay still answers 401', async () => {
+        // Given
+        const { gateway, request } = frSetup();
+        request.post.mockRejectedValue(tradingHttpError(401));
+        request.postForm.mockResolvedValue(refreshResponse);
+
+        // When
+        const error = await rejectionOf(gateway.listActiveListings(ACCOUNT_ID, PAGINATION));
+
+        // Then
+        expect(error.code).toBe('EBAY_AUTH_EXPIRED');
+        expect(request.post).toHaveBeenCalledTimes(2);
+        expect(request.postForm).toHaveBeenCalledTimes(1);
       });
     });
   });
