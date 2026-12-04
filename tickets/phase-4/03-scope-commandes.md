@@ -16,12 +16,19 @@ Les commandes (Sell Fulfillment) demandent un scope que les comptes n'ont pas. C
 
 ## Critères d'acceptation
 
-- [ ] Un nouveau compte demande `sell.fulfillment` dans l'URL d'autorisation.
-- [ ] Après le callback, `Account.scopes` = `EBAY_SCOPES` (test store + service), y compris pour un compte reconnecté.
-- [ ] Compte `CONNECTED` sans `sell.fulfillment` + `reauth` → 200 avec `authUrl`, compte en `NEEDS_REAUTH`.
-- [ ] Compte `CONNECTED` avec tous les scopes + `reauth` → 409 `ACCOUNT_ALREADY_CONNECTED`, statut inchangé.
-- [ ] Reconnexion par un autre vendeur → 409 `EBAY_ACCOUNT_MISMATCH`, rien n'est écrit (test existant toujours vert).
-- [ ] Contrôle de scope manquant → 409 `EBAY_AUTH_REQUIRED`, aucun appel eBay, statut du compte inchangé.
-- [ ] `GET /accounts/:id/me` marche toujours pour un compte sans le nouveau scope.
-- [ ] Les réponses ne renvoient toujours pas les scopes (`AccountSummary`).
-- [ ] typecheck, lint, tests passent, couverture 100 %.
+- [x] Un nouveau compte demande `sell.fulfillment` dans l'URL d'autorisation.
+- [x] Après le callback, `Account.scopes` = `EBAY_SCOPES` (test store + service), y compris pour un compte reconnecté.
+- [x] Compte `CONNECTED` sans `sell.fulfillment` + `reauth` → 200 avec `authUrl`, compte en `NEEDS_REAUTH`.
+- [x] Compte `CONNECTED` avec tous les scopes + `reauth` → 409 `ACCOUNT_ALREADY_CONNECTED`, statut inchangé.
+- [x] Reconnexion par un autre vendeur → 409 `EBAY_ACCOUNT_MISMATCH`, rien n'est écrit (test existant toujours vert).
+- [x] Contrôle de scope manquant → 409 `EBAY_AUTH_REQUIRED`, aucun appel eBay, statut du compte inchangé.
+- [x] `GET /accounts/:id/me` marche toujours pour un compte sans le nouveau scope.
+- [x] Les réponses ne renvoient toujours pas les scopes (`AccountSummary`).
+- [x] typecheck, lint, tests passent, couverture 100 %.
+
+## Suivi
+
+- Scopes en deux chemins : l'URL d'autorisation lit `EBAY_SCOPES` dans `ebay/ebayOAuth`, mais `AccountService` reçoit `scopes` injectés depuis `index.ts` et les écrit dans `Account.scopes` (création et `connect`). Les deux valent `EBAY_SCOPES` aujourd'hui, rien ne force leur égalité. À faire : retirer `scopes` des dépendances du service et les lire depuis `ebay/` (par ex. exposés par `EbayOAuthClient`), ou assumer ce choix.
+- `Account.scopes` = scopes demandés, pas ceux qu'eBay a réellement accordés.
+- Le contrôle de scope vit dans `load()` de `ebay/ebayClient`, commun à `forAccount` et `withAccount` : il passe avant la lecture des tokens et avant le refresh forcé de p4-06. p4-04 appelle `withAccount(id, call, { requiredScopes: [FULFILLMENT_SCOPE] })` et ajoute `FULFILLMENT_SCOPE` à `src/ebay/index.ts`.
+- Après `reauth`, le compte reste `NEEDS_REAUTH` jusqu'au callback : ses annonces s'arrêtent pendant ce temps (voulu).

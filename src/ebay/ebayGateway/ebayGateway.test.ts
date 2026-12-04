@@ -139,7 +139,36 @@ describe('createEbayGateway', () => {
     expect(typeof gateway.forAccount).toBe('function');
   });
 
+  describe('forAccount', () => {
+    it('should pass the required scopes to the client factory', async () => {
+      // Given
+      const clients = { forAccount: jest.fn().mockResolvedValue({}), withAccount: jest.fn() };
+      const gateway = createEbayGateway({ clients });
+
+      // When
+      await gateway.forAccount(ACCOUNT_ID, { requiredScopes: ['scope/orders'] });
+
+      // Then
+      expect(clients.forAccount).toHaveBeenCalledWith(ACCOUNT_ID, {
+        requiredScopes: ['scope/orders'],
+      });
+    });
+  });
+
   describe('getSellerIdentity', () => {
+    it('should still read the identity of a CONNECTED account without the fulfillment scope', async () => {
+      // Given
+      const { gateway, request } = setup();
+      request.get.mockResolvedValue({ data: EBAY_USER });
+
+      // When
+      const identity = await gateway.getSellerIdentity(ACCOUNT_ID);
+
+      // Then
+      expect(ACCOUNT.scopes).not.toContain('https://api.ebay.com/oauth/api_scope/sell.fulfillment');
+      expect(identity.ebayUserId).toBe('ebay-user-1');
+    });
+
     it.each([
       [true, 'https://apiz.sandbox.ebay.com/commerce/identity/v1/user/'],
       [false, 'https://apiz.ebay.com/commerce/identity/v1/user/'],
@@ -310,6 +339,21 @@ describe('createEbayGateway', () => {
         expect(body).toMatch(/<PageNumber>\s*2\s*<\/PageNumber>/);
         expect(body).toMatch(/<EntriesPerPage>\s*10\s*<\/EntriesPerPage>/);
         expect(options.headers['X-EBAY-API-SITEID']).toBe(71);
+      });
+
+      it('should list the active listings of a CONNECTED account without the fulfillment scope', async () => {
+        // Given
+        const { gateway, request } = frSetup();
+        request.post.mockResolvedValue({ data: activeList([itemXml()], 1) });
+
+        // When
+        const page = await gateway.listActiveListings(ACCOUNT_ID, PAGINATION);
+
+        // Then
+        expect(FR_ACCOUNT.scopes).not.toContain(
+          'https://api.ebay.com/oauth/api_scope/sell.fulfillment',
+        );
+        expect(page.items).toHaveLength(1);
       });
 
       it('should fail with INTERNAL_ERROR naming the marketplace, without calling eBay, when it has no site id', async () => {
