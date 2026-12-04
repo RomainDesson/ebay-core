@@ -93,6 +93,8 @@ Une **gateway eBay** auto-hébergée (hébergement à choisir) qui :
 
 ### Phase 4 — Fonctionnalités eBay (lecture)
 
+> Tickets : [`tickets/phase-4/`](tickets/phase-4/README.md).
+
 Corriger la récupération des annonces (l'endpoint actuel `/sell/marketplace/v1/item` n'existe pas).
 
 | Route | API eBay utilisée |
