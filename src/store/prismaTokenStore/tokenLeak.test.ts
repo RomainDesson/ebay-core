@@ -114,7 +114,7 @@ describe('token leak through Prisma errors (OAuth callback)', () => {
       scopes: [],
     });
     const app = createApp({
-      services: { accountService },
+      services: { accountService, listingService: { listListings: jest.fn() } },
       http: {
         apiKey: API_KEY,
         rateLimit: { windowMs: 60_000, max: 1000, publicMax: 1000 },

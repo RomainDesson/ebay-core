@@ -1,9 +1,11 @@
 import { Router } from 'express';
-import { AppError } from '../../errors';
 import { asyncHandler } from '../asyncHandler';
-import type { AccountServicePort } from './types';
+import type { AccountServicePort, ListingServicePort } from './types';
 
-export function accountsRouter(accountService: AccountServicePort): Router {
+export function accountsRouter(
+  accountService: AccountServicePort,
+  listingService: ListingServicePort,
+): Router {
   const router = Router();
 
   // Creates a PENDING account; the seller then opens `authUrl` to connect it.
@@ -63,10 +65,13 @@ export function accountsRouter(accountService: AccountServicePort): Router {
     }),
   );
 
-  // Rebuilt in phase 4 with a normalized format.
-  router.get('/accounts/:id/listings', (_req, _res, next) => {
-    next(new AppError('NOT_IMPLEMENTED', 'Listings are not available yet'));
-  });
+  // Active listings, one page: ?status=active&page=&pageSize= (validated by the service).
+  router.get(
+    '/accounts/:id/listings',
+    asyncHandler(async (req, res) => {
+      res.json(await listingService.listListings(req.params.id, req.query));
+    }),
+  );
 
   return router;
 }

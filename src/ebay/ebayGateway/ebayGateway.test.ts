@@ -60,6 +60,31 @@ const httpError = (status: number) => {
   );
 };
 
+/** An HTTP error from the Trading API: its error body is XML (or whatever `body` says). */
+const tradingHttpError = (
+  status: number,
+  body = `<?xml version="1.0"?><GetMyeBaySellingResponse xmlns="urn:ebay:apis:eBLBaseComponents"><Ack>Failure</Ack><Errors><ShortMessage>secret-ebay-message</ShortMessage><ErrorCode>218</ErrorCode></Errors></GetMyeBaySellingResponse>`,
+) => {
+  const requestConfig = {
+    method: 'post',
+    url: 'https://api.sandbox.ebay.com/ws/api.dll',
+    headers: new AxiosHeaders({ Authorization: 'Bearer access-token' }),
+  } as InternalAxiosRequestConfig;
+  return new AxiosError(
+    'failed',
+    'ERR_BAD_RESPONSE',
+    requestConfig,
+    {},
+    {
+      status,
+      statusText: '',
+      headers: {},
+      config: requestConfig,
+      data: body,
+    },
+  );
+};
+
 const rejectionOf = async (promise: Promise<unknown>): Promise<AppError> => {
   try {
     await promise;
@@ -235,6 +260,223 @@ describe('createEbayGateway', () => {
 
       expect(error.code).toBe('NOT_FOUND');
       expect(request.get).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('listActiveListings', () => {
+    const FR_ACCOUNT: Account = { ...ACCOUNT, marketplaceId: 'EBAY_FR' };
+    const PAGINATION = { page: 1, pageSize: 25 };
+
+    const tradingResponse = (inner: string) =>
+      `<?xml version="1.0" encoding="UTF-8"?><GetMyeBaySellingResponse xmlns="urn:ebay:apis:eBLBaseComponents"><Ack>Success</Ack>${inner}</GetMyeBaySellingResponse>`;
+
+    const itemXml = ({
+      id = '110553212345',
+      title = 'Vintage lamp',
+      price = '12.50',
+      available = 2,
+      sold = '<QuantitySold>1</QuantitySold>',
+      image = '<PictureDetails><GalleryURL>https://i.ebayimg.com/lamp.jpg</GalleryURL></PictureDetails>',
+    } = {}) =>
+      `<Item>${id ? `<ItemID>${id}</ItemID>` : ''}<Title>${title}</Title>
+        <QuantityAvailable>${available}</QuantityAvailable>
+        <SellingStatus><CurrentPrice currencyID="EUR">${price}</CurrentPrice>${sold}</SellingStatus>
+        <ListingDetails><ViewItemURL>https://www.ebay.fr/itm/${id}</ViewItemURL></ListingDetails>
+        ${image}</Item>`;
+
+    const activeList = (items: string[], total: number) =>
+      tradingResponse(
+        `<ActiveList>${items.length > 0 ? `<ItemArray>${items.join('')}</ItemArray>` : ''}<PaginationResult><TotalNumberOfEntries>${total}</TotalNumberOfEntries></PaginationResult></ActiveList>`,
+      );
+
+    const frSetup = () => setup({ found: FR_ACCOUNT });
+
+    const failureResponse = `<?xml version="1.0" encoding="UTF-8"?><GetMyeBaySellingResponse xmlns="urn:ebay:apis:eBLBaseComponents"><Ack>Failure</Ack><Errors><ShortMessage>secret-ebay-message</ShortMessage><LongMessage>secret-ebay-long-message</LongMessage><ErrorCode>17</ErrorCode><SeverityCode>Error</SeverityCode></Errors></GetMyeBaySellingResponse>`;
+
+    describe('request sent to eBay', () => {
+      it('should call the Trading API with the page, the page size and the EBAY_FR site id', async () => {
+        // Given
+        const { gateway, request } = frSetup();
+        request.post.mockResolvedValue({ data: activeList([], 0) });
+
+        // When
+        await gateway.listActiveListings(ACCOUNT_ID, { page: 2, pageSize: 10 });
+
+        // Then
+        const [url, body, options] = request.post.mock.calls[0];
+        expect(url).toBe('https://api.sandbox.ebay.com/ws/api.dll');
+        expect(body).toContain('<ActiveList>');
+        expect(body).toMatch(/<Include>\s*true\s*<\/Include>/);
+        expect(body).toMatch(/<PageNumber>\s*2\s*<\/PageNumber>/);
+        expect(body).toMatch(/<EntriesPerPage>\s*10\s*<\/EntriesPerPage>/);
+        expect(options.headers['X-EBAY-API-SITEID']).toBe(71);
+      });
+
+      it('should fail with INTERNAL_ERROR naming the marketplace, without calling eBay, when it has no site id', async () => {
+        // Given
+        const { gateway, request } = setup({ found: ACCOUNT });
+
+        // When
+        const error = await rejectionOf(gateway.listActiveListings(ACCOUNT_ID, PAGINATION));
+
+        // Then
+        expect(error.code).toBe('INTERNAL_ERROR');
+        expect(error.message).toContain('EBAY_DE');
+        expect(request.post).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('response mapping', () => {
+      it('should keep the price as the exact decimal string eBay sent', async () => {
+        // Given
+        const { gateway, request } = frSetup();
+        request.post.mockResolvedValue({ data: activeList([itemXml({ price: '12.50' })], 1) });
+
+        // When
+        const { items } = await gateway.listActiveListings(ACCOUNT_ID, PAGINATION);
+
+        // Then
+        expect(items[0].price).toEqual({ amount: '12.50', currency: 'EUR' });
+      });
+
+      it('should use quantitySold 0 and imageUrl null when eBay omits them', async () => {
+        // Given
+        const { gateway, request } = frSetup();
+        request.post.mockResolvedValue({
+          data: activeList([itemXml({ sold: '', image: '' })], 1),
+        });
+
+        // When
+        const { items } = await gateway.listActiveListings(ACCOUNT_ID, PAGINATION);
+
+        // Then
+        expect(items[0]).toMatchObject({ quantitySold: 0, imageUrl: null });
+      });
+
+      it('should return no listing when the seller has none (no ActiveList)', async () => {
+        // Given
+        const { gateway, request } = frSetup();
+        request.post.mockResolvedValue({ data: tradingResponse('') });
+
+        // When
+        const page = await gateway.listActiveListings(ACCOUNT_ID, PAGINATION);
+
+        // Then
+        expect(page).toEqual({ items: [], total: 0 });
+      });
+
+      it('should reject a listing without ItemID with EBAY_API_ERROR', async () => {
+        // Given
+        const { gateway, request } = frSetup();
+        request.post.mockResolvedValue({ data: activeList([itemXml({ id: '' })], 1) });
+
+        // When
+        const error = await rejectionOf(gateway.listActiveListings(ACCOUNT_ID, PAGINATION));
+
+        // Then
+        expect(error.code).toBe('EBAY_API_ERROR');
+      });
+    });
+
+    describe('eBay errors', () => {
+      it('should translate a Trading Ack Failure into EBAY_API_ERROR without the eBay message', async () => {
+        // Given
+        const { gateway, request } = frSetup();
+        request.post.mockResolvedValue({ data: failureResponse });
+
+        // When
+        const error = await rejectionOf(gateway.listActiveListings(ACCOUNT_ID, PAGINATION));
+
+        // Then
+        expect(error).toBeInstanceOf(AppError);
+        expect(error.code).toBe('EBAY_API_ERROR');
+        expect(error.message).not.toContain('secret-ebay');
+      });
+
+      it.each([
+        [429, 'EBAY_RATE_LIMIT'],
+        [500, 'EBAY_API_ERROR'],
+        [503, 'EBAY_API_ERROR'],
+      ])('should translate an eBay %i into %s', async (status, code) => {
+        // Given
+        const { gateway, request } = frSetup();
+        request.post.mockRejectedValue(tradingHttpError(status));
+
+        // When
+        const error = await rejectionOf(gateway.listActiveListings(ACCOUNT_ID, PAGINATION));
+
+        // Then
+        expect(error).toBeInstanceOf(AppError);
+        expect(error.code).toBe(code);
+        expect(error.message).not.toContain('secret-ebay');
+      });
+
+      it('should answer INTERNAL_ERROR without the body for a 503 HTML page (known limit: non-XML error body loses the status)', async () => {
+        // Given
+        const { gateway, request } = frSetup();
+        request.post.mockRejectedValue(
+          tradingHttpError(503, '<html><body>Service Unavailable secret-proxy-text</body></html>'),
+        );
+
+        // When
+        const error = await rejectionOf(gateway.listActiveListings(ACCOUNT_ID, PAGINATION));
+
+        // Then
+        expect(error).toBeInstanceOf(AppError);
+        expect(error.code).toBe('INTERNAL_ERROR');
+        expect(error.message).not.toContain('secret-proxy-text');
+      });
+    });
+
+    describe('401 from eBay', () => {
+      const refreshResponse = {
+        data: {
+          access_token: 'new-access-token',
+          expires_in: 7200,
+          token_type: 'User Access Token',
+        },
+      };
+
+      it('should refresh once, replay the call with the new token and return the listings when eBay answers 401', async () => {
+        // Given
+        const { gateway, request, tokenStore } = frSetup();
+        request.post
+          .mockRejectedValueOnce(tradingHttpError(401))
+          .mockResolvedValueOnce({ data: activeList([itemXml()], 1) });
+        request.postForm.mockResolvedValue(refreshResponse);
+
+        // When
+        const page = await gateway.listActiveListings(ACCOUNT_ID, PAGINATION);
+
+        // Then
+        expect(page.total).toBe(1);
+        expect(page.items).toHaveLength(1);
+        expect(request.postForm).toHaveBeenCalledTimes(1);
+        expect(tokenStore.save).toHaveBeenCalledWith(
+          ACCOUNT_ID,
+          expect.objectContaining({ accessToken: 'new-access-token' }),
+        );
+        expect(request.post).toHaveBeenCalledTimes(2);
+        const firstOptions = request.post.mock.calls[0][2];
+        const replayOptions = request.post.mock.calls[1][2];
+        expect(firstOptions.headers['X-EBAY-API-IAF-TOKEN']).toBe('access-token');
+        expect(replayOptions.headers['X-EBAY-API-IAF-TOKEN']).toBe('new-access-token');
+      });
+
+      it('should answer EBAY_AUTH_EXPIRED after exactly two Trading calls and one refresh when eBay still answers 401', async () => {
+        // Given
+        const { gateway, request } = frSetup();
+        request.post.mockRejectedValue(tradingHttpError(401));
+        request.postForm.mockResolvedValue(refreshResponse);
+
+        // When
+        const error = await rejectionOf(gateway.listActiveListings(ACCOUNT_ID, PAGINATION));
+
+        // Then
+        expect(error.code).toBe('EBAY_AUTH_EXPIRED');
+        expect(request.post).toHaveBeenCalledTimes(2);
+        expect(request.postForm).toHaveBeenCalledTimes(1);
+      });
     });
   });
 });

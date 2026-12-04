@@ -7,10 +7,10 @@ import { createCors, createRateLimiters, helmet } from '../middleware/security';
 import { accountsRouter } from '../routes/accounts';
 import { authRouter } from '../routes/auth';
 import { healthRouter } from '../routes/health';
-import type { AccountServicePort } from '../routes/types';
+import type { AccountServicePort, ListingServicePort } from '../routes/types';
 
 export interface AppDependencies {
-  services: { accountService: AccountServicePort };
+  services: { accountService: AccountServicePort; listingService: ListingServicePort };
   http: HttpConfig;
   /** Serializer used to log errors >= 500 (defaults to the generic toLogSafe). */
   logSerializer?: (error: unknown) => unknown;
@@ -30,7 +30,7 @@ const JSON_BODY_LIMIT = '100kb';
 
 /** Builds the Express app without listening, so it can be tested with supertest. */
 export function createApp({ services, http, logSerializer = toLogSafe }: AppDependencies): Express {
-  const { accountService } = services;
+  const { accountService, listingService } = services;
   const app = express();
 
   app.disable('x-powered-by');
@@ -48,7 +48,7 @@ export function createApp({ services, http, logSerializer = toLogSafe }: AppDepe
 
   app.use(healthRouter());
   app.use(authRouter(accountService));
-  app.use(accountsRouter(accountService));
+  app.use(accountsRouter(accountService, listingService));
 
   app.use(notFoundHandler);
   app.use(createErrorHandler(logSerializer));
