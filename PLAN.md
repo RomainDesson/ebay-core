@@ -68,7 +68,7 @@ Une **gateway eBay** auto-hébergée (hébergement à choisir) qui :
 
 ### Phase 2 — Multi-comptes & OAuth
 
-> ✅ Faite (tickets `tickets/phase-2/`) : l'ancien système mono-compte (`tokens.json`) est retiré. Réserve : la connexion d'un compte sandbox réel de bout en bout en local reste à faire avec Romain.
+> ✅ Faite (archive `tickets/phase-2/`) : l'ancien système mono-compte (`tokens.json`) est retiré. Réserve : la connexion d'un compte sandbox réel de bout en bout en local reste à faire avec Romain.
 
 1. **Modèle de données** (Prisma) :
    - `Account` : `id`, `label`, `ebayUserId`, `environment` (sandbox/production), `marketplaceId`, `scopes`, `createdAt`.
@@ -93,7 +93,7 @@ Une **gateway eBay** auto-hébergée (hébergement à choisir) qui :
 
 ### Phase 4 — Fonctionnalités eBay (lecture)
 
-> Tickets : [`tickets/phase-4/`](tickets/phase-4/README.md).
+> Suivi : [milestone « Phase 4 — eBay en lecture »](https://github.com/RomainDesson/ebay-core/milestone/1) (issues GitHub). Anciens tickets : [`tickets/phase-4/`](tickets/phase-4/README.md) (archive).
 
 Corriger la récupération des annonces (l'endpoint actuel `/sell/marketplace/v1/item` n'existe pas).
 
@@ -111,6 +111,8 @@ Corriger la récupération des annonces (l'endpoint actuel `/sell/marketplace/v1
 
 ### Phase 5 — Fonctionnalités eBay (écriture)
 
+> Suivi : [milestone « Phase 5 — eBay en écriture »](https://github.com/RomainDesson/ebay-core/milestone/2).
+
 > Périmètre à confirmer (voir « Questions ouvertes »).
 
 | Route | API eBay |
@@ -124,10 +126,14 @@ Corriger la récupération des annonces (l'endpoint actuel `/sell/marketplace/v1
 
 ### Phase 6 — Tests
 
+> Suivi : [milestone « Phase 6 — Tests »](https://github.com/RomainDesson/ebay-core/milestone/3).
+
 - Tests unitaires des services (client `ebay-api` mocké), du TokenStore (chiffrement/déchiffrement), du middleware clé API, du `state` OAuth.
 - Tests des routes avec `supertest` sur `createApp()`.
 
 ### Phase 7 — Déploiement (hébergement à choisir)
+
+> Suivi : [milestone « Phase 7 — Déploiement (hébergement à choisir) »](https://github.com/RomainDesson/ebay-core/milestone/4).
 
 1. Choisir l'hébergement : service Node + Postgres, `prisma migrate deploy` au déploiement, variables d'env. Régler `TRUST_PROXY` selon le proxy de l'hébergeur (défaut `0` = aucun).
 2. Configurer le RuName eBay avec l'URL publique du callback.

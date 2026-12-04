@@ -1,6 +1,6 @@
 # ebay-core
 
-Gateway Node/Express auto-hébergée (hébergement à choisir) qui gère l'OAuth de comptes vendeur eBay et expose une API REST simplifiée. Feuille de route : [PLAN.md](PLAN.md). Tickets locaux par phase : `tickets/phase-N/` (pas d'issues GitHub).
+Gateway Node/Express auto-hébergée (hébergement à choisir) qui gère l'OAuth de comptes vendeur eBay et expose une API REST simplifiée. Feuille de route : [PLAN.md](PLAN.md). Suivi : issues GitHub et un milestone par phase (`gh issue list`, `gh api repos/RomainDesson/ebay-core/milestones`) ; `tickets/` est une archive en lecture seule. Aucune issue ne décrit une faille non corrigée (dépôt public) : titre et description neutres, détails dans les notes locales.
 
 ## Commandes
 
@@ -83,4 +83,4 @@ Voir [.env.example](.env.example). Validées au démarrage par `src/config/env` 
 
 ## Workflow Git
 
-Une branche par ticket (`feat/pN-XX-…`), commit, push de la branche, merge `--no-ff` dans `main`, push de `main`. Mettre à jour le statut dans `tickets/phase-N/README.md` dans le même commit.
+Une branche par issue (`feat/pN-XX-…` ou `fix/…`), commits, push de la branche, puis une PR vers `main` dont la description contient `Closes #N` (le merge ferme l'issue). La revue commente la PR ; après une revue 🟢, merge de la PR avec `gh pr merge --merge` (merge commit, pas de squash). Le statut vit dans l'issue et son milestone : `tickets/` n'est plus mis à jour.
