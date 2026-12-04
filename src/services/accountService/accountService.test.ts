@@ -116,7 +116,7 @@ describe('AccountService', () => {
   });
 
   describe('createAccount', () => {
-    it('should create a pending account and return it with a signed authorization URL', async () => {
+    it('should create a pending account and return its summary with a signed authorization URL', async () => {
       const { service, accountStore, oauthClient } = setup();
 
       const result = await service.createAccount('  Shop  ');
@@ -129,9 +129,22 @@ describe('AccountService', () => {
       const state = oauthClient.authorizationUrl.mock.calls[0][0];
       expect(signer.verify(state)).toBe(ACCOUNT_ID);
       expect(result).toEqual({
-        account: account(),
+        account: summaryOf(account()),
         authUrl: `https://auth.example/authorize?state=${state}`,
       });
+    });
+
+    it('should not expose the scopes nor any extra field of the stored account', async () => {
+      // Given
+      const { service, accountStore } = setup();
+      accountStore.create.mockResolvedValue({ ...account(), refreshToken: 'SECRET' } as Account);
+
+      // When
+      const { account: created } = await service.createAccount('Shop');
+
+      // Then
+      expect(created).not.toHaveProperty('scopes');
+      expect(created).not.toHaveProperty('refreshToken');
     });
 
     it.each([

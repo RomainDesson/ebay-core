@@ -38,7 +38,7 @@ curl -X POST http://localhost:3000/accounts \
   -d '{"label": "Ma boutique"}'
 ```
 
-La réponse contient `account` (compte `PENDING`) et `authUrl`. Ouvrir `authUrl` dans un navigateur et se connecter avec le compte vendeur : eBay redirige vers `/auth/ebay/callback`, qui enregistre les tokens (refresh token chiffré) et passe le compte en `CONNECTED`.
+La réponse contient `account` (résumé du compte, statut `PENDING`) et `authUrl`. Ouvrir `authUrl` dans un navigateur et se connecter avec le compte vendeur : eBay redirige vers `/auth/ebay/callback`, qui enregistre les tokens (refresh token chiffré) et passe le compte en `CONNECTED`.
 
 Le RuName eBay doit rediriger vers ce callback. En local, il faut une URL publique, par exemple avec ngrok :
 
@@ -51,6 +51,19 @@ Puis vérifier la connexion (identité du vendeur lue chez eBay) :
 ```bash
 curl http://localhost:3000/accounts/<id>/me -H "Authorization: Bearer $GATEWAY_API_KEY"
 ```
+
+## Sécurité
+
+Toutes les routes exigent `Authorization: Bearer <GATEWAY_API_KEY>`, sauf deux routes publiques : `GET /health` et `GET /auth/ebay/callback` (ouvert par le navigateur au retour d'eBay). Sans clé, ou avec une mauvaise clé : `401 UNAUTHORIZED`.
+
+```bash
+curl http://localhost:3000/accounts -H "Authorization: Bearer $GATEWAY_API_KEY"
+```
+
+- **Générer la clé** : `openssl rand -base64 32` (32 caractères minimum).
+- **Changer la clé** : mettre la nouvelle valeur dans `GATEWAY_API_KEY` (`.env` en local, variables de l'hébergeur ailleurs), redémarrer le serveur, puis donner la nouvelle clé aux clients. L'ancienne cesse de fonctionner immédiatement.
+- Les réponses et les logs ne contiennent jamais de token eBay, de clé de la gateway ni d'identifiant d'application (test automatique dans `src/http/app/noSecretLeak.test.ts`).
+- Limite de débit par clé (routes authentifiées) et par IP (routes publiques, 401), CORS fermé par défaut (`CORS_ORIGINS`), `TRUST_PROXY` à régler derrière un proxy : voir [.env.example](.env.example).
 
 ## Routes
 

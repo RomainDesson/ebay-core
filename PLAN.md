@@ -83,13 +83,13 @@ Une **gateway eBay** auto-hébergée (hébergement à choisir) qui :
 
 **Terminé quand :** on peut connecter 2 comptes sandbox, redémarrer le serveur, et les deux restent utilisables.
 
-### Phase 3 — Sécuriser la gateway
+### Phase 3 — Sécuriser la gateway (faite)
 
 1. Middleware **clé API** (`Authorization: Bearer <GATEWAY_API_KEY>`) sur toutes les routes sauf `/health` et `/auth/ebay/callback`.
 2. Rate limiting conservé, `helmet` conservé, CORS fermé par défaut.
 3. Ne jamais renvoyer de token eBay dans les réponses (le callback actuel ne le fait pas, à garder ainsi).
 
-**Terminé quand :** un appel sans clé reçoit 401.
+**Terminé quand :** un appel sans clé reçoit 401. Fait en local (tests + test transversal de non-fuite) ; la vérification en production (sans clé → 401, avec clé → 200) est reportée à la phase 7, l'hébergement n'étant pas choisi.
 
 ### Phase 4 — Fonctionnalités eBay (lecture)
 
@@ -132,6 +132,7 @@ Corriger la récupération des annonces (l'endpoint actuel `/sell/marketplace/v1
 3. Passage en **production** eBay (clés prod, nouveau RuName), sandbox conservé pour le dev.
 4. `README.md` : déploiement, variables, connexion d'un compte, exemples `curl`.
 5. Logs structurés (`pino`) sans données sensibles.
+6. Vérifier en production : appel sans clé → 401, avec clé → 200 (reporté de la phase 3).
 
 ### Ensuite — MCP (hors périmètre de ce plan)
 

@@ -10,7 +10,6 @@ export type ErrorCode =
   | 'EBAY_RATE_LIMIT'
   | 'EBAY_API_ERROR'
   | 'VALIDATION_ERROR'
-  | 'UNAUTHORIZED'
   | 'NOT_FOUND'
   | 'RATE_LIMITED'
   | 'INVALID_JSON'

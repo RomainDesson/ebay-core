@@ -78,10 +78,10 @@ export class AccountService {
   constructor(private readonly deps: AccountServiceDependencies) {}
 
   /** Creates a PENDING account and the eBay URL the seller must open to connect it. */
-  async createAccount(label: unknown): Promise<{ account: Account; authUrl: string }> {
+  async createAccount(label: unknown): Promise<{ account: AccountSummary; authUrl: string }> {
     const { accountStore, marketplaceId, scopes } = this.deps;
     const account = await accountStore.create({ label: parseLabel(label), marketplaceId, scopes });
-    return { account, authUrl: this.authorizationUrl(account.id) };
+    return { account: toSummary(account), authUrl: this.authorizationUrl(account.id) };
   }
 
   /**

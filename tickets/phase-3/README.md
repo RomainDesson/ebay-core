@@ -6,7 +6,7 @@ Tickets locaux (pas d'issues GitHub). Source : [PLAN.md](../../PLAN.md), phase 3
 |---|---|---|---|---|
 | 01 | [Clé API obligatoire](01-cle-api.md) | AFK | phase 1 | Fait |
 | 02 | [Durcissement HTTP derrière un proxy](02-durcissement-http.md) | AFK | 01 | Fait |
-| 03 | [Test de non-fuite et documentation](03-non-fuite-doc.md) | AFK | 01, 02 | À faire |
+| 03 | [Test de non-fuite et documentation](03-non-fuite-doc.md) | AFK | 01, 02 | Fait |
 
 ## Décisions prises (2026-12-03)
 
