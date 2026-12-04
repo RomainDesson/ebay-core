@@ -15,5 +15,5 @@
 
 ## Critères d'acceptation
 
-- [ ] Le test de non-fuite échoue si l'on ajoute une route qui renvoie un token (vérifié en l'essayant).
-- [ ] Documentation à jour et commandes du README vérifiées en les exécutant.
+- [x] Le test de non-fuite échoue si l'on ajoute une route qui renvoie un token (vérifié en l'essayant).
+- [x] Documentation à jour et commandes du README vérifiées en les exécutant.
