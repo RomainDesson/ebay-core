@@ -95,11 +95,11 @@ const makeTokenStore = (accessTokenExpiresAt: Date | null): TokenStore => ({
       refreshTokenExpiresAt: null,
     },
   ),
-  save: jest.fn().mockResolvedValue(undefined),
+  replace: jest.fn().mockResolvedValue(true),
 });
 
 const makeAccountStore = (): AccountStore => ({
-  setStatus: jest.fn().mockResolvedValue(undefined),
+  markNeedsReauth: jest.fn().mockResolvedValue(true),
   create: jest.fn(),
   get: jest.fn().mockResolvedValue({
     id: ACCOUNT_ID,

@@ -58,7 +58,7 @@ interface Mocks {
   createTokenCipher: jest.Mock;
   PrismaTokenStore: jest.Mock;
   PrismaAccountStore: jest.Mock;
-  tokenStore: { get: jest.Mock; save: jest.Mock };
+  tokenStore: { get: jest.Mock; replace: jest.Mock };
   accountStore: Record<string, jest.Mock>;
   listen: jest.Mock;
   prisma: object;
@@ -102,9 +102,9 @@ const startServer = (setup: (mocks: Mocks) => void): Mocks => {
     const listen = jest.fn();
     const prisma = { kind: 'prisma' };
     const cipher = { kind: 'cipher' };
-    const tokenStore = { get: jest.fn(), save: jest.fn() };
+    const tokenStore = { get: jest.fn(), replace: jest.fn() };
     const accountStore: Record<string, jest.Mock> = {
-      setStatus: jest.fn(),
+      markNeedsReauth: jest.fn(),
     };
     createApp.mockReturnValue({ listen });
     createPrismaClient.mockReturnValue(prisma);
@@ -266,7 +266,7 @@ describe('src/index (server bootstrap)', () => {
 
       expect(listen).toHaveBeenCalledTimes(1);
       expect(tokenStore.get).not.toHaveBeenCalled();
-      expect(tokenStore.save).not.toHaveBeenCalled();
+      expect(tokenStore.replace).not.toHaveBeenCalled();
     });
 
     it('should create the app with the service, the http config and a log serializer', async () => {

@@ -312,7 +312,7 @@ describe('createApp', () => {
           token: { refreshTokenEncrypted: 'SECRET_ENCRYPTED_MARKER' },
         } as unknown as AccountDetails;
         const accountStore: jest.Mocked<AccountStore> = {
-          setStatus: jest.fn(),
+          markNeedsReauth: jest.fn(),
           create: jest.fn(),
           connect: jest.fn(),
           requestReauth: jest.fn(),

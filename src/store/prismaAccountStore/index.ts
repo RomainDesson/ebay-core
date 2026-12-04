@@ -39,11 +39,22 @@ export class PrismaAccountStore implements AccountStore {
     private readonly cipher: TokenCipher,
   ) {}
 
-  async setStatus(accountId: string, status: AccountStatus): Promise<void> {
+  /** Status and token filters are part of the update: a reconnection or a delete wins. */
+  async markNeedsReauth(accountId: string, observedAccessToken?: string): Promise<boolean> {
     try {
-      await this.prisma.account.update({ where: { id: accountId }, data: { status } });
+      const { count } = await this.prisma.account.updateMany({
+        where: {
+          id: accountId,
+          status: 'CONNECTED',
+          ...(observedAccessToken !== undefined && {
+            token: { is: { accessToken: observedAccessToken } },
+          }),
+        },
+        data: { status: 'NEEDS_REAUTH' },
+      });
+      return count > 0;
     } catch (error) {
-      throw toStoreError('set account status', error);
+      throw toStoreError('mark account needs reauth', error);
     }
   }
 
