@@ -32,6 +32,12 @@ export interface EbayClientFactory {
    * Rejects with NOT_FOUND (unknown account) or EBAY_AUTH_REQUIRED (account to re-authorize).
    */
   forAccount(accountId: string): Promise<EbayApiClient>;
+  /**
+   * Runs `call` with a client for the account. When eBay answers 401 on an access token not yet
+   * expired, forces one refresh (same per-account lock) and replays `call` once; a second 401
+   * gives EBAY_AUTH_EXPIRED. Errors are translated like `fromEbayError`.
+   */
+  withAccount<T>(accountId: string, call: (client: EbayApiClient) => Promise<T>): Promise<T>;
 }
 
 const authRequired = (cause?: unknown) =>
@@ -78,10 +84,13 @@ export function createEbayClientFactory({
     return tokens;
   };
 
-  const refresh = async (account: Account): Promise<AccountTokens> => {
+  /** `rejected`: the access token eBay answered 401 to; refreshes unless storage already moved on. */
+  const refresh = async (account: Account, rejected?: string): Promise<AccountTokens> => {
     // Re-read under the lock: a refresh that just ended may already have saved fresh tokens.
     const current = await readTokens(account.id);
-    if (!isExpired(current)) return current;
+    if (rejected === undefined ? !isExpired(current) : current.accessToken !== rejected) {
+      return current;
+    }
 
     let data: unknown;
     try {
@@ -113,24 +122,46 @@ export function createEbayClientFactory({
     return refreshed;
   };
 
-  const refreshOnce = (account: Account): Promise<AccountTokens> => {
+  const refreshOnce = (account: Account, rejected?: string): Promise<AccountTokens> => {
     const inFlight = refreshes.get(account.id);
     if (inFlight) return inFlight;
-    const pending = refresh(account).finally(() => refreshes.delete(account.id));
+    const pending = refresh(account, rejected).finally(() => refreshes.delete(account.id));
     refreshes.set(account.id, pending);
     return pending;
   };
 
+  const load = async (accountId: string) => {
+    if (!UUID.test(accountId)) throw new AppError('NOT_FOUND', 'Account not found');
+    const account = await accountStore.get(accountId);
+    if (!account) throw new AppError('NOT_FOUND', 'Account not found');
+    if (account.status !== 'CONNECTED') throw authRequired();
+
+    let tokens = await readTokens(accountId);
+    if (isExpired(tokens)) tokens = await refreshOnce(account);
+    return { account, tokens };
+  };
+
   return {
     async forAccount(accountId) {
-      if (!UUID.test(accountId)) throw new AppError('NOT_FOUND', 'Account not found');
-      const account = await accountStore.get(accountId);
-      if (!account) throw new AppError('NOT_FOUND', 'Account not found');
-      if (account.status !== 'CONNECTED') throw authRequired();
-
-      let tokens = await readTokens(accountId);
-      if (isExpired(tokens)) tokens = await refreshOnce(account);
+      const { account, tokens } = await load(accountId);
       return clientFor(account, tokens);
+    },
+
+    async withAccount(accountId, call) {
+      const { account, tokens } = await load(accountId);
+      try {
+        return await call(clientFor(account, tokens));
+      } catch (error) {
+        const translated = fromEbayError(error);
+        if (translated.code !== 'EBAY_AUTH_EXPIRED') throw translated;
+        // One forced refresh, one replay: a second 401 is final.
+        const fresh = await refreshOnce(account, tokens.accessToken);
+        try {
+          return await call(clientFor(account, fresh));
+        } catch (retryError) {
+          throw fromEbayError(retryError);
+        }
+      }
     },
   };
 }
