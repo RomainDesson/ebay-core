@@ -38,10 +38,18 @@ const SUMMARY = {
   marketplaceId: ACCOUNT.marketplaceId,
   createdAt: ACCOUNT.createdAt,
 };
+const PENDING_SUMMARY = {
+  id: ACCOUNT.id,
+  label: ACCOUNT.label,
+  ebayUserId: null,
+  status: 'PENDING' as const,
+  marketplaceId: ACCOUNT.marketplaceId,
+  createdAt: ACCOUNT.createdAt,
+};
 const AUTH_URL = 'https://auth.sandbox.ebay.com/oauth2/authorize?state=signed';
 
 const makeAccountService = (): jest.Mocked<AccountServicePort> => ({
-  createAccount: jest.fn().mockResolvedValue({ account: ACCOUNT, authUrl: AUTH_URL }),
+  createAccount: jest.fn().mockResolvedValue({ account: PENDING_SUMMARY, authUrl: AUTH_URL }),
   completeAuthorization: jest.fn().mockResolvedValue({ ...ACCOUNT, status: 'CONNECTED' }),
   getSellerIdentity: jest.fn(),
   listAccounts: jest.fn().mockResolvedValue([]),
@@ -87,7 +95,7 @@ describe('createApp', () => {
 
       expect(res.status).toBe(200);
       expect(res.body).toEqual({
-        account: { ...ACCOUNT, createdAt: ACCOUNT.createdAt.toISOString() },
+        account: { ...PENDING_SUMMARY, createdAt: ACCOUNT.createdAt.toISOString() },
         authUrl: AUTH_URL,
       });
       expect(accountService.createAccount).toHaveBeenCalledWith('Shop');

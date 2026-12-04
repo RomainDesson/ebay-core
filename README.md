@@ -38,7 +38,7 @@ curl -X POST http://localhost:3000/accounts \
   -d '{"label": "Ma boutique"}'
 ```
 
-La réponse contient `account` (compte `PENDING`) et `authUrl`. Ouvrir `authUrl` dans un navigateur et se connecter avec le compte vendeur : eBay redirige vers `/auth/ebay/callback`, qui enregistre les tokens (refresh token chiffré) et passe le compte en `CONNECTED`.
+La réponse contient `account` (résumé du compte, statut `PENDING`) et `authUrl`. Ouvrir `authUrl` dans un navigateur et se connecter avec le compte vendeur : eBay redirige vers `/auth/ebay/callback`, qui enregistre les tokens (refresh token chiffré) et passe le compte en `CONNECTED`.
 
 Le RuName eBay doit rediriger vers ce callback. En local, il faut une URL publique, par exemple avec ngrok :
 
