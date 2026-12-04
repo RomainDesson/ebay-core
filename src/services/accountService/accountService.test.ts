@@ -12,7 +12,6 @@ import { createOAuthStateSigner } from '../oauthState';
 import { AccountService } from '.';
 
 const ACCOUNT_ID = '11111111-2222-4333-8444-555555555555';
-const DEFAULT_ID = '00000000-0000-4000-8000-000000000001';
 const SCOPES = ['scope-a', 'scope-b'];
 const NOW = 1_800_000_000_000;
 
@@ -58,7 +57,6 @@ const signer = createOAuthStateSigner('test-oauth-state-secret-0123456789abcdef'
 
 const setup = () => {
   const accountStore: jest.Mocked<AccountStore> = {
-    ensureDefaultAccount: jest.fn(),
     setStatus: jest.fn(),
     create: jest.fn().mockResolvedValue(account()),
     get: jest.fn().mockResolvedValue(account()),
@@ -85,7 +83,6 @@ const setup = () => {
     stateSigner: signer,
     marketplaceId: 'EBAY_FR',
     scopes: SCOPES,
-    defaultAccountId: DEFAULT_ID,
   });
   return { service, accountStore, oauthClient, ebay };
 };
@@ -150,18 +147,6 @@ describe('AccountService', () => {
       expect(error).toBeInstanceOf(AppError);
       expect(error.code).toBe('VALIDATION_ERROR');
       expect(accountStore.create).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('defaultAccountAuthorizationUrl', () => {
-    it('should sign a state for the default account', async () => {
-      const { service, oauthClient } = setup();
-
-      const url = await service.defaultAccountAuthorizationUrl();
-
-      const state = oauthClient.authorizationUrl.mock.calls[0][0];
-      expect(signer.verify(state)).toBe(DEFAULT_ID);
-      expect(url).toBe(`https://auth.example/authorize?state=${state}`);
     });
   });
 

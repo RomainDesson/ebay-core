@@ -1,12 +1,14 @@
-# 02 — Durcissement HTTP derrière Railway
+# 02 — Durcissement HTTP derrière un proxy
 
 **Type :** AFK · **Bloqué par :** 01
 
+> Note (2026-12-04) : l'hébergement prévu à l'origine est abandonné et pas encore choisi (PLAN.md, phase 7). Le reste du ticket est conservé tel quel.
+
 ## Ce qu'il faut construire
 
-Rendre les protections HTTP correctes une fois déployé derrière le proxy de Railway.
+Rendre les protections HTTP correctes une fois déployé derrière le proxy d'un hébergeur.
 
-- **`trust proxy`** configuré (Railway place un proxy devant l'app) : sinon `req.ip` est l'IP du proxy, tous les clients partagent la même limite, et `express-rate-limit` lève une erreur de validation sur `X-Forwarded-For`. Valeur dans la config (`TRUST_PROXY`, défaut `1`).
+- **`trust proxy`** configuré (un hébergeur place souvent un proxy devant l'app) : sinon `req.ip` est l'IP du proxy, tous les clients partagent la même limite, et `express-rate-limit` lève une erreur de validation sur `X-Forwarded-For`. Valeur dans la config (`TRUST_PROXY`, défaut `1` à l'époque, `0` depuis p2-05 : aucun proxy tant que l'hébergement n'est pas choisi).
 - **Limitation de débit** :
   - routes protégées : compteur par clé API (empreinte de la clé, jamais la clé brute) ;
   - routes publiques et requêtes rejetées en 401 : compteur par IP, plus strict (freine le bruteforce de la clé) ;

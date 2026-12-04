@@ -16,7 +16,6 @@ const validEnv = (overrides: Record<string, string | undefined> = {}) => ({
   EBAY_SANDBOX: 'true',
   EBAY_MARKETPLACE_ID: 'EBAY_DE',
   PORT: '8080',
-  STORAGE_PATH: '/data',
   RATE_LIMIT_WINDOW_MS: '60000',
   RATE_LIMIT_MAX: '50',
   RATE_LIMIT_PUBLIC_MAX: '5',
@@ -66,7 +65,6 @@ describe('parseConfig', () => {
         trustProxy: 2,
         corsOrigins: ['https://a.example', 'https://b.example'],
       },
-      storage: { path: '/data' },
       database: { url: 'postgresql://ebay:secret@localhost:5432/ebay_core' },
       tokenEncryption: { key: VALID_KEY },
       oauth: { stateSecret: OAUTH_STATE_SECRET },
@@ -99,7 +97,6 @@ describe('parseConfig', () => {
     const config = parseConfig(
       validEnv({
         PORT: undefined,
-        STORAGE_PATH: undefined,
         EBAY_MARKETPLACE_ID: undefined,
         RATE_LIMIT_WINDOW_MS: undefined,
         RATE_LIMIT_MAX: undefined,
@@ -110,10 +107,9 @@ describe('parseConfig', () => {
     );
 
     expect(config.server.port).toBe(3000);
-    expect(config.storage.path).toBeUndefined();
     expect(config.ebay.marketplaceId).toBe('EBAY_FR');
     expect(config.http.rateLimit).toEqual({ windowMs: 900000, max: 100, publicMax: 20 });
-    expect(config.http.trustProxy).toBe(1);
+    expect(config.http.trustProxy).toBe(0);
     expect(config.http.corsOrigins).toEqual([]);
   });
 

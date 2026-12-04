@@ -1,14 +1,73 @@
 # ebay-core
 
-Gateway auto-hébergée qui gère l'authentification OAuth d'un ou plusieurs comptes vendeur eBay et expose une API REST simplifiée. Voir [PLAN.md](PLAN.md) pour la feuille de route.
+Gateway auto-hébergée qui gère l'authentification OAuth de plusieurs comptes vendeur eBay et expose une API REST simplifiée. Voir [PLAN.md](PLAN.md) pour la feuille de route.
 
-## Installation
+## Démarrer depuis un clone neuf
+
+Prérequis : Node ≥ 20, Docker (pour Postgres), une application eBay (portail développeur eBay > Application Keys) avec un RuName.
 
 ```bash
 npm install
-cp .env.example .env   # puis remplir les identifiants eBay
-npm run dev
+cp .env.example .env
 ```
+
+Remplir `.env` (chaque variable y est décrite) :
+
+- `EBAY_APP_ID`, `EBAY_CERT_ID`, `EBAY_DEV_ID`, `EBAY_RUNAME` : identifiants de l'application eBay ;
+- `GATEWAY_API_KEY` et `OAUTH_STATE_SECRET` : `openssl rand -base64 32` (une valeur différente pour chacun) ;
+- `TOKEN_ENCRYPTION_KEY` : `node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"`.
+
+`DATABASE_URL` pointe déjà vers le Postgres local de `docker-compose.yml`.
+
+```bash
+npm run db:up        # Postgres local (Docker)
+npm run db:migrate   # crée les tables
+npm run dev          # serveur sur http://localhost:3000
+```
+
+## Connecter un compte eBay
+
+Toutes les routes demandent la clé de la gateway, sauf `GET /health` et le callback OAuth.
+
+```bash
+export GATEWAY_API_KEY=...   # la valeur de .env
+
+curl -X POST http://localhost:3000/accounts \
+  -H "Authorization: Bearer $GATEWAY_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"label": "Ma boutique"}'
+```
+
+La réponse contient `account` (compte `PENDING`) et `authUrl`. Ouvrir `authUrl` dans un navigateur et se connecter avec le compte vendeur : eBay redirige vers `/auth/ebay/callback`, qui enregistre les tokens (refresh token chiffré) et passe le compte en `CONNECTED`.
+
+Le RuName eBay doit rediriger vers ce callback. En local, il faut une URL publique, par exemple avec ngrok :
+
+```bash
+ngrok http 3000
+```
+
+Puis vérifier la connexion (identité du vendeur lue chez eBay) :
+
+```bash
+curl http://localhost:3000/accounts/<id>/me -H "Authorization: Bearer $GATEWAY_API_KEY"
+```
+
+## Routes
+
+| Route | Rôle |
+|---|---|
+| `GET /health` | Santé du serveur (publique) |
+| `POST /accounts` | Crée un compte, renvoie l'URL d'autorisation eBay |
+| `GET /accounts` | Liste des comptes |
+| `GET /accounts/:id` | Un compte, avec l'expiration de son refresh token |
+| `PATCH /accounts/:id` | Renomme un compte (`{ "label": "..." }`) |
+| `DELETE /accounts/:id` | Supprime un compte et ses tokens |
+| `POST /accounts/:id/reauth` | Nouvelle URL d'autorisation (compte `NEEDS_REAUTH` ou `PENDING`) |
+| `GET /accounts/:id/me` | Identité du vendeur chez eBay |
+| `GET /accounts/:id/listings` | `501 NOT_IMPLEMENTED` jusqu'à la phase 4 |
+| `GET /auth/ebay/callback` | Retour d'eBay après connexion (publique, ouverte par le navigateur) |
+
+Erreurs au format `{ "error": { "code", "message", "details"? } }`.
 
 ## Scripts
 
@@ -16,42 +75,15 @@ npm run dev
 |---|---|
 | `npm run dev` | Serveur en watch (tsx) |
 | `npm run build` | Compile TypeScript → `dist/` |
-| `npm start` | Lance `dist/index.js` (Railway : `build` est exécuté avant) |
+| `npm start` | Lance `dist/index.js` (lancer `build` avant) |
 | `npm test` | Tests Jest (swc + supertest), sans vérification de types |
 | `npm run test:coverage` | Tests + rapport de coverage (objectif 100 %) |
 | `npm run typecheck` | Vérification des types (`tsc --noEmit`) |
 | `npm run lint` / `npm run format` | Biome (lint + format) |
+| `npm run db:up` / `npm run db:down` | Démarre / arrête le Postgres local |
+| `npm run db:migrate` | Applique les migrations Prisma |
+| `npm run db:studio` | Explore la base locale |
 
-## Connexion d'un compte eBay
+## Déploiement
 
-```bash
-curl http://localhost:3000/auth/ebay/url
-```
-
-Ouvrir l'URL renvoyée, se connecter à eBay : le callback `/auth/ebay/callback` enregistre les tokens.
-
-En local, le callback eBay doit pointer vers une URL publique, par exemple via ngrok :
-
-```bash
-ngrok http 3000
-```
-
-## Endpoints
-
-```bash
-curl http://localhost:3000/health
-curl http://localhost:3000/status
-curl http://localhost:3000/api/listings
-```
-
-## Déploiement (Railway)
-
-```bash
-npm i -g @railway/cli
-railway login
-railway init
-railway up
-railway logs
-```
-
-Définir les variables de `.env.example` dans le service Railway.
+Hébergement pas encore choisi (PLAN.md, phase 7). Derrière un proxy, régler `TRUST_PROXY` (défaut `0` : aucun proxy).

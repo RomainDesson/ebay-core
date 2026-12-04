@@ -14,10 +14,6 @@ export interface Account {
   createdAt: Date;
 }
 
-/** Fixed id of the account the legacy single-account OAuth flow attaches its tokens to. */
-export const DEFAULT_ACCOUNT_ID = '00000000-0000-4000-8000-000000000001';
-export const DEFAULT_ACCOUNT_LABEL = 'default';
-
 /** An account with the expiry of its refresh token (null: no tokens, or unknown expiry). */
 export interface AccountDetails extends Account {
   refreshTokenExpiresAt: Date | null;
@@ -96,7 +92,5 @@ export interface AccountStore {
     accountId: string,
     connection: { tokens: AccountTokens; ebayUserId: string },
   ): Promise<Account>;
-  /** Creates the default account if missing (never overwrites it) and returns its id. */
-  ensureDefaultAccount(options: { marketplaceId: string; scopes: string[] }): Promise<string>;
   setStatus(accountId: string, status: AccountStatus): Promise<void>;
 }

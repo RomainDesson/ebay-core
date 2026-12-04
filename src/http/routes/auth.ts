@@ -28,13 +28,5 @@ export function authRouter(accountService: AccountServicePort): Router {
     }),
   );
 
-  // Legacy single-account flow: authorization URL of the default account.
-  router.get(
-    '/auth/ebay/url',
-    asyncHandler(async (_req, res) => {
-      res.json({ authUrl: await accountService.defaultAccountAuthorizationUrl() });
-    }),
-  );
-
   return router;
 }

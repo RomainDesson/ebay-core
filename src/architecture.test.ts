@@ -217,6 +217,14 @@ describe('architecture', () => {
     expect(offenders).toEqual([]);
   });
 
+  it('should keep no trace of the legacy single-account storage (tokens.json, TokenStorage)', () => {
+    const offenders = listSourceFiles(SRC_DIR)
+      .filter((file) => /tokens\.json|TokenStorage/.test(readFileSync(file, 'utf8')))
+      .map((file) => path.relative(SRC_DIR, file));
+
+    expect(offenders).toEqual([]);
+  });
+
   describe('self-checks', () => {
     const fileIn = (...segments: string[]) => path.join(SRC_DIR, ...segments, 'sample.ts');
 
@@ -245,7 +253,7 @@ describe('architecture', () => {
     });
 
     it('should detect src/crypto imported from src/services', () => {
-      const file = fileIn('services', 'ebayService');
+      const file = fileIn('services', 'accountService');
 
       expect(forbiddenInServices('../../crypto/tokenCipher', file)).toBe(true);
       expect(forbiddenInServices('@/crypto/tokenCipher', file)).toBe(true);
@@ -255,7 +263,7 @@ describe('architecture', () => {
     });
 
     it('should detect Prisma imported outside src/store', () => {
-      for (const file of [fileIn('http'), fileIn('services', 'ebayService'), fileIn()]) {
+      for (const file of [fileIn('http'), fileIn('services', 'accountService'), fileIn()]) {
         expect(isPrismaOutsideStore('@prisma/client', file)).toBe(true);
         expect(isPrismaOutsideStore('@prisma/client/runtime', file)).toBe(true);
         expect(isPrismaOutsideStore('@prisma/adapter-pg', file)).toBe(true);
@@ -277,7 +285,7 @@ describe('architecture', () => {
     it('should detect src/services or src/http imported from src/store', () => {
       const file = fileIn('store', 'prismaTokenStore');
 
-      expect(forbiddenInStore('../../services/ebayService', file)).toBe(true);
+      expect(forbiddenInStore('../../services/accountService', file)).toBe(true);
       expect(forbiddenInStore('../../http/app', file)).toBe(true);
       expect(forbiddenInStore('@/http/errorStatus', file)).toBe(true);
       expect(forbiddenInStore('../tokenStore', file)).toBe(false);
@@ -285,7 +293,7 @@ describe('architecture', () => {
     });
 
     it('should detect ebay-api or axios imported outside src/ebay', () => {
-      for (const file of [fileIn('http'), fileIn('services', 'ebayService'), fileIn()]) {
+      for (const file of [fileIn('http'), fileIn('services', 'accountService'), fileIn()]) {
         expect(isEbayLibOutsideEbay('ebay-api', file)).toBe(true);
         expect(isEbayLibOutsideEbay('ebay-api/lib/errors', file)).toBe(true);
         expect(isEbayLibOutsideEbay('axios', file)).toBe(true);

@@ -5,14 +5,12 @@ Tickets locaux (pas d'issues GitHub). Source : [PLAN.md](../../PLAN.md), phase 3
 | # | Ticket | Type | Bloqué par | Statut |
 |---|---|---|---|---|
 | 01 | [Clé API obligatoire](01-cle-api.md) | AFK | phase 1 | Fait |
-| 02 | [Durcissement HTTP derrière Railway](02-durcissement-http.md) | AFK | 01 | Fait |
-| 03 | [Test de non-fuite et documentation](03-non-fuite-doc.md) | HITL | 01, 02 | À faire |
-
-HITL : nécessite une action de Romain (variable sur Railway).
+| 02 | [Durcissement HTTP derrière un proxy](02-durcissement-http.md) | AFK | 01 | Fait |
+| 03 | [Test de non-fuite et documentation](03-non-fuite-doc.md) | AFK | 01, 02 | À faire |
 
 ## Décisions prises (2026-12-03)
 
-- **Une seule clé API** pour toute la gateway : `GATEWAY_API_KEY` (variable d'env). Rotation = changer la variable sur Railway. Pas de clés multiples en base.
+- **Une seule clé API** pour toute la gateway : `GATEWAY_API_KEY` (variable d'env). Rotation = changer la variable sur l'hébergement. Pas de clés multiples en base.
 - **CORS** : fermé par défaut (aucune origine autorisée), mais une liste d'origines configurable `CORS_ORIGINS` est prévue et vide — usage navigateur pas encore décidé.
 - Format d'en-tête : `Authorization: Bearer <clé>`.
 

@@ -5,7 +5,6 @@ import { createTokenCipher } from '../../crypto/tokenCipher';
 import { createEbayOAuthClient, type EbayHttpRequest } from '../../ebay';
 import { Prisma } from '../../generated/prisma/client';
 import { createApp } from '../../http/app';
-import type { EbayServicePort } from '../../http/routes/types';
 import { AccountService } from '../../services/accountService';
 import { createOAuthStateSigner } from '../../services/oauthState';
 import { PrismaAccountStore } from '.';
@@ -120,14 +119,13 @@ describe('OAuth state replay', () => {
       stateSigner,
       marketplaceId: 'EBAY_FR',
       scopes: [],
-      defaultAccountId: ACCOUNT_ID,
     });
     const app = createApp({
-      services: { ebayService: {} as EbayServicePort, accountService },
+      services: { accountService },
       http: {
         apiKey: 'test-gateway-api-key-0123456789abcdef',
         rateLimit: { windowMs: 60_000, max: 1000, publicMax: 1000 },
-        trustProxy: 1,
+        trustProxy: 0,
         corsOrigins: [],
       },
     });

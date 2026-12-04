@@ -20,8 +20,6 @@ export interface AccountServiceDependencies {
   /** Marketplace and scopes given to new accounts (one eBay environment per instance). */
   marketplaceId: string;
   scopes: string[];
-  /** Account of the legacy single-account flow (GET /auth/ebay/url). */
-  defaultAccountId: string;
 }
 
 /** What the eBay OAuth callback receives (query parameters, already narrowed to strings). */
@@ -84,10 +82,6 @@ export class AccountService {
     const { accountStore, marketplaceId, scopes } = this.deps;
     const account = await accountStore.create({ label: parseLabel(label), marketplaceId, scopes });
     return { account, authUrl: this.authorizationUrl(account.id) };
-  }
-
-  async defaultAccountAuthorizationUrl(): Promise<string> {
-    return this.authorizationUrl(this.deps.defaultAccountId);
   }
 
   /**

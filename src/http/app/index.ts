@@ -6,12 +6,11 @@ import { type PublicRoute, requireApiKey } from '../middleware/requireApiKey';
 import { createCors, createRateLimiters, helmet } from '../middleware/security';
 import { accountsRouter } from '../routes/accounts';
 import { authRouter } from '../routes/auth';
-import { listingsRouter } from '../routes/listings';
-import { statusRouter } from '../routes/status';
-import type { AccountServicePort, EbayServicePort } from '../routes/types';
+import { healthRouter } from '../routes/health';
+import type { AccountServicePort } from '../routes/types';
 
 export interface AppDependencies {
-  services: { ebayService: EbayServicePort; accountService: AccountServicePort };
+  services: { accountService: AccountServicePort };
   http: HttpConfig;
   /** Serializer used to log errors >= 500 (defaults to the generic toLogSafe). */
   logSerializer?: (error: unknown) => unknown;
@@ -31,11 +30,11 @@ const JSON_BODY_LIMIT = '100kb';
 
 /** Builds the Express app without listening, so it can be tested with supertest. */
 export function createApp({ services, http, logSerializer = toLogSafe }: AppDependencies): Express {
-  const { ebayService, accountService } = services;
+  const { accountService } = services;
   const app = express();
 
   app.disable('x-powered-by');
-  // Behind Railway's proxy, req.ip must be the client's (X-Forwarded-For), not the proxy's.
+  // Behind a proxy, req.ip must be the client's (X-Forwarded-For); 0 by default (no proxy).
   app.set('trust proxy', http.trustProxy);
 
   const limiters = createRateLimiters(http.rateLimit);
@@ -47,8 +46,7 @@ export function createApp({ services, http, logSerializer = toLogSafe }: AppDepe
   app.use(limiters.byIp);
   app.use(express.json({ limit: JSON_BODY_LIMIT }));
 
-  app.use(statusRouter(ebayService));
-  app.use(listingsRouter(ebayService));
+  app.use(healthRouter());
   app.use(authRouter(accountService));
   app.use(accountsRouter(accountService));
 

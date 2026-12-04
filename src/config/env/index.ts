@@ -31,10 +31,10 @@ const tokenEncryptionKey = requiredStringFirst
     error: `must decode to ${ENCRYPTION_KEY_BYTES} bytes of base64`,
   });
 
-/** Hops trusted by Express: a number, a boolean, or a list of addresses/subnets (Express syntax). */
+/** Hops trusted by Express: a number, a boolean, or a list of addresses/subnets (Express syntax). 0 = no proxy. */
 const trustProxy = z
   .string()
-  .default('1')
+  .default('0')
   .transform((value): number | boolean | string => {
     const trimmed = value.trim();
     if (/^\d+$/.test(trimmed)) return Number(trimmed);
@@ -73,7 +73,6 @@ const envSchema = z.object({
   RATE_LIMIT_PUBLIC_MAX: positiveInteger(20),
   TRUST_PROXY: trustProxy,
   CORS_ORIGINS: corsOrigins,
-  STORAGE_PATH: z.string().optional(),
   // Never echo the value in error messages: only its length requirement.
   GATEWAY_API_KEY: z
     .string({ error: 'required, must not be empty' })
@@ -114,7 +113,6 @@ export interface AppConfig {
   server: { port: number };
   http: HttpConfig;
   ebay: EbayConfig;
-  storage: { path: string | undefined };
   database: { url: string };
   /** 32-byte AES-256-GCM key encrypting the refresh tokens; never given to the HTTP layer. */
   tokenEncryption: { key: Buffer };
@@ -154,7 +152,6 @@ export function parseConfig(env: Record<string, string | undefined>): AppConfig 
       trustProxy: vars.TRUST_PROXY,
       corsOrigins: vars.CORS_ORIGINS,
     },
-    storage: { path: vars.STORAGE_PATH },
     database: { url: vars.DATABASE_URL },
     tokenEncryption: { key: vars.TOKEN_ENCRYPTION_KEY },
     oauth: { stateSecret: vars.OAUTH_STATE_SECRET },
