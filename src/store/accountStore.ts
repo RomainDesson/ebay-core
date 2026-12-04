@@ -97,5 +97,9 @@ export interface AccountStore {
    * write. False if nothing changed (not CONNECTED, or already has every scope).
    */
   requestReauth(accountId: string, requiredScopes: string[]): Promise<boolean>;
-  setStatus(accountId: string, status: AccountStatus): Promise<void>;
+  /**
+   * Moves a CONNECTED account to NEEDS_REAUTH in one atomic write, only if it is still CONNECTED
+   * and, when given, its stored access token is still `observedAccessToken`. False if nothing changed.
+   */
+  markNeedsReauth(accountId: string, observedAccessToken?: string): Promise<boolean>;
 }

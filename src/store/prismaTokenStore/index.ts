@@ -23,16 +23,21 @@ export class PrismaTokenStore implements TokenStore {
     private readonly cipher: TokenCipher,
   ) {}
 
-  async save(accountId: string, tokens: AccountTokens): Promise<void> {
+  /** The access token filter is part of the update: no read-then-write race (never creates a row). */
+  async replace(
+    accountId: string,
+    expectedAccessToken: string,
+    tokens: AccountTokens,
+  ): Promise<boolean> {
     const data = toTokenRow(this.cipher, accountId, tokens);
     try {
-      await this.prisma.token.upsert({
-        where: { accountId },
-        create: { accountId, ...data },
-        update: data,
+      const { count } = await this.prisma.token.updateMany({
+        where: { accountId, accessToken: expectedAccessToken },
+        data,
       });
+      return count > 0;
     } catch (error) {
-      throw toStoreError('save tokens', error);
+      throw toStoreError('replace tokens', error);
     }
   }
 
