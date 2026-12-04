@@ -2,8 +2,11 @@ import type { EbayGateway, EbayOAuthClient, SellerIdentity } from '../../ebay';
 import { AppError } from '../../errors';
 import {
   type Account,
+  type AccountDetails,
   AccountNotConnectableError,
   type AccountStore,
+  EbayAccountAlreadyLinkedError,
+  EbayAccountMismatchError,
 } from '../../store/accountStore';
 import { createOAuthStateSigner } from '../oauthState';
 import { AccountService } from '.';
@@ -22,6 +25,18 @@ const account = (overrides: Partial<Account> = {}): Account => ({
   scopes: SCOPES,
   createdAt: new Date(NOW),
   ...overrides,
+});
+
+const OTHER_ID = '99999999-2222-4333-8444-555555555555';
+const REFRESH_EXPIRY = new Date(NOW + 86_400_000);
+
+const summaryOf = (a: Account) => ({
+  id: a.id,
+  label: a.label,
+  ebayUserId: a.ebayUserId,
+  status: a.status,
+  marketplaceId: a.marketplaceId,
+  createdAt: a.createdAt,
 });
 
 const tokens = {
@@ -47,6 +62,10 @@ const setup = () => {
     setStatus: jest.fn(),
     create: jest.fn().mockResolvedValue(account()),
     get: jest.fn().mockResolvedValue(account()),
+    list: jest.fn().mockResolvedValue([]),
+    getDetails: jest.fn().mockResolvedValue(null),
+    rename: jest.fn().mockResolvedValue(null),
+    delete: jest.fn().mockResolvedValue(true),
     connect: jest
       .fn()
       .mockResolvedValue(account({ status: 'CONNECTED', ebayUserId: 'ebay-user-1' })),
@@ -143,6 +162,170 @@ describe('AccountService', () => {
       const state = oauthClient.authorizationUrl.mock.calls[0][0];
       expect(signer.verify(state)).toBe(DEFAULT_ID);
       expect(url).toBe(`https://auth.example/authorize?state=${state}`);
+    });
+  });
+
+  describe('listAccounts', () => {
+    it('should return the summaries only, without scopes nor any extra field', async () => {
+      const { service, accountStore } = setup();
+      const withExtra = { ...account(), refreshToken: 'SECRET' } as Account;
+      accountStore.list.mockResolvedValue([withExtra, account({ id: OTHER_ID })]);
+
+      const result = await service.listAccounts();
+
+      expect(result).toEqual([summaryOf(account()), summaryOf(account({ id: OTHER_ID }))]);
+    });
+  });
+
+  describe('getAccount', () => {
+    it('should return the summary plus the refresh token expiry', async () => {
+      const { service, accountStore } = setup();
+      const details: AccountDetails = {
+        ...account({ status: 'CONNECTED' }),
+        refreshTokenExpiresAt: REFRESH_EXPIRY,
+      };
+      accountStore.getDetails.mockResolvedValue(details);
+
+      const result = await service.getAccount(ACCOUNT_ID);
+
+      expect(accountStore.getDetails).toHaveBeenCalledWith(ACCOUNT_ID);
+      expect(result).toEqual({
+        ...summaryOf(account({ status: 'CONNECTED' })),
+        refreshTokenExpiresAt: REFRESH_EXPIRY,
+      });
+    });
+
+    it('should answer NOT_FOUND for an id that is not a UUID, without calling the store', async () => {
+      const { service, accountStore } = setup();
+
+      const error = await rejectionOf(service.getAccount('not-a-uuid'));
+
+      expect(error).toBeInstanceOf(AppError);
+      expect(error.code).toBe('NOT_FOUND');
+      expect(accountStore.getDetails).not.toHaveBeenCalled();
+    });
+
+    it('should answer NOT_FOUND for an unknown account', async () => {
+      const { service } = setup();
+
+      const error = await rejectionOf(service.getAccount(ACCOUNT_ID));
+
+      expect(error.code).toBe('NOT_FOUND');
+    });
+  });
+
+  describe('renameAccount', () => {
+    it('should rename with the trimmed label and return the summary', async () => {
+      const { service, accountStore } = setup();
+      accountStore.rename.mockResolvedValue(account({ label: 'New' }));
+
+      const result = await service.renameAccount(ACCOUNT_ID, '  New  ');
+
+      expect(accountStore.rename).toHaveBeenCalledWith(ACCOUNT_ID, 'New');
+      expect(result).toEqual(summaryOf(account({ label: 'New' })));
+    });
+
+    it('should answer NOT_FOUND for an id that is not a UUID, without calling the store', async () => {
+      const { service, accountStore } = setup();
+
+      const error = await rejectionOf(service.renameAccount('not-a-uuid', 'New'));
+
+      expect(error.code).toBe('NOT_FOUND');
+      expect(accountStore.rename).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['missing', undefined],
+      ['not a string', 42],
+      ['blank', '   '],
+      ['longer than 100 characters', 'x'.repeat(101)],
+    ])('should reject a label %s with VALIDATION_ERROR', async (_label, label) => {
+      const { service, accountStore } = setup();
+
+      const error = await rejectionOf(service.renameAccount(ACCOUNT_ID, label));
+
+      expect(error.code).toBe('VALIDATION_ERROR');
+      expect(accountStore.rename).not.toHaveBeenCalled();
+    });
+
+    it('should answer NOT_FOUND for an unknown account', async () => {
+      const { service } = setup();
+
+      const error = await rejectionOf(service.renameAccount(ACCOUNT_ID, 'New'));
+
+      expect(error.code).toBe('NOT_FOUND');
+    });
+  });
+
+  describe('reauthorizeAccount', () => {
+    it.each(['PENDING', 'NEEDS_REAUTH'] as const)(
+      'should return an authorization URL signed for a %s account',
+      async (status) => {
+        const { service, accountStore, oauthClient } = setup();
+        accountStore.get.mockResolvedValue(account({ status }));
+
+        const result = await service.reauthorizeAccount(ACCOUNT_ID);
+
+        const state = oauthClient.authorizationUrl.mock.calls[0][0];
+        expect(signer.verify(state)).toBe(ACCOUNT_ID);
+        expect(result).toEqual({ authUrl: `https://auth.example/authorize?state=${state}` });
+      },
+    );
+
+    it('should refuse a connected account with ACCOUNT_ALREADY_CONNECTED, signing nothing', async () => {
+      const { service, accountStore, oauthClient } = setup();
+      accountStore.get.mockResolvedValue(account({ status: 'CONNECTED' }));
+
+      const error = await rejectionOf(service.reauthorizeAccount(ACCOUNT_ID));
+
+      expect(error.code).toBe('ACCOUNT_ALREADY_CONNECTED');
+      expect(oauthClient.authorizationUrl).not.toHaveBeenCalled();
+    });
+
+    it('should answer NOT_FOUND for an id that is not a UUID', async () => {
+      const { service, accountStore } = setup();
+
+      const error = await rejectionOf(service.reauthorizeAccount('not-a-uuid'));
+
+      expect(error.code).toBe('NOT_FOUND');
+      expect(accountStore.get).not.toHaveBeenCalled();
+    });
+
+    it('should answer NOT_FOUND for an unknown account', async () => {
+      const { service, accountStore } = setup();
+      accountStore.get.mockResolvedValue(null);
+
+      const error = await rejectionOf(service.reauthorizeAccount(ACCOUNT_ID));
+
+      expect(error.code).toBe('NOT_FOUND');
+    });
+  });
+
+  describe('deleteAccount', () => {
+    it('should delete the account', async () => {
+      const { service, accountStore } = setup();
+
+      await expect(service.deleteAccount(ACCOUNT_ID)).resolves.toBeUndefined();
+
+      expect(accountStore.delete).toHaveBeenCalledWith(ACCOUNT_ID);
+    });
+
+    it('should answer NOT_FOUND for an id that is not a UUID, without calling the store', async () => {
+      const { service, accountStore } = setup();
+
+      const error = await rejectionOf(service.deleteAccount('not-a-uuid'));
+
+      expect(error.code).toBe('NOT_FOUND');
+      expect(accountStore.delete).not.toHaveBeenCalled();
+    });
+
+    it('should answer NOT_FOUND when the store deleted nothing', async () => {
+      const { service, accountStore } = setup();
+      accountStore.delete.mockResolvedValue(false);
+
+      const error = await rejectionOf(service.deleteAccount(ACCOUNT_ID));
+
+      expect(error.code).toBe('NOT_FOUND');
     });
   });
 
@@ -260,6 +443,51 @@ describe('AccountService', () => {
       expect(error).toBeInstanceOf(AppError);
       expect(error.code).toBe('ACCOUNT_ALREADY_CONNECTED');
       expect(error.message).not.toContain('acc');
+    });
+
+    it('should reconnect a NEEDS_REAUTH account with the new tokens', async () => {
+      const { service, accountStore } = setup();
+      accountStore.get.mockResolvedValue(
+        account({ status: 'NEEDS_REAUTH', ebayUserId: 'ebay-user-1' }),
+      );
+      accountStore.connect.mockResolvedValue(
+        account({ status: 'CONNECTED', ebayUserId: 'ebay-user-1' }),
+      );
+
+      const connected = await service.completeAuthorization({ code: 'c0de', state: validState() });
+
+      expect(accountStore.connect).toHaveBeenCalledWith(ACCOUNT_ID, {
+        tokens,
+        ebayUserId: 'ebay-user-1',
+      });
+      expect(connected.status).toBe('CONNECTED');
+    });
+
+    it('should refuse another eBay seller with EBAY_ACCOUNT_MISMATCH', async () => {
+      const { service, accountStore } = setup();
+      accountStore.connect.mockRejectedValue(new EbayAccountMismatchError(ACCOUNT_ID));
+
+      const error = await rejectionOf(
+        service.completeAuthorization({ code: 'c', state: validState() }),
+      );
+
+      expect(error).toBeInstanceOf(AppError);
+      expect(error.code).toBe('EBAY_ACCOUNT_MISMATCH');
+    });
+
+    it('should refuse a seller linked to another account with EBAY_ACCOUNT_ALREADY_LINKED', async () => {
+      const { service, accountStore } = setup();
+      accountStore.connect.mockRejectedValue(
+        new EbayAccountAlreadyLinkedError(ACCOUNT_ID, OTHER_ID),
+      );
+
+      const error = await rejectionOf(
+        service.completeAuthorization({ code: 'c', state: validState() }),
+      );
+
+      expect(error).toBeInstanceOf(AppError);
+      expect(error.code).toBe('EBAY_ACCOUNT_ALREADY_LINKED');
+      expect(error.details).toEqual({ accountId: OTHER_ID });
     });
 
     it('should propagate other store errors as is', async () => {

@@ -56,6 +56,7 @@ const createFakePrisma = (failure: Error) => {
   const fake = {
     account: {
       findUnique: jest.fn().mockResolvedValue({ id: ACCOUNT_ID, label: 'Shop' }),
+      findUniqueOrThrow: jest.fn().mockResolvedValue({ id: ACCOUNT_ID }),
       update: jest.fn().mockReturnValue(lazyRejection(failure)),
     },
     token: { findUnique: jest.fn().mockResolvedValue(null) },
@@ -127,8 +128,6 @@ describe('token leak through Prisma errors (OAuth callback)', () => {
   };
 
   const expectNoMarkerAnywhere = (response: request.Response) => {
-    expect(response.status).toBeGreaterThanOrEqual(500);
-    expect(response.status).toBeLessThan(600);
     for (const marker of MARKERS) {
       expect(response.text).not.toContain(marker);
     }
@@ -142,13 +141,19 @@ describe('token leak through Prisma errors (OAuth callback)', () => {
     }
   };
 
+  const expectServerErrorWithoutMarker = (response: request.Response) => {
+    expect(response.status).toBeGreaterThanOrEqual(500);
+    expect(response.status).toBeLessThan(600);
+    expectNoMarkerAnywhere(response);
+  };
+
   it('should leak no token when the save fails with a PrismaClientValidationError', async () => {
     const response = await callCallback(
       new Prisma.PrismaClientValidationError(ECHOED_CALL, { clientVersion: '7.10.1' }),
     );
 
     expect(ebayRequest.postForm).toHaveBeenCalledTimes(1);
-    expectNoMarkerAnywhere(response);
+    expectServerErrorWithoutMarker(response);
   });
 
   it('should leak no token when the save fails with a PrismaClientKnownRequestError P2002', async () => {
@@ -161,6 +166,8 @@ describe('token leak through Prisma errors (OAuth callback)', () => {
     );
 
     expect(ebayRequest.postForm).toHaveBeenCalledTimes(1);
+    expect(response.status).toBe(409);
+    expect(response.text).toContain('EBAY_ACCOUNT_ALREADY_LINKED');
     expectNoMarkerAnywhere(response);
   });
 });

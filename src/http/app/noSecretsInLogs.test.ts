@@ -118,6 +118,10 @@ const makeAccountStore = (): AccountStore => ({
     scopes: ['scope'],
     createdAt: new Date(),
   }),
+  list: jest.fn(),
+  getDetails: jest.fn(),
+  rename: jest.fn(),
+  delete: jest.fn(),
   connect: jest.fn(),
 });
 

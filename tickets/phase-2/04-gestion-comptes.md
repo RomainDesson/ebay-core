@@ -1,6 +1,6 @@
 # 04 — Gestion des comptes
 
-**Type :** AFK (après réponse aux questions ouvertes) · **Bloqué par :** 02
+**Type :** AFK · **Bloqué par :** 02
 
 ## Ce qu'il faut construire
 
@@ -15,14 +15,20 @@ Les routes pour lister, consulter, reconnecter et supprimer les comptes.
 
 ## Critères d'acceptation
 
-- [ ] Aucune réponse ne contient de token (test).
-- [ ] Reauth d'un compte `NEEDS_REAUTH` → après le callback, il redevient `CONNECTED` avec de nouveaux tokens.
-- [ ] Reauth avec un **autre** compte eBay que celui d'origine → comportement défini par la question ci-dessous, testé.
-- [ ] Suppression → le compte et ses tokens disparaissent de la base.
-- [ ] Tests de chaque route (succès, 404, validation).
+- [x] Aucune réponse ne contient de token (test).
+- [x] Reauth d'un compte `NEEDS_REAUTH` → après le callback, il redevient `CONNECTED` avec de nouveaux tokens.
+- [x] Reauth avec un **autre** compte eBay que celui d'origine → refusé (`EBAY_ACCOUNT_MISMATCH`, 409), testé.
+- [x] Suppression → le compte et ses tokens disparaissent de la base.
+- [x] Tests de chaque route (succès, 404, validation).
 
-## Questions ouvertes (à poser à Romain avant de commencer)
+## Décisions de Romain (2026-12-04)
 
-1. **Reconnexion avec un autre compte eBay** : si, lors d'un reauth, on se connecte avec un vendeur eBay différent de `ebayUserId`, faut-il refuser (erreur) ou accepter et remplacer ?
-   - TODO (laissé par p2-02) : `AccountStore.connect` n'accepte que `PENDING` / `NEEDS_REAUTH` (un compte `CONNECTED` renvoie `ACCOUNT_ALREADY_CONNECTED`, 409), mais pour `NEEDS_REAUTH` il remplace aujourd'hui `ebayUserId` sans comparer. La réponse à cette question devra être appliquée dans `connect` (contrôle atomique) et testée.
-2. **Doublons** : faut-il empêcher de connecter deux fois le même vendeur eBay (même `ebayUserId`) sous deux comptes ?
+1. **Une reconnexion avec un autre vendeur est refusée.** Un compte de la gateway = un seul vendeur eBay ; on ajoute un autre vendeur avec un nouveau compte (`POST /accounts`).
+   - Si, au callback d'un reauth, le vendeur ne correspond pas à l'`ebayUserId` du compte en `NEEDS_REAUTH`, on renvoie `EBAY_ACCOUNT_MISMATCH` (409). Tokens et `ebayUserId` ne changent pas, le compte reste en `NEEDS_REAUTH`.
+   - Contrôle atomique dans `AccountStore.connect`, dans la même écriture (jamais lire puis écrire). Règle le TODO laissé par p2-02.
+2. **Un même vendeur ne peut pas être connecté sous deux comptes.**
+   - Si l'`ebayUserId` est déjà rattaché à un autre compte : `EBAY_ACCOUNT_ALREADY_LINKED` (409), avec l'id du compte existant dans `details`.
+   - Contrainte d'unicité sur `ebayUserId` en base (migration Prisma ; plusieurs `NULL` restent autorisés pour les comptes `PENDING`). Côté store, la violation devient une erreur typée, jamais une erreur Prisma brute.
+   - Le compte `PENDING` du second essai reste `PENDING`.
+
+Les deux codes vont dans `HTTP_STATUS_BY_CODE`. Le callback rend la page HTML d'échec, texte échappé, sans token.

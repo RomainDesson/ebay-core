@@ -18,8 +18,10 @@ export interface Account {
 export const DEFAULT_ACCOUNT_ID = '00000000-0000-4000-8000-000000000001';
 export const DEFAULT_ACCOUNT_LABEL = 'default';
 
-/** Statuses from which an account may be connected (OAuth callback). */
-export const CONNECTABLE_STATUSES: readonly AccountStatus[] = ['PENDING', 'NEEDS_REAUTH'];
+/** An account with the expiry of its refresh token (null: no tokens, or unknown expiry). */
+export interface AccountDetails extends Account {
+  refreshTokenExpiresAt: Date | null;
+}
 
 /**
  * Raised by `AccountStore.connect` when the account is not (or no longer) in a connectable status,
@@ -36,16 +38,59 @@ export class AccountNotConnectableError extends Error {
   }
 }
 
+/**
+ * Raised by `AccountStore.connect` when a NEEDS_REAUTH account is re-authorized with another eBay
+ * seller than its own. Nothing was written.
+ */
+export class EbayAccountMismatchError extends Error {
+  readonly code = 'EBAY_ACCOUNT_MISMATCH';
+  readonly accountId: string;
+
+  constructor(accountId: string) {
+    super(`Account ${accountId} belongs to another eBay seller`);
+    this.name = 'EbayAccountMismatchError';
+    this.accountId = accountId;
+  }
+}
+
+/**
+ * Raised by `AccountStore.connect` when the eBay seller is already linked to another account
+ * (unique `ebayUserId`). Nothing was written.
+ */
+export class EbayAccountAlreadyLinkedError extends Error {
+  readonly code = 'EBAY_ACCOUNT_ALREADY_LINKED';
+  readonly accountId: string;
+  /** Account the seller is already linked to. */
+  readonly linkedAccountId: string;
+
+  constructor(accountId: string, linkedAccountId: string) {
+    super(`The eBay seller of account ${accountId} is already linked to another account`);
+    this.name = 'EbayAccountAlreadyLinkedError';
+    this.accountId = accountId;
+    this.linkedAccountId = linkedAccountId;
+  }
+}
+
 /** Persistence of the seller accounts and their status. Tokens are read from the TokenStore. */
 export interface AccountStore {
   /** Creates a PENDING account. */
   create(account: { label: string; marketplaceId: string; scopes: string[] }): Promise<Account>;
   /** Returns the account, or null if it does not exist. */
   get(accountId: string): Promise<Account | null>;
+  /** All accounts, oldest first. */
+  list(): Promise<Account[]>;
+  /** The account with its refresh token expiry, or null if it does not exist. */
+  getDetails(accountId: string): Promise<AccountDetails | null>;
+  /** Renames the account; null if it does not exist. */
+  rename(accountId: string, label: string): Promise<Account | null>;
+  /** Deletes the account and its tokens; false if it did not exist. */
+  delete(accountId: string): Promise<boolean>;
   /**
    * Saves the tokens, the eBay user id and the CONNECTED status in ONE atomic write: a connected
-   * account always has its tokens and its `ebayUserId`. Only from a CONNECTABLE_STATUSES status,
-   * checked in that same write; otherwise rejects with AccountNotConnectableError.
+   * account always has its tokens and its `ebayUserId`. Allowed from PENDING, or from NEEDS_REAUTH
+   * with the same seller (or none known), checked in that same write. Otherwise rejects with
+   * EbayAccountMismatchError (NEEDS_REAUTH, other seller) or AccountNotConnectableError; with
+   * EbayAccountAlreadyLinkedError if the seller is linked to another account.
    */
   connect(
     accountId: string,

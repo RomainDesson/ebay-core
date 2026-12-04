@@ -20,7 +20,8 @@ enum AccountStatus {
 model Account {
   id            String        @id @default(uuid()) @db.Uuid
   label         String
-  ebayUserId    String?
+  /// One gateway account per eBay seller (several NULLs allowed for PENDING accounts).
+  ebayUserId    String?       @unique
   marketplaceId String
   status        AccountStatus @default(PENDING)
   scopes        String[]

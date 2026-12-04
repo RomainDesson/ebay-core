@@ -3,11 +3,13 @@ import { AppError } from '../../errors';
 import {
   type Account,
   AccountNotConnectableError,
+  type AccountStatus,
   type AccountStore,
+  EbayAccountAlreadyLinkedError,
+  EbayAccountMismatchError,
 } from '../../store/accountStore';
 import type { OAuthStateSigner } from '../oauthState';
-
-const MAX_LABEL_LENGTH = 100;
+import { accountIdSchema, labelSchema, MAX_LABEL_LENGTH } from './schemas';
 
 export interface AccountServiceDependencies {
   accountStore: AccountStore;
@@ -31,15 +33,47 @@ export interface AuthorizationCallback {
 }
 
 const parseLabel = (label: unknown): string => {
-  const trimmed = typeof label === 'string' ? label.trim() : '';
-  if (trimmed === '' || trimmed.length > MAX_LABEL_LENGTH) {
+  const parsed = labelSchema.safeParse(label);
+  if (!parsed.success) {
     throw new AppError(
       'VALIDATION_ERROR',
       `label is required: a non-empty string of at most ${MAX_LABEL_LENGTH} characters`,
     );
   }
-  return trimmed;
+  return parsed.data;
 };
+
+const accountNotFound = () => new AppError('NOT_FOUND', 'Account not found');
+
+/** A malformed id is an unknown account (404), and never reaches the database. */
+const parseAccountId = (accountId: string): string => {
+  if (!accountIdSchema.safeParse(accountId).success) throw accountNotFound();
+  return accountId;
+};
+
+const toSummary = (account: Account): AccountSummary => ({
+  id: account.id,
+  label: account.label,
+  ebayUserId: account.ebayUserId,
+  status: account.status,
+  marketplaceId: account.marketplaceId,
+  createdAt: account.createdAt,
+});
+
+/** An account as exposed to clients: never its tokens nor its scopes. */
+export interface AccountSummary {
+  id: string;
+  label: string;
+  ebayUserId: string | null;
+  status: AccountStatus;
+  marketplaceId: string;
+  createdAt: Date;
+}
+
+/** Summary plus the refresh token expiry, to know when the seller must reconnect. */
+export interface AccountDetailsView extends AccountSummary {
+  refreshTokenExpiresAt: Date | null;
+}
 
 /** Seller account use cases: creation and connection through eBay OAuth. */
 export class AccountService {
@@ -75,16 +109,68 @@ export class AccountService {
     const accountId = stateSigner.verify(state);
     if (!code) throw new AppError('VALIDATION_ERROR', 'Missing authorization code');
     const account = await accountStore.get(accountId);
-    if (!account) throw new AppError('NOT_FOUND', 'Account not found');
+    if (!account) throw accountNotFound();
 
     const tokens = await oauthClient.exchangeCode(code);
     const ebayUserId = await oauthClient.fetchUserId(tokens.accessToken);
     try {
       return await accountStore.connect(accountId, { tokens, ebayUserId });
     } catch (connectError) {
-      if (!(connectError instanceof AccountNotConnectableError)) throw connectError;
+      if (connectError instanceof AccountNotConnectableError) {
+        throw new AppError('ACCOUNT_ALREADY_CONNECTED', 'Account is already connected');
+      }
+      if (connectError instanceof EbayAccountMismatchError) {
+        throw new AppError(
+          'EBAY_ACCOUNT_MISMATCH',
+          'This eBay seller is not the one of this account: create a new account to add another seller',
+        );
+      }
+      if (connectError instanceof EbayAccountAlreadyLinkedError) {
+        throw new AppError(
+          'EBAY_ACCOUNT_ALREADY_LINKED',
+          'This eBay seller is already linked to another account',
+          { details: { accountId: connectError.linkedAccountId } },
+        );
+      }
+      throw connectError;
+    }
+  }
+
+  async listAccounts(): Promise<AccountSummary[]> {
+    return (await this.deps.accountStore.list()).map(toSummary);
+  }
+
+  /** NOT_FOUND for an unknown or malformed (non-UUID) id. */
+  async getAccount(accountId: string): Promise<AccountDetailsView> {
+    const details = await this.deps.accountStore.getDetails(parseAccountId(accountId));
+    if (!details) throw accountNotFound();
+    return { ...toSummary(details), refreshTokenExpiresAt: details.refreshTokenExpiresAt };
+  }
+
+  /** NOT_FOUND for an unknown or malformed id, VALIDATION_ERROR for an invalid label. */
+  async renameAccount(accountId: string, label: unknown): Promise<AccountSummary> {
+    const id = parseAccountId(accountId);
+    const account = await this.deps.accountStore.rename(id, parseLabel(label));
+    if (!account) throw accountNotFound();
+    return toSummary(account);
+  }
+
+  /**
+   * New authorization URL (state signed for this account), e.g. for a NEEDS_REAUTH account.
+   * NOT_FOUND for an unknown or malformed id, ACCOUNT_ALREADY_CONNECTED for a connected one.
+   */
+  async reauthorizeAccount(accountId: string): Promise<{ authUrl: string }> {
+    const account = await this.deps.accountStore.get(parseAccountId(accountId));
+    if (!account) throw accountNotFound();
+    if (account.status === 'CONNECTED') {
       throw new AppError('ACCOUNT_ALREADY_CONNECTED', 'Account is already connected');
     }
+    return { authUrl: this.authorizationUrl(account.id) };
+  }
+
+  /** Deletes the account and its tokens. NOT_FOUND for an unknown or malformed id. */
+  async deleteAccount(accountId: string): Promise<void> {
+    if (!(await this.deps.accountStore.delete(parseAccountId(accountId)))) throw accountNotFound();
   }
 
   /**

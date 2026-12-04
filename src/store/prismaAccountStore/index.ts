@@ -2,12 +2,14 @@ import type { TokenCipher } from '../../crypto/tokenCipher';
 import type { PrismaClient } from '../../generated/prisma/client';
 import {
   type Account,
+  type AccountDetails,
   AccountNotConnectableError,
   type AccountStatus,
   type AccountStore,
-  CONNECTABLE_STATUSES,
   DEFAULT_ACCOUNT_ID,
   DEFAULT_ACCOUNT_LABEL,
+  EbayAccountAlreadyLinkedError,
+  EbayAccountMismatchError,
 } from '../accountStore';
 import { redactPrismaError, toStoreError } from '../prismaErrors';
 import { toTokenRow } from '../prismaTokenStore';
@@ -89,10 +91,57 @@ export class PrismaAccountStore implements AccountStore {
     }
   }
 
+  async list(): Promise<Account[]> {
+    try {
+      const rows = await this.prisma.account.findMany({ orderBy: { createdAt: 'asc' } });
+      return rows.map(toAccount);
+    } catch (error) {
+      throw toStoreError('list accounts', error);
+    }
+  }
+
+  async getDetails(accountId: string): Promise<AccountDetails | null> {
+    try {
+      const row = await this.prisma.account.findUnique({
+        where: { id: accountId },
+        include: { token: { select: { refreshTokenExpiresAt: true } } },
+      });
+      if (!row) return null;
+      return {
+        ...toAccount(row),
+        refreshTokenExpiresAt: row.token?.refreshTokenExpiresAt ?? null,
+      };
+    } catch (error) {
+      throw toStoreError('get account details', error);
+    }
+  }
+
+  async rename(accountId: string, label: string): Promise<Account | null> {
+    try {
+      return toAccount(
+        await this.prisma.account.update({ where: { id: accountId }, data: { label } }),
+      );
+    } catch (error) {
+      if (redactPrismaError(error).code === 'P2025') return null;
+      throw toStoreError('rename account', error);
+    }
+  }
+
+  /** Tokens are deleted with the account (`onDelete: Cascade`). */
+  async delete(accountId: string): Promise<boolean> {
+    try {
+      const { count } = await this.prisma.account.deleteMany({ where: { id: accountId } });
+      return count > 0;
+    } catch (error) {
+      throw toStoreError('delete account', error);
+    }
+  }
+
   /**
    * One update with a nested token upsert: Prisma runs nested writes in a single transaction. The
-   * status filter is part of that update, so a replayed state can never overwrite a connected
-   * account (no read-then-write race).
+   * status and seller filters are part of that update, so a replayed state can never overwrite a
+   * connected account, nor another seller a NEEDS_REAUTH one (no read-then-write race). The reads
+   * after a refused write only pick the error.
    */
   async connect(
     accountId: string,
@@ -101,7 +150,14 @@ export class PrismaAccountStore implements AccountStore {
     const token = toTokenRow(this.cipher, accountId, tokens);
     try {
       const row = await this.prisma.account.update({
-        where: { id: accountId, status: { in: [...CONNECTABLE_STATUSES] } },
+        where: {
+          id: accountId,
+          OR: [
+            { status: 'PENDING' },
+            { status: 'NEEDS_REAUTH', ebayUserId: null },
+            { status: 'NEEDS_REAUTH', ebayUserId },
+          ],
+        },
         data: {
           status: 'CONNECTED',
           ebayUserId,
@@ -110,10 +166,39 @@ export class PrismaAccountStore implements AccountStore {
       });
       return toAccount(row);
     } catch (error) {
-      // P2025: no account with this id in a connectable status.
-      if (redactPrismaError(error).code === 'P2025')
-        throw new AccountNotConnectableError(accountId);
+      const { code } = redactPrismaError(error);
+      // P2025: no account with this id in a connectable status (or with this seller).
+      // P2002: unique ebayUserId, the seller is linked to another account.
+      if (code === 'P2025' || code === 'P2002') {
+        throw await this.refusedConnectionError(accountId, ebayUserId, code);
+      }
       throw toStoreError('connect account', error);
+    }
+  }
+
+  /** Reads only to pick the error of a refused connection: nothing is written. */
+  private async refusedConnectionError(
+    accountId: string,
+    ebayUserId: string,
+    code: 'P2025' | 'P2002',
+  ): Promise<Error> {
+    try {
+      if (code === 'P2002') {
+        const linked = await this.prisma.account.findUniqueOrThrow({
+          where: { ebayUserId },
+          select: { id: true },
+        });
+        return new EbayAccountAlreadyLinkedError(accountId, linked.id);
+      }
+      const row = await this.prisma.account.findUnique({
+        where: { id: accountId },
+        select: { status: true, ebayUserId: true },
+      });
+      return row?.status === 'NEEDS_REAUTH'
+        ? new EbayAccountMismatchError(accountId)
+        : new AccountNotConnectableError(accountId);
+    } catch (error) {
+      return toStoreError('connect account', error);
     }
   }
 }
