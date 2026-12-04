@@ -19,6 +19,7 @@ const makeAccountService = (): jest.Mocked<AccountServicePort> => ({
 
 const makeListingService = (): jest.Mocked<ListingServicePort> => ({
   listListings: jest.fn(),
+  getListing: jest.fn(),
 });
 
 const makeApp = (accountService: AccountServicePort) => {

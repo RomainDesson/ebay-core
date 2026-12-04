@@ -1,6 +1,11 @@
-import { fetchEbayUser, invalidResponse } from '../ebayApi';
+import { type EbayUser, fetchEbayUser, invalidResponse } from '../ebayApi';
 import type { EbayClientFactory } from '../ebayClient';
-import { fetchActiveListings, type Listing, type ListingPagination } from '../ebayListings';
+import {
+  fetchActiveListings,
+  fetchListing,
+  type Listing,
+  type ListingPagination,
+} from '../ebayListings';
 
 export type { Listing } from '../ebayListings';
 
@@ -21,11 +26,18 @@ export interface EbayGateway extends EbayClientFactory {
     accountId: string,
     pagination: ListingPagination,
   ): Promise<{ items: Listing[]; total: number }>;
+  /** A listing of the account's seller; NOT_FOUND when unknown or another seller's. */
+  getListing(accountId: string, itemId: string): Promise<Listing>;
 }
 
 export interface EbayGatewayDependencies {
   clients: EbayClientFactory;
 }
+
+const usernameOf = (user: EbayUser): string => {
+  if (user.username === null) throw invalidResponse('no username');
+  return user.username;
+};
 
 export function createEbayGateway({ clients }: EbayGatewayDependencies): EbayGateway {
   return {
@@ -34,11 +46,10 @@ export function createEbayGateway({ clients }: EbayGatewayDependencies): EbayGat
 
     async getSellerIdentity(accountId) {
       const user = await clients.withAccount(accountId, fetchEbayUser);
-      if (user.username === null) throw invalidResponse('no username');
       return {
         accountId,
         ebayUserId: user.userId,
-        username: user.username,
+        username: usernameOf(user),
         accountType: user.accountType,
         registrationMarketplaceId: user.registrationMarketplaceId,
       };
@@ -46,6 +57,12 @@ export function createEbayGateway({ clients }: EbayGatewayDependencies): EbayGat
 
     async listActiveListings(accountId, pagination) {
       return clients.withAccount(accountId, (client) => fetchActiveListings(client, pagination));
+    },
+
+    async getListing(accountId, itemId) {
+      return clients.withAccount(accountId, (client) =>
+        fetchListing(client, itemId, async () => usernameOf(await fetchEbayUser(client))),
+      );
     },
   };
 }

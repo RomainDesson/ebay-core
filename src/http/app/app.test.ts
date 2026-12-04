@@ -62,6 +62,7 @@ const makeAccountService = (): jest.Mocked<AccountServicePort> => ({
 /** Builds the app with a generous rate limit unless `http` is given. */
 const makeListingService = (): jest.Mocked<ListingServicePort> => ({
   listListings: jest.fn(),
+  getListing: jest.fn(),
 });
 
 const makeApp = (
@@ -442,6 +443,8 @@ describe('createApp', () => {
       expect(listingService.listListings).not.toHaveBeenCalled();
     });
   });
+
+  describe('GET /accounts/:id/listings/:itemId', () => {});
 
   describe('legacy single-account routes (removed)', () => {
     it.each(['/status', '/auth/ebay/url', '/api/listings'])(

@@ -16,8 +16,9 @@ const LISTING: Listing = {
 };
 
 const setup = () => {
-  const ebay: jest.Mocked<Pick<EbayGateway, 'listActiveListings'>> = {
+  const ebay: jest.Mocked<Pick<EbayGateway, 'listActiveListings' | 'getListing'>> = {
     listActiveListings: jest.fn().mockResolvedValue({ items: [LISTING], total: 1 }),
+    getListing: jest.fn().mockResolvedValue(LISTING),
   };
   return { ebay, service: new ListingService({ ebay }) };
 };
@@ -67,5 +68,27 @@ describe('ListingService', () => {
       expect(error.code).toBe('VALIDATION_ERROR');
       expect(ebay.listActiveListings).not.toHaveBeenCalled();
     });
+  });
+
+  describe('getListing', () => {
+    it.each([
+      ['a non-UUID account id', 'not-a-uuid', '110553212345'],
+      ['a letters-only item id', ACCOUNT_ID, 'abc'],
+      ['an item id with a letter', ACCOUNT_ID, '12a'],
+      ['an empty item id', ACCOUNT_ID, ''],
+    ])(
+      'should answer NOT_FOUND for %s, without calling eBay',
+      async (_label, accountId, itemId) => {
+        // Given
+        const { ebay, service } = setup();
+
+        // When
+        const error = await rejectionOf(service.getListing(accountId, itemId));
+
+        // Then
+        expect(error.code).toBe('NOT_FOUND');
+        expect(ebay.getListing).not.toHaveBeenCalled();
+      },
+    );
   });
 });

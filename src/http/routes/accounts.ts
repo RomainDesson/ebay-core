@@ -73,5 +73,13 @@ export function accountsRouter(
     }),
   );
 
+  // One listing of the seller, active or ended; another seller's listing is NOT_FOUND.
+  router.get(
+    '/accounts/:id/listings/:itemId',
+    asyncHandler(async (req, res) => {
+      res.json(await listingService.getListing(req.params.id, req.params.itemId));
+    }),
+  );
+
   return router;
 }
