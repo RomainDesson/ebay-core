@@ -16,7 +16,6 @@ export type ErrorCode =
   | 'PAYLOAD_TOO_LARGE'
   | 'UNSUPPORTED_MEDIA_TYPE'
   | 'BAD_REQUEST'
-  | 'NOT_IMPLEMENTED'
   | 'INTERNAL_ERROR';
 
 /** Application error with a stable code; each transport maps the code (HTTP status, MCP error…). */

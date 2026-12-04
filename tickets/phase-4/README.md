@@ -4,7 +4,7 @@ Tickets locaux (pas d'issues GitHub). Source : [PLAN.md](../../PLAN.md), phase 4
 
 | # | Ticket | Type | Bloqué par | Statut |
 |---|---|---|---|---|
-| 01 | [Annonces actives paginées](01-annonces-actives.md) | AFK | phases 1-3 | À faire |
+| 01 | [Annonces actives paginées](01-annonces-actives.md) | AFK | phases 1-3 | Fait |
 | 02 | [Détail d'une annonce](02-detail-annonce.md) | AFK | 01 | À faire |
 | 03 | [Scope des commandes et reconnexion d'un compte connecté](03-scope-commandes.md) | AFK | phases 1-3 | À faire |
 | 04 | [Liste des commandes paginée](04-liste-commandes.md) | AFK | 01, 03 | À faire |
