@@ -68,7 +68,7 @@ Une **gateway eBay** auto-hébergée (hébergement à choisir) qui :
 
 ### Phase 2 — Multi-comptes & OAuth
 
-> ✅ Faite (tickets `tickets/phase-2/`) : l'ancien système mono-compte (`tokens.json`) est retiré. Reste à vérifier avec Romain une connexion sandbox de bout en bout en local.
+> ✅ Faite (tickets `tickets/phase-2/`) : l'ancien système mono-compte (`tokens.json`) est retiré. Réserve : la connexion d'un compte sandbox réel de bout en bout en local reste à faire avec Romain.
 
 1. **Modèle de données** (Prisma) :
    - `Account` : `id`, `label`, `ebayUserId`, `environment` (sandbox/production), `marketplaceId`, `scopes`, `createdAt`.

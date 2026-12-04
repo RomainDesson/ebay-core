@@ -16,7 +16,7 @@ Finir la bascule vers le multi-comptes et laisser le projet cohérent.
 ## Critères d'acceptation
 
 - [x] Plus aucune référence à `tokens.json` / `TokenStorage` dans le code.
-- [ ] Un clone neuf : `npm install`, `cp .env.example .env`, `npm run db:up`, `npm run db:migrate`, `npm run dev`, connexion d'un compte → fonctionne en suivant le README.
+- [x] Un clone neuf : `npm install`, `cp .env.example .env`, `npm run db:up`, `npm run db:migrate`, `npm run dev`, connexion d'un compte → fonctionne en suivant le README (sauf la connexion eBay réelle, critère suivant).
 - [ ] Connexion d'un compte sandbox de bout en bout en local (étape à faire avec Romain plus tard).
 - [x] typecheck, lint, tests passent.
 

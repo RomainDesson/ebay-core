@@ -8,7 +8,7 @@ Tickets locaux (pas d'issues GitHub). Source : [PLAN.md](../../PLAN.md), phase 2
 | 02 | [Connexion d'un compte avec state signé](02-connexion-compte.md) | AFK | 01 | Fait |
 | 03 | [Client eBay par compte et refresh automatique](03-client-ebay-refresh.md) | AFK | 02 | Fait |
 | 04 | [Gestion des comptes](04-gestion-comptes.md) | AFK | 02 | Fait |
-| 05 | [Retrait de l'ancien système et documentation](05-retrait-ancien-systeme.md) | AFK | 01, 02, 03, 04 | En revue |
+| 05 | [Retrait de l'ancien système et documentation](05-retrait-ancien-systeme.md) | AFK | 01, 02, 03, 04 | Fait |
 
 ## Décisions prises (2026-12-03)
 
