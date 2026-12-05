@@ -1,0 +1,37 @@
+# Example: ebay-core + Postgres from the production image (one app instance only).
+#   cp .env.example .env.production   # fill it, see below
+#   docker compose --env-file .env.production -f compose.example.yml up -d --build
+# .env.production is not committed (.gitignore). It must define the variables of .env.example, plus
+#   POSTGRES_PASSWORD=<password>
+#   DATABASE_URL=postgresql://ebay:<password>@postgres:5432/ebay_core
+# Do not scale `app`: the rate limits and the refresh lock live in memory.
+name: ebay-core-prod
+services:
+  app:
+    build: .
+    init: true
+    env_file: .env.production
+    ports:
+      - '3000:3000'
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: ebay
+      POSTGRES_DB: ebay_core
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env.production}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U ebay -d ebay_core']
+      interval: 2s
+      timeout: 5s
+      retries: 15
+    restart: unless-stopped
+
+volumes:
+  postgres-data:
