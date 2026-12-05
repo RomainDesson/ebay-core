@@ -355,8 +355,34 @@ describe('loadConfig', () => {
 });
 
 describe('DEBUG guard', () => {
-  const ENABLING = ['ebay:*', 'ebay:request', 'foo,ebay:*', '*', 'EBAY:*', 'foo ebay:request'];
-  const NOT_ENABLING = [undefined, '', 'express:*', '-ebay:*', 'foo'];
+  const ENABLING = [
+    'ebay:*',
+    'ebay:request',
+    'ebay:oauth2',
+    'ebay:xml:*',
+    'foo,ebay:*',
+    'foo ebay:request',
+    '*',
+    'e*',
+    'eb*',
+    '*bay:*',
+    '*,-express:*',
+    '*,-ebay:request',
+  ];
+  const NOT_ENABLING = [
+    undefined,
+    '',
+    'express:*',
+    '-ebay:*',
+    'foo',
+    'EBAY:*',
+    '*,-ebay:*',
+    'ebay:*,-ebay:*',
+    'e*,-ebay:*',
+    'ebay:foo',
+    'ebayx:*',
+    'ebay:*,-ebay:request,-ebay:error,-ebay:oauth2,-ebay:authNAuth,-ebay:xml:request',
+  ];
 
   describe('in production', () => {
     it.each(ENABLING)('should refuse DEBUG=%s without echoing it', (debug) => {

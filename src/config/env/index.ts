@@ -134,16 +134,32 @@ export class ConfigError extends Error {
   }
 }
 
-/** True when DEBUG (the `debug` lib syntax) turns on the ebay-api logs (`ebay:*`), which dump request details. */
-const enablesEbayLogs = (debug: string | undefined): boolean =>
-  (debug ?? '')
-    .split(/[\s,]+/)
-    .some(
-      (pattern) =>
-        pattern !== '' &&
-        !pattern.startsWith('-') &&
-        (pattern === '*' || pattern.toLowerCase().includes('ebay')),
-    );
+/** Debug namespaces used by ebay-api 9.6 (they log request details). */
+const EBAY_API_DEBUG_NAMESPACES = [
+  'ebay:authNAuth',
+  'ebay:error',
+  'ebay:oauth2',
+  'ebay:request',
+  'ebay:xml:request',
+];
+
+/** Same matching as the `debug` lib: `*` matches any run of characters, other characters are literal. */
+const toDebugRegExp = (pattern: string): RegExp =>
+  new RegExp(`^${pattern.split('*').map(escapeRegExp).join('.*')}$`);
+
+const escapeRegExp = (text: string): string => text.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
+
+/** True when DEBUG (the `debug` lib syntax: comma/space-separated, `-` excludes) enables an ebay-api namespace. */
+const enablesEbayLogs = (debug: string | undefined): boolean => {
+  const patterns = (debug ?? '').split(/[\s,]+/).filter((pattern) => pattern !== '');
+  const included = patterns.filter((pattern) => !pattern.startsWith('-')).map(toDebugRegExp);
+  const excluded = patterns
+    .filter((pattern) => pattern.startsWith('-'))
+    .map((pattern) => toDebugRegExp(pattern.slice(1)));
+  return EBAY_API_DEBUG_NAMESPACES.some(
+    (name) => included.some((re) => re.test(name)) && !excluded.some((re) => re.test(name)),
+  );
+};
 
 export type ParseConfigOptions = { warn?: (message: string) => void };
 
