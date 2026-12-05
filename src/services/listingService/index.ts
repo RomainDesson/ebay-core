@@ -2,7 +2,13 @@ import type { EbayGateway, Listing } from '../../ebay';
 import { AppError } from '../../errors';
 import { parseAccountId, parseWith } from '../../validation';
 import type { Page } from '../pagination';
-import { itemIdSchema, listListingsQuerySchema, MAX_PRICE, updateListingSchema } from './schemas';
+import {
+  itemIdSchema,
+  listListingsQuerySchema,
+  MAX_PRICE,
+  MAX_QUANTITY,
+  updateListingSchema,
+} from './schemas';
 
 export interface ListingServiceDependencies {
   ebay: Pick<EbayGateway, 'listActiveListings' | 'getListing' | 'reviseListing'>;
@@ -34,7 +40,7 @@ export class ListingService {
   }
 
   /**
-   * Changes the price of a listing of the seller and returns it read again. NOT_FOUND for a
+   * Changes the price and/or quantity available of a listing of the seller (one eBay write) and returns it read again. NOT_FOUND for a
    * malformed id, VALIDATION_ERROR for an invalid body; no eBay call then.
    */
   async updateListing(accountId: string, itemId: string, body: unknown): Promise<Listing> {
@@ -45,7 +51,7 @@ export class ListingService {
     const revision = parseWith(
       updateListingSchema,
       body,
-      `Invalid body: price must be a decimal string above 0 and at most ${MAX_PRICE}, with at most 2 decimals, and nothing else`,
+      `Invalid body: price (a decimal string above 0 and at most ${MAX_PRICE}, with at most 2 decimals) and/or quantityAvailable (an integer from 0 to ${MAX_QUANTITY}), and nothing else`,
     );
     return this.deps.ebay.reviseListing(accountId, itemId, revision);
   }

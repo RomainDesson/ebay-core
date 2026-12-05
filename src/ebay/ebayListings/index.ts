@@ -194,17 +194,29 @@ export async function fetchListing(
   return toListingWith(item, status);
 }
 
-/** Changes the price of one listing (Trading ReviseInventoryStatus); the rest is left as is. */
-export async function reviseListingPrice(
+/** A listing change: at least one field; only the fields given are sent to eBay. */
+export interface ListingRevision {
+  price?: string;
+  /** Quantity still available, sales excluded (as `Listing.quantityAvailable`). */
+  quantityAvailable?: number;
+}
+
+/**
+ * Changes the price and/or quantity of one listing in a single Trading ReviseInventoryStatus:
+ * eBay applies both or none, and leaves the rest of the listing as is.
+ */
+export async function reviseInventoryStatus(
   client: EbayApiClient,
   itemId: string,
-  price: string,
+  { price, quantityAvailable }: ListingRevision,
 ): Promise<void> {
-  // No currency: eBay keeps the listing's own.
+  // No currency: eBay keeps the listing's own. Quantity here is the quantity available.
+  const InventoryStatus = {
+    ItemID: itemId,
+    ...(price === undefined ? {} : { StartPrice: price }),
+    ...(quantityAvailable === undefined ? {} : { Quantity: quantityAvailable }),
+  };
   await callTrading(client, () =>
-    client.trading.ReviseInventoryStatus(
-      { InventoryStatus: { ItemID: itemId, StartPrice: price } },
-      STRING_VALUES,
-    ),
+    client.trading.ReviseInventoryStatus({ InventoryStatus }, STRING_VALUES),
   );
 }

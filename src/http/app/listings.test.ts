@@ -85,6 +85,16 @@ const REVISE_OK = `<?xml version="1.0" encoding="UTF-8"?><ReviseInventoryStatusR
 const getItemAtPrice = (price: string, options: { seller?: string; status?: string } = {}) =>
   getItemResponse(options).replace('>12.50<', `>${price}<`);
 
+/** GetItem answer for the listing with `quantity` (sales included) and `sold` sales. */
+const getItemWithQuantities = (
+  quantity: number,
+  sold: number,
+  options: { seller?: string; status?: string } = {},
+) =>
+  getItemResponse(options)
+    .replace('<Quantity>3</Quantity>', `<Quantity>${quantity}</Quantity>`)
+    .replace('<QuantitySold>1</QuantitySold>', `<QuantitySold>${sold}</QuantitySold>`);
+
 const tradingFailure = (code: string, root = 'GetItemResponse') =>
   `<?xml version="1.0" encoding="UTF-8"?><${root} xmlns="urn:ebay:apis:eBLBaseComponents"><Ack>Failure</Ack><Errors><ShortMessage>secret-ebay-message</ShortMessage><ErrorCode>${code}</ErrorCode></Errors></${root}>`;
 
@@ -552,6 +562,7 @@ describe('GET /accounts/:id/listings/:itemId', () => {
         imageUrl: 'https://i.ebayimg.com/lamp.jpg',
         status: 'ACTIVE',
       });
+      expect(res.body).not.toHaveProperty('quantity');
     });
 
     it('should return an ended listing with the status ENDED', async () => {
@@ -668,6 +679,7 @@ describe('PATCH /accounts/:id/listings/:itemId', () => {
         imageUrl: 'https://i.ebayimg.com/lamp.jpg',
         status: 'ACTIVE',
       });
+      expect(res.body).not.toHaveProperty('quantity');
     });
 
     it('should call ReviseInventoryStatus once with the item id and the price, without currency', async () => {
@@ -684,6 +696,80 @@ describe('PATCH /accounts/:id/listings/:itemId', () => {
       expect(bodies[0]).toMatch(new RegExp(`<ItemID>\\s*${ITEM_ID}\\s*</ItemID>`));
       expect(bodies[0]).toMatch(/<StartPrice>\s*15\.00\s*<\/StartPrice>/);
       expect(bodies[0]).not.toMatch(/currencyID/i);
+      expect(bodies[0]).not.toMatch(/<Quantity>/);
+    });
+  });
+
+  describe('quantity change on an active listing of the seller', () => {
+    it('should send the quantity available as is, without price, and answer with the listing read again', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersRevision({ reads: [getItemResponse(), getItemWithQuantities(8, 3)] });
+
+      // When
+      const res = await page.patchItem({ quantityAvailable: 5 });
+
+      // Then
+      const bodies = page.tradingBodies('ReviseInventoryStatus');
+      expect(bodies).toHaveLength(1);
+      expect(bodies[0]).toMatch(new RegExp(`<ItemID>\\s*${ITEM_ID}\\s*</ItemID>`));
+      expect(bodies[0]).toMatch(/<Quantity>\s*5\s*<\/Quantity>/);
+      expect(bodies[0]).not.toMatch(/StartPrice/);
+      expect(res.status).toBe(200);
+      expect(res.body.quantityAvailable).toBe(5);
+      expect(res.body.quantitySold).toBe(3);
+      expect(res.body).not.toHaveProperty('quantity');
+    });
+
+    it('should send the price and the quantity in one ReviseInventoryStatus call when both are given', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersRevision({
+        reads: [getItemResponse(), getItemAtPrice('9.90')],
+      });
+
+      // When
+      const res = await page.patchItem({ price: '9.90', quantityAvailable: 2 });
+
+      // Then
+      const bodies = page.tradingBodies('ReviseInventoryStatus');
+      expect(res.status).toBe(200);
+      expect(bodies).toHaveLength(1);
+      expect(bodies[0]).toMatch(/<StartPrice>\s*9\.90\s*<\/StartPrice>/);
+      expect(bodies[0]).toMatch(/<Quantity>\s*2\s*<\/Quantity>/);
+    });
+
+    it('should answer 200 with the listing still ACTIVE when the quantity is set to 0 and eBay keeps it active', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersRevision({ reads: [getItemResponse(), getItemWithQuantities(1, 1)] });
+
+      // When
+      const res = await page.patchItem({ quantityAvailable: 0 });
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.status).toBe('ACTIVE');
+      expect(res.body.quantityAvailable).toBe(0);
+      expect(page.tradingBodies('ReviseInventoryStatus')[0]).toMatch(
+        /<Quantity>\s*0\s*<\/Quantity>/,
+      );
+    });
+
+    it('should answer 200 with the listing ENDED when the quantity is set to 0 and eBay ends it', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersRevision({
+        reads: [getItemResponse(), getItemWithQuantities(1, 1, { status: 'Ended' })],
+      });
+
+      // When
+      const res = await page.patchItem({ quantityAvailable: 0 });
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.status).toBe('ENDED');
+      expect(res.body.quantityAvailable).toBe(0);
     });
   });
 
@@ -697,6 +783,11 @@ describe('PATCH /accounts/:id/listings/:itemId', () => {
       ['a JSON number', { price: 12.5 }],
       ['an unknown field', { price: '12.50', currency: 'USD' }],
       ['an empty body', {}],
+      ['a negative quantityAvailable', { quantityAvailable: -1 }],
+      ['a decimal quantityAvailable', { quantityAvailable: 1.5 }],
+      ['a string quantityAvailable', { quantityAvailable: '5' }],
+      ['a quantityAvailable above 100000', { quantityAvailable: 100001 }],
+      ['the old field name quantity', { quantity: 5 }],
     ])('should answer 400 VALIDATION_ERROR for %s, without calling eBay', async (_label, body) => {
       // Given
       const page = new ListingsPage();
