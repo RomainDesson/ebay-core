@@ -17,6 +17,8 @@ Gateway Node/Express auto-hébergée (hébergement à choisir) qui gère l'OAuth
 | `npm run db:migrate` | `prisma migrate dev` : applique les migrations (et en crée une si `prisma/schema.prisma` a changé) |
 | `npm run db:studio` | Prisma Studio (exploration de la base locale) |
 
+La CI (`.github/workflows/ci.yml`, sur chaque PR et chaque push sur `main`) rejoue `typecheck`, `lint`, `build`, `test:coverage` (seuil 100 % dans `jest.config.js`) et `npm audit --omit=dev --audit-level=high`, sans secret ni base : elle doit être verte avant tout merge.
+
 TypeScript 7 n'a pas d'API JS : Jest transpile avec `@swc/jest` **sans vérifier les types**. Lancer `npm run typecheck` en plus des tests.
 
 Le client Prisma est généré dans `src/generated/prisma` (ignoré par Git, regénéré par `postinstall`) ; après une modification de `prisma/schema.prisma`, lancer `npm run db:migrate` (qui regénère le client). `prisma.config.ts` ne sert qu'à la CLI Prisma.
