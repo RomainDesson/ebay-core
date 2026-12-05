@@ -9,12 +9,13 @@ Gateway Node/Express auto-hébergée (hébergement à choisir) qui gère l'OAuth
 | `npm run dev` | Serveur en watch (`tsx watch src/index.ts`) |
 | `npm run build` | `tsc -p tsconfig.build.json` → `dist/` (tests exclus) |
 | `npm start` | `node dist/index.js` (lancer `build` avant) |
+| `npm run start:prod` | Production : `prisma migrate deploy` puis `node dist/index.js` (échec des migrations → pas de serveur, code non nul). `prisma` est une dépendance de prod (`npm ci --omit=dev` marche) |
 | `npm test` | Jest |
 | `npm run test:coverage` | Jest + coverage (objectif 100 %) |
 | `npm run typecheck` | `tsc --noEmit`, tests compris |
 | `npm run lint` / `npm run format` | Biome (vérification / correction) |
 | `npm run db:up` / `npm run db:down` | Postgres local (Docker Compose, `docker-compose.yml`) |
-| `npm run db:migrate` | `prisma migrate dev` : applique les migrations (et en crée une si `prisma/schema.prisma` a changé) |
+| `npm run db:migrate` | Dev seulement (jamais en production), `prisma migrate dev` : applique les migrations (et en crée une si `prisma/schema.prisma` a changé) |
 | `npm run db:studio` | Prisma Studio (exploration de la base locale) |
 
 La CI (`.github/workflows/ci.yml`, sur chaque PR et chaque push sur `main`) rejoue `typecheck`, `lint`, `build`, `test:coverage` (seuil 100 % dans `jest.config.js`) et `npm audit --omit=dev --audit-level=high`, sans secret ni base : elle doit être verte avant tout merge.
