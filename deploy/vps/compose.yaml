@@ -1,0 +1,65 @@
+# ebay-core on a small VPS (1 vCPU, 1 GB RAM): published image + Postgres on the data volume.
+# Procedure (install, Tailscale, updates, backups): OPERATIONS.md, section "VPS".
+#   docker compose --env-file .env.production up -d
+# .env.production (chmod 600, never committed): the variables of .env.example, except DATABASE_URL
+# (built below), plus POSTGRES_PASSWORD (hex only: it goes into a URL, e.g. `openssl rand -hex 24`).
+# Do not scale `app`: the rate limits and the refresh lock live in memory.
+name: ebay-core
+services:
+  app:
+    image: ${EBAY_CORE_IMAGE:-ghcr.io/romaindesson/ebay-core}:${EBAY_CORE_TAG:-main}
+    env_file: .env.production
+    environment:
+      DATABASE_URL: postgresql://ebay:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env.production}@postgres:5432/ebay_core
+      # One proxy in front: tailscaled (serve / funnel), which overwrites X-Forwarded-For with the client IP.
+      TRUST_PROXY: '1'
+      NODE_OPTIONS: --max-old-space-size=192
+    ports:
+      # Loopback only: reached through tailscaled, never directly from the Internet.
+      - '127.0.0.1:3000:3000'
+    depends_on:
+      postgres:
+        condition: service_healthy
+    mem_limit: 384m
+    logging: &logging
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: '3'
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: ebay
+      POSTGRES_DB: ebay_core
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env.production}
+    # Sized for 1 GB of RAM shared with the app.
+    command:
+      - postgres
+      - -c
+      - shared_buffers=64MB
+      - -c
+      - effective_cache_size=192MB
+      - -c
+      - work_mem=2MB
+      - -c
+      - maintenance_work_mem=32MB
+      - -c
+      - max_connections=20
+    volumes:
+      # On the data volume. No auto-creation: if the volume is not mounted, Postgres does not start
+      # (instead of silently writing to the system disk).
+      - type: bind
+        source: ${EBAY_CORE_DATA_DIR:-/mnt/ebay-core}/postgres
+        target: /var/lib/postgresql/data
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U ebay -d ebay_core']
+      interval: 5s
+      timeout: 5s
+      retries: 15
+    mem_limit: 256m
+    logging: *logging
+    restart: unless-stopped

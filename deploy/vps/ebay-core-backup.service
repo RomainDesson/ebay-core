@@ -1,0 +1,13 @@
+[Unit]
+Description=ebay-core: pg_dump to the data volume
+Requires=docker.service
+After=docker.service
+RequiresMountsFor=/mnt/ebay-core
+
+[Service]
+Type=oneshot
+# Same user as by hand: owns /mnt/ebay-core/backups; docker group for `docker compose`.
+User=deploy
+Group=docker
+WorkingDirectory=/opt/ebay-core
+ExecStart=/opt/ebay-core/backup.sh

@@ -1,6 +1,6 @@
 # Exploitation
 
-Indépendant de l'hébergeur. Variables : [.env.example](.env.example) ; image : section « Image Docker » du [README](README.md).
+Les sections générales valent pour tout hébergement ; la procédure du VPS (sandbox) est dans [« VPS : Hetzner + Tailscale »](#vps--hetzner--tailscale). Variables : [.env.example](.env.example) ; image : section « Image Docker » du [README](README.md).
 
 ## Une seule instance
 
@@ -76,3 +76,125 @@ JSON sur stdout (pino), une ligne par requête : méthode, chemin sans query str
 - [ ] Sauvegarde automatique de la base et restauration testée.
 - [ ] Sonde sur `/health`, logs collectés.
 - [ ] `npm run test:smoke` avec `SMOKE_URL` et `SMOKE_API_KEY` (lecture seule) contre l'instance déployée.
+
+## VPS : Hetzner + Tailscale
+
+Instance sandbox : VPS Ubuntu 24.04 (1 vCPU, 1 Go de RAM), volume de données monté sur `/mnt/ebay-core`, HTTPS par Tailscale, sans domaine. Fichiers : [deploy/vps/](deploy/vps/). Les commandes se lancent sur le serveur. `<hote>` = nom Tailscale complet de la machine (`machine.tailnet.ts.net`) : ne jamais l'écrire dans une issue, une PR ou un commit.
+
+### Ce qui est exposé
+
+| Port | Mode | Chemins | Joignable depuis |
+|---|---|---|---|
+| 443 | `tailscale funnel` | `/auth/ebay/callback` seulement (le reste : 404 de Tailscale) | Internet (retour d'eBay) |
+| 8443 | `tailscale serve` | toute l'API | le tailnet seulement |
+
+Funnel s'active **par port**, pas par chemin : tout chemin monté sur le port 443 devient public. N'y monter que le callback ; l'API va sur 8443. La gateway écoute sur `127.0.0.1:3000` (jamais publiée sur l'IP du serveur) ; Postgres n'est pas publié. `tailscaled` est le seul proxy : il remplace `X-Forwarded-For` par l'IP du client, d'où `TRUST_PROXY=1` (fixé dans le compose). Pas de port 80 : HTTP est fermé. Le certificat est celui de Tailscale (Let's Encrypt) : le nom de la machine figure dans les journaux publics de certificats.
+
+### Image
+
+La CI publie l'image sur GHCR à chaque push sur `main`, une fois tous les jobs verts : `ghcr.io/romaindesson/ebay-core:main` et `:<sha du commit>`. Rien n'est construit sur le serveur (1 Go de RAM ne suffit pas). Première publication : passer le paquet en **public** une fois (GitHub > Packages > ebay-core > Package settings), sinon `docker pull` demande une connexion.
+
+### Installation (une fois)
+
+1. **Utilisateur et SSH.** Depuis la console root : créer un utilisateur avec la clé SSH de root, puis interdire root et les mots de passe. Garder la session root ouverte jusqu'à ce qu'une connexion avec le nouvel utilisateur marche.
+   ```bash
+   adduser --disabled-password --gecos '' deploy && usermod -aG sudo deploy && passwd deploy
+   cp -r /root/.ssh /home/deploy/ && chown -R deploy:deploy /home/deploy/.ssh
+   printf 'PermitRootLogin no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\n' > /etc/ssh/sshd_config.d/10-hardening.conf
+   sshd -t && systemctl restart ssh
+   ```
+   (Le mot de passe de `deploy` ne sert qu'à `sudo`, jamais à SSH.)
+2. **Pare-feu, mises à jour, swap.** Seul SSH entre ; Tailscale n'a besoin d'aucun port entrant.
+   ```bash
+   sudo ufw default deny incoming && sudo ufw default allow outgoing && sudo ufw allow OpenSSH && sudo ufw enable
+   sudo apt update && sudo apt install -y unattended-upgrades && sudo dpkg-reconfigure -plow unattended-upgrades
+   sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
+   echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+   echo 'vm.swappiness=10' | sudo tee /etc/sysctl.d/99-swappiness.conf && sudo sysctl --system
+   ```
+3. **Volume de données** sur `/mnt/ebay-core` (`<id>` : `ls /dev/disk/by-id/`). Volume déjà formaté en ext4 par Hetzner ; s'il a été monté automatiquement ailleurs (`/mnt/HC_Volume_<id>`), le démonter et retirer sa ligne de `/etc/fstab`.
+   ```bash
+   sudo mkdir -p /mnt/ebay-core
+   echo '/dev/disk/by-id/scsi-0HC_Volume_<id> /mnt/ebay-core ext4 discard,nofail,defaults 0 0' | sudo tee -a /etc/fstab
+   sudo systemctl daemon-reload && sudo mount -a && findmnt /mnt/ebay-core
+   sudo mkdir -p /mnt/ebay-core/postgres /mnt/ebay-core/backups
+   sudo chown deploy:deploy /mnt/ebay-core/backups && sudo chmod 700 /mnt/ebay-core/backups
+   ```
+   `backups` appartient à `deploy` : sauvegarde, contrôle et restauration tournent sous `deploy`, sans `sudo` (le service systemd aussi : `User=deploy`). `postgres` est repris par le conteneur. Si le volume n'est pas monté, `postgres` et `backups` n'existent pas : Postgres refuse de démarrer et la sauvegarde échoue, au lieu d'écrire sur le disque système.
+4. **Docker** (dépôt officiel), puis l'utilisateur dans le groupe `docker` (équivaut à root : réservé à `deploy`).
+   ```bash
+   sudo install -m 0755 -d /etc/apt/keyrings
+   sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+   echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable" | sudo tee /etc/apt/sources.list.d/docker.list
+   sudo apt update && sudo apt install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
+   sudo usermod -aG docker deploy   # puis se reconnecter
+   ```
+5. **Tailscale.** `sudo tailscale up` affiche un lien : l'ouvrir et approuver la machine dans son tailnet. Dans la console d'administration Tailscale : activer les certificats HTTPS (DNS) et autoriser Funnel pour cette machine (attribut `funnel` dans la politique d'accès ; la commande `funnel` donne le lien si ce n'est pas fait).
+   ```bash
+   curl -fsSL https://tailscale.com/install.sh | sh
+   sudo tailscale up
+   ```
+6. **Fichiers de déploiement** dans `/opt/ebay-core`.
+   ```bash
+   sudo mkdir -p /opt/ebay-core && sudo chown deploy:deploy /opt/ebay-core && cd /opt/ebay-core
+   for f in compose.yaml backup.sh restore-check.sh ebay-core-backup.service ebay-core-backup.timer; do
+     curl -fsSLO "https://raw.githubusercontent.com/RomainDesson/ebay-core/main/deploy/vps/$f"
+   done
+   chmod +x backup.sh restore-check.sh
+   ```
+7. **`.env.production`** (`chmod 600`). Les secrets sont générés sur le serveur, jamais affichés, et **différents** de ceux du poste de dev. Puis compléter avec un éditeur : `EBAY_APP_ID`, `EBAY_CERT_ID`, `EBAY_DEV_ID`, `EBAY_RUNAME` (clés **sandbox**), `EBAY_MARKETPLACE_ID` si besoin. Pas de `DATABASE_URL` (construite par le compose) ni de `DEBUG`.
+   ```bash
+   cd /opt/ebay-core && umask 077
+   { echo EBAY_SANDBOX=true
+     echo "GATEWAY_API_KEY=$(openssl rand -base64 32)"
+     echo "TOKEN_ENCRYPTION_KEY=$(openssl rand -base64 32)"
+     echo "OAUTH_STATE_SECRET=$(openssl rand -base64 32)"
+     echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)"
+   } > .env.production
+   nano .env.production
+   ```
+   Copier `TOKEN_ENCRYPTION_KEY` et `GATEWAY_API_KEY` dans le gestionnaire de mots de passe (voir « Sauvegarde et restauration »).
+8. **Démarrer et vérifier en local.**
+   ```bash
+   cd /opt/ebay-core && C="docker compose --env-file .env.production"
+   $C pull && $C up -d --wait && curl -s 127.0.0.1:3000/health
+   ```
+9. **Exposer par Tailscale** (voir « Ce qui est exposé »).
+   ```bash
+   sudo tailscale serve --bg --https=8443 http://127.0.0.1:3000
+   sudo tailscale funnel --bg --set-path /auth/ebay/callback http://127.0.0.1:3000/auth/ebay/callback
+   tailscale funnel status
+   ```
+
+   **Ne jamais lancer `tailscale funnel` sur le port 8443** (ni monter `/` sur le 443) : l'API entière deviendrait publique, protégée par la seule clé. `tailscale funnel status` doit montrer le port 443 avec le seul chemin `/auth/ebay/callback` en Funnel, et le 8443 en tailnet seulement.
+
+   **Contrôles à faire sur le serveur réel** (non couverts par la CI) :
+   - Funnel, depuis Internet (hors tailnet, ex. téléphone en 4G) : `https://<hote>/auth/ebay/callback` répond la page d'erreur de la gateway (pas de `state`) ; `https://<hote>/health`, `https://<hote>/accounts` et `https://<hote>/` répondent 404 (page de Tailscale, pas de la gateway) ; `https://<hote>:8443/health` ne répond pas.
+   - `TRUST_PROXY=1` : depuis le téléphone (hors tailnet), ouvrir `https://<hote>/auth/ebay/callback` plus de 20 fois (`RATE_LIMIT_PUBLIC_MAX`) jusqu'à recevoir 429. Puis, depuis le poste de dev (tailnet), `https://<hote>:8443/auth/ebay/callback` répond encore la page d'erreur, pas 429 : la limite voit bien deux IP différentes. Si les deux répondent 429, la gateway ne voit que l'IP du proxy : revoir `TRUST_PROXY`. Attendre 15 min (fenêtre de la limite) avant la suite.
+
+   Depuis le tailnet : `https://<hote>:8443/health` → 200, et le test de fumée en lecture seule depuis le poste de dev :
+   ```bash
+   SMOKE_URL=https://<hote>:8443 SMOKE_API_KEY=<clé> npm run test:smoke
+   ```
+   RuName sandbox (portail eBay Developer > User Tokens) : URL d'acceptation `https://<hote>/auth/ebay/callback`.
+10. **Sauvegardes planifiées** (chaque nuit, 14 dernières gardées sur le volume).
+    ```bash
+    sudo cp /opt/ebay-core/ebay-core-backup.{service,timer} /etc/systemd/system/
+    sudo systemctl daemon-reload && sudo systemctl enable --now ebay-core-backup.timer
+    sudo systemctl start ebay-core-backup.service && sudo journalctl -u ebay-core-backup -n 5
+    ls -l /mnt/ebay-core/backups      # dump au nom de deploy, mode 600
+    /opt/ebay-core/backup.sh          # à la main, sans sudo
+    /opt/ebay-core/restore-check.sh   # restaure la dernière sauvegarde dans une base jetable, puis la supprime
+    ```
+
+### Exploitation courante
+
+Depuis `/opt/ebay-core`, avec `C="docker compose --env-file .env.production"`.
+
+- **Mettre à jour** (nouvelle image publiée par `main`) : `$C pull && $C up -d --wait`, puis `docker image prune -f`. Les migrations s'appliquent au démarrage. Faire une sauvegarde avant (`./backup.sh`).
+- **Revenir à une version** : ajouter `EBAY_CORE_TAG=<sha du commit>` dans `.env.production`, puis `$C up -d --wait` (retirer la ligne pour revenir à `main`). Un tag peut être repoussé ; un digest, non. En production (#38), épingler l'image par digest : relever `docker image inspect --format '{{index .RepoDigests 0}}' ghcr.io/romaindesson/ebay-core:<sha>` puis mettre `EBAY_CORE_TAG=<sha>@sha256:<digest>` (Docker utilise alors le digest et ignore le tag). Les migrations ne se défont pas : si la version cible est antérieure à une migration, restaurer la sauvegarde faite avant la mise à jour.
+- **Mettre à jour les fichiers de `deploy/vps/`** : les retélécharger comme à l'étape 6 (et recopier les unités systemd si elles ont changé).
+- **Logs** : `$C logs -f app` (JSON, 3 × 10 Mo gardés par conteneur). Sauvegardes : `systemctl list-timers ebay-core-backup.timer` et `sudo journalctl -u ebay-core-backup`.
+- **Restaurer en place** : `$C stop app`, puis `$C exec -T postgres pg_restore -U ebay -d ebay_core --clean --if-exists --no-owner < /mnt/ebay-core/backups/<fichier>.dump`, puis `$C up -d --wait` et vérifier `GET /accounts`. Toujours `./restore-check.sh <fichier>` d'abord.
+- **Limites mémoire** : app 384 Mo (tas Node 192 Mo), Postgres 256 Mo (`shared_buffers` 64 Mo, 20 connexions), 2 Go de swap. `docker stats --no-stream` pour surveiller.
+- Les sauvegardes sont sur le même volume que la base : elles protègent d'une erreur ou d'une corruption, pas de la perte du volume. Une copie hors du serveur viendra avec la production (#38).
