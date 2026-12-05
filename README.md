@@ -29,7 +29,7 @@ npm run dev          # serveur sur http://localhost:3000
 
 ## Connecter un compte eBay
 
-Toutes les routes demandent la clé de la gateway, sauf `GET /health` et le callback OAuth.
+Toutes les routes demandent la clé de la gateway, sauf `GET`/`HEAD /health` et le callback OAuth.
 
 ```bash
 export GATEWAY_API_KEY=...   # la valeur de .env
@@ -56,7 +56,7 @@ curl http://localhost:3000/accounts/<id>/me -H "Authorization: Bearer $GATEWAY_A
 
 ## Sécurité
 
-Toutes les routes exigent `Authorization: Bearer <GATEWAY_API_KEY>`, sauf deux routes publiques : `GET /health` et `GET /auth/ebay/callback` (ouvert par le navigateur au retour d'eBay). Sans clé, ou avec une mauvaise clé : `401 UNAUTHORIZED`.
+Toutes les routes exigent `Authorization: Bearer <GATEWAY_API_KEY>`, sauf les routes publiques : `GET /health` (et `HEAD /health`, pour les sondes) et `GET /auth/ebay/callback` (ouvert par le navigateur au retour d'eBay). `/health` répond toujours `200 {"status":"ok"}` et n'est pas compté dans la limite par IP : une sonde Docker ou hébergeur peut l'appeler souvent. Sans clé, ou avec une mauvaise clé : `401 UNAUTHORIZED`.
 
 ```bash
 curl http://localhost:3000/accounts -H "Authorization: Bearer $GATEWAY_API_KEY"
@@ -71,7 +71,7 @@ curl http://localhost:3000/accounts -H "Authorization: Bearer $GATEWAY_API_KEY"
 
 | Route | Rôle |
 |---|---|
-| `GET /health` | Santé du serveur (publique) |
+| `GET /health`, `HEAD /health` | Sonde de santé (publique, hors limite par IP) |
 | `POST /accounts` | Crée un compte, renvoie l'URL d'autorisation eBay |
 | `GET /accounts` | Comptes paginés : `?page=1&pageSize=25` (1 à 100) → `{ items, page, pageSize, total }` ; paramètre invalide → `400 VALIDATION_ERROR` |
 | `GET /accounts/:id` | Un compte, avec l'expiration de son refresh token |
