@@ -1,8 +1,9 @@
 # Production image of ebay-core. Build: docker build -t ebay-core .
 # Runtime: only environment variables (see .env.example); runs the migrations, then the server.
 
+# Node is pinned to an exact version: bump it on purpose (security releases), not by a rebuild.
 # --- Build: TypeScript compilation (generates the Prisma client on npm ci) ---
-FROM node:20-slim AS build
+FROM node:20.20.2-slim AS build
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates \
   && rm -rf /var/lib/apt/lists/*
@@ -14,7 +15,7 @@ COPY src ./src
 RUN npm run build
 
 # --- Runtime: dist, production dependencies and the migrations only ---
-FROM node:20-slim
+FROM node:20.20.2-slim
 ENV NODE_ENV=production
 WORKDIR /app
 # tini: PID 1 that forwards SIGTERM, so `docker stop` ends the server at once.

@@ -92,6 +92,8 @@ Voir [.env.example](.env.example). Validées au démarrage par `src/config/env` 
 
 `Dockerfile` multi-étapes (build : `tsconfig.json` copié AVANT `npm ci`, sinon le générateur Prisma écrit des imports en `.ts` ; final : `dist/`, dépendances de prod, `prisma/`, utilisateur `node`, `tini` en PID 1, `HEALTHCHECK` sur `/health`, `CMD` = `prisma migrate deploy` puis `exec node dist/index.js`, équivalent de `start:prod`). `.dockerignore` exclut `.env*`, `tokens.json`, `.git`, `.claude`. `compose.example.yml` : app + Postgres, `.env.production` non commité, une seule instance. Le job CI `docker` construit l'image (sans la publier), vérifie qu'aucun fichier local ni secret n'y est, et joue `SMOKE_IMAGE=… npm run test:smoke` sur un Postgres jetable.
 
+Exploitation (instance unique, stockage des tokens, sauvegardes, rotation des secrets, checklist) : [OPERATIONS.md](OPERATIONS.md), à tenir à jour quand une variable, un secret ou le stockage change. `FROM node:20.20.2-slim` est épinglé : monter la version volontairement. Le test de fumée en mode image vérifie aussi que `docker stop` arrête le serveur vite (SIGTERM via `tini`).
+
 ## Fichiers locaux sensibles
 
 `.env` est ignoré par Git mais nécessaire en local : ne pas le supprimer, l'afficher ni le commiter. `tokens.json` (ancien stockage mono-compte, plus lu par le code) reste ignoré : ne jamais l'afficher ni le commiter. Le dépôt GitHub est public.
