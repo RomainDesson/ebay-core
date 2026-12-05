@@ -117,6 +117,17 @@ describe('AccountService', () => {
     });
   });
 
+  describe('getSellerIdentity with a malformed id', () => {
+    it('should answer NOT_FOUND without calling eBay', async () => {
+      const { service, ebay } = setup();
+
+      const error = await rejectionOf(service.getSellerIdentity('not-a-uuid'));
+
+      expect(error.code).toBe('NOT_FOUND');
+      expect(ebay.getSellerIdentity).not.toHaveBeenCalled();
+    });
+  });
+
   describe('createAccount', () => {
     it('should create a pending account and return its summary with a signed authorization URL', async () => {
       const { service, accountStore, oauthClient } = setup();

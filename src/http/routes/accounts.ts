@@ -42,7 +42,7 @@ export function accountsRouter(
     }),
   );
 
-  // New authorization URL, e.g. for a NEEDS_REAUTH account.
+  // New authorization URL: PENDING or NEEDS_REAUTH account, or CONNECTED one lacking a scope.
   router.post(
     '/accounts/:id/reauth',
     asyncHandler(async (req, res) => {
@@ -82,7 +82,7 @@ export function accountsRouter(
     }),
   );
 
-  // Changes the price of a listing of the seller: { "price": "12.50" }; never replayed.
+  // Changes the price and/or quantity of a listing: { "price"?, "quantityAvailable"? }; never replayed.
   router.patch(
     '/accounts/:id/listings/:itemId',
     asyncHandler(async (req, res) => {

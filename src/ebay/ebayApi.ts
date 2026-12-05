@@ -3,7 +3,6 @@ import type { MarketplaceId } from 'ebay-api/lib/enums';
 import type { IEBayApiRequest } from 'ebay-api/lib/request.js';
 import type { EbayConfig } from '../config/env';
 import { AppError } from '../errors';
-import { fromEbayError } from './ebayErrors';
 import { EBAY_SCOPES } from './scopes';
 import { tradingSiteId } from './tradingSites';
 
@@ -25,7 +24,7 @@ export interface EbayApiOptions {
  */
 export function createEbayApi(
   config: EbayConfig,
-  { marketplaceId = config.marketplaceId, scopes = EBAY_SCOPES, request }: EbayApiOptions,
+  { marketplaceId = config.marketplaceId, scopes = [...EBAY_SCOPES], request }: EbayApiOptions,
 ): EbayApiClient {
   return new eBayApi(
     {
@@ -53,12 +52,18 @@ export interface TokenResponse {
   expiresIn: number;
   refreshToken?: string;
   refreshTokenExpiresIn?: number;
-  /** Scopes granted, when eBay gives them (space-separated in the response). */
+  /** Scopes granted, when eBay gives them (whitespace-separated in the response). */
   scopes?: string[];
 }
 
 const isFilledString = (value: unknown): value is string =>
   typeof value === 'string' && value !== '';
+
+/** A mandatory eBay field: a non-empty string, else the whole answer is EBAY_API_ERROR. */
+export const required = (value: string | undefined, what: string): string => {
+  if (!isFilledString(value)) throw invalidResponse(`no ${what}`);
+  return value;
+};
 
 export function parseTokenResponse(data: unknown): TokenResponse {
   const token = (typeof data === 'object' && data !== null ? data : {}) as Record<string, unknown>;
@@ -72,7 +77,7 @@ export function parseTokenResponse(data: unknown): TokenResponse {
       typeof token.refresh_token_expires_in === 'number'
         ? token.refresh_token_expires_in
         : undefined,
-    scopes: isFilledString(token.scope) ? token.scope.split(' ') : undefined,
+    scopes: isFilledString(token.scope) ? token.scope.split(/\s+/).filter(Boolean) : undefined,
   };
 }
 
@@ -87,12 +92,8 @@ export interface EbayUser {
 const optionalString = (value: unknown): string | null => (isFilledString(value) ? value : null);
 
 export async function fetchEbayUser(client: EbayApiClient): Promise<EbayUser> {
-  let data: unknown;
-  try {
-    data = await client.commerce.identity.getUser();
-  } catch (error) {
-    throw fromEbayError(error);
-  }
+  // Errors go up raw: withAccount translates them.
+  const data: unknown = await client.commerce.identity.getUser();
   const user = (typeof data === 'object' && data !== null ? data : {}) as Record<string, unknown>;
   if (!isFilledString(user.userId)) throw invalidResponse('no user id');
   return {

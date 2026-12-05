@@ -61,11 +61,13 @@ export class PrismaAccountStore implements AccountStore {
   async create(account: {
     label: string;
     marketplaceId: string;
-    scopes: string[];
+    scopes: readonly string[];
   }): Promise<Account> {
     try {
       return toAccount(
-        await this.prisma.account.create({ data: { ...account, status: 'PENDING' } }),
+        await this.prisma.account.create({
+          data: { ...account, scopes: [...account.scopes], status: 'PENDING' },
+        }),
       );
     } catch (error) {
       throw toStoreError('create account', error);
@@ -83,7 +85,10 @@ export class PrismaAccountStore implements AccountStore {
 
   async list(): Promise<Account[]> {
     try {
-      const rows = await this.prisma.account.findMany({ orderBy: { createdAt: 'asc' } });
+      const rows = await this.prisma.account.findMany({
+        // Same createdAt: the id breaks the tie, so pages never overlap.
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      });
       return rows.map(toAccount);
     } catch (error) {
       throw toStoreError('list accounts', error);
@@ -128,13 +133,13 @@ export class PrismaAccountStore implements AccountStore {
   }
 
   /** The scope filter is part of the update: no read-then-write race with a reconnection. */
-  async requestReauth(accountId: string, requiredScopes: string[]): Promise<boolean> {
+  async requestReauth(accountId: string, requiredScopes: readonly string[]): Promise<boolean> {
     try {
       const { count } = await this.prisma.account.updateMany({
         where: {
           id: accountId,
           status: 'CONNECTED',
-          NOT: { scopes: { hasEvery: requiredScopes } },
+          NOT: { scopes: { hasEvery: [...requiredScopes] } },
         },
         data: { status: 'NEEDS_REAUTH' },
       });

@@ -1,6 +1,5 @@
 import { AxiosError, AxiosHeaders, type InternalAxiosRequestConfig } from 'axios';
 import request from 'supertest';
-import type { AppConfig, EbayConfig } from '../../config/env';
 import { createEbayClientFactory, createEbayGateway, type EbayHttpRequest } from '../../ebay';
 import { FULFILLMENT_SCOPE } from '../../ebay/scopes';
 import { toLogSafe } from '../../errors';
@@ -11,27 +10,14 @@ import { createOAuthStateSigner } from '../../services/oauthState';
 import { OrderService } from '../../services/orderService';
 import type { Account, AccountStore } from '../../store/accountStore';
 import type { TokenStore } from '../../store/tokenStore';
+import { EBAY_CONFIG, httpConfig } from '../../testing/fixtures';
 import { createApp } from '.';
 
 const API_KEY = 'orders-test-gateway-api-key-0123456789';
 const AUTH = { Authorization: `Bearer ${API_KEY}` };
 const ACCOUNT_ID = '11111111-2222-4333-8444-555555555555';
 
-const HTTP: AppConfig['http'] = {
-  apiKey: API_KEY,
-  rateLimit: { windowMs: 60_000, max: 1000, publicMax: 1000 },
-  trustProxy: 0,
-  corsOrigins: [],
-};
-
-const EBAY_CONFIG: EbayConfig = {
-  appId: 'TestApp-1234567890',
-  certId: 'cert',
-  devId: 'dev',
-  sandbox: true,
-  marketplaceId: 'EBAY_FR',
-  ruName: 'Test-RuName',
-};
+const HTTP = httpConfig(API_KEY);
 
 const connectedAccount = (
   status: Account['status'] = 'CONNECTED',
@@ -949,6 +935,23 @@ describe('POST /accounts/:id/orders/:orderId/shipping', () => {
         expect(page.ebayRequest.post).not.toHaveBeenCalled();
       },
     );
+  });
+
+  describe('order whose lines are all fulfilled but whose status is not', () => {
+    it('should answer 409 ORDER_NOT_SHIPPABLE, without writing, instead of sending no line', async () => {
+      // Given
+      const page = new ShippingPage();
+      const inProgress = shippableOrder(['FULFILLED', 'FULFILLED'], { fulfillment: 'IN_PROGRESS' });
+      page.ebayAnswers([inProgress]);
+
+      // When
+      const res = await page.ship();
+
+      // Then
+      expect(res.status).toBe(409);
+      expect(res.body.error.code).toBe('ORDER_NOT_SHIPPABLE');
+      expect(page.ebayRequest.post).not.toHaveBeenCalled();
+    });
   });
 
   describe('order not found', () => {

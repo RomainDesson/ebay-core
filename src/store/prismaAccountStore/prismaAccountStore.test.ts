@@ -423,12 +423,24 @@ describe('PrismaAccountStore', () => {
   });
 
   describe('list', () => {
-    it('should return the accounts, oldest first, without Prisma-only fields', async () => {
+    it('should sort oldest first, tie-broken by id so pages are stable', async () => {
+      // Given
       const { fake, prisma } = createFakePrisma();
+
+      // When
+      await new PrismaAccountStore(prisma, cipher).list();
+
+      // Then
+      expect(fake.account.findMany).toHaveBeenCalledWith({
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      });
+    });
+
+    it('should return the accounts without Prisma-only fields', async () => {
+      const { prisma } = createFakePrisma();
 
       const accounts = await new PrismaAccountStore(prisma, cipher).list();
 
-      expect(fake.account.findMany).toHaveBeenCalledWith({ orderBy: { createdAt: 'asc' } });
       expect(accounts).toHaveLength(1);
       expect(accounts[0].id).toBe(ACCOUNT_ID);
       expect(accounts[0]).not.toHaveProperty('updatedAt');

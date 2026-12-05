@@ -61,6 +61,8 @@ Périmètre : **prix** et **quantité** d'une annonce, **fin d'annonce**, **n° 
 - Une écriture n'est **jamais rejouée** automatiquement : le client décide.
 - Pas de mode dry-run.
 
+**Terminée** après la recette sandbox des écritures (#35).
+
 ### Phase 6 — Tests
 
 > [Milestone « Phase 6 — Tests »](https://github.com/RomainDesson/ebay-core/milestone/3).

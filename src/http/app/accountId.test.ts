@@ -1,5 +1,4 @@
 import request from 'supertest';
-import type { AppConfig, EbayConfig } from '../../config/env';
 import { createEbayClientFactory, createEbayGateway, type EbayHttpRequest } from '../../ebay';
 import { toLogSafe } from '../../errors';
 import { makeTestLogger } from '../../logging/testLogger';
@@ -9,27 +8,14 @@ import { createOAuthStateSigner } from '../../services/oauthState';
 import { OrderService } from '../../services/orderService';
 import type { Account, AccountStore } from '../../store/accountStore';
 import type { TokenStore } from '../../store/tokenStore';
+import { EBAY_CONFIG, httpConfig } from '../../testing/fixtures';
 import { createApp } from '.';
 
 const API_KEY = 'account-id-test-gateway-api-key-0123456789';
 const AUTH = { Authorization: `Bearer ${API_KEY}` };
 const PSEUDO_UUID = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 
-const HTTP: AppConfig['http'] = {
-  apiKey: API_KEY,
-  rateLimit: { windowMs: 60_000, max: 1000, publicMax: 1000 },
-  trustProxy: 0,
-  corsOrigins: [],
-};
-
-const EBAY_CONFIG: EbayConfig = {
-  appId: 'TestApp-1234567890',
-  certId: 'cert',
-  devId: 'dev',
-  sandbox: true,
-  marketplaceId: 'EBAY_FR',
-  ruName: 'Test-RuName',
-};
+const HTTP = httpConfig(API_KEY);
 
 const accountN = (n: number): Account => ({
   id: `${String(n).padStart(8, '1')}-2222-4333-8444-555555555555`,

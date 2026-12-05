@@ -70,7 +70,11 @@ export class EbayAccountAlreadyLinkedError extends Error {
 /** Persistence of the seller accounts and their status. Tokens are read from the TokenStore. */
 export interface AccountStore {
   /** Creates a PENDING account. */
-  create(account: { label: string; marketplaceId: string; scopes: string[] }): Promise<Account>;
+  create(account: {
+    label: string;
+    marketplaceId: string;
+    scopes: readonly string[];
+  }): Promise<Account>;
   /** Returns the account, or null if it does not exist. */
   get(accountId: string): Promise<Account | null>;
   /** All accounts, oldest first. */
@@ -97,7 +101,7 @@ export interface AccountStore {
    * Moves a CONNECTED account lacking one of `requiredScopes` to NEEDS_REAUTH, in one atomic
    * write. False if nothing changed (not CONNECTED, or already has every scope).
    */
-  requestReauth(accountId: string, requiredScopes: string[]): Promise<boolean>;
+  requestReauth(accountId: string, requiredScopes: readonly string[]): Promise<boolean>;
   /**
    * Moves a CONNECTED account to NEEDS_REAUTH in one atomic write, only if it is still CONNECTED
    * and, when given, its stored access token is still `observedAccessToken`. False if nothing changed.

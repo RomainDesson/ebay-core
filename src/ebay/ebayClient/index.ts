@@ -2,7 +2,6 @@ import type { EbayConfig } from '../../config/env';
 import { AppError } from '../../errors';
 import type { Account, AccountStore } from '../../store/accountStore';
 import { type AccountTokens, type TokenStore, UnreadableTokenError } from '../../store/tokenStore';
-import { parseAccountId } from '../../validation';
 import {
   createEbayApi,
   type EbayApiClient,
@@ -164,7 +163,7 @@ export function createEbayClientFactory({
   };
 
   const load = async (accountId: string, { requiredScopes = [] }: ForAccountOptions = {}) => {
-    parseAccountId(accountId);
+    // The services validate the id first (parseAccountId), once per request.
     const account = await accountStore.get(accountId);
     if (!account) throw notFound();
     if (account.status !== 'CONNECTED') throw authRequired();

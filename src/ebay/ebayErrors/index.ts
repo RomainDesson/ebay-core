@@ -41,6 +41,23 @@ const isTokenRefused = (error: unknown): boolean =>
   ebayStatusOf(error) === 401 ||
   (isLibError(error) && TRADING_TOKEN_REFUSED_CODES.has(String(error.errorCode)));
 
+/** Codes of every `<Errors>` of a Trading failure (ebay-api keeps the parsed answer in `meta`). */
+export const tradingErrorCodes = (error: unknown): string[] => {
+  const meta: { Errors?: unknown } | undefined = Object(error).meta;
+  const errors = meta?.Errors;
+  return (Array.isArray(errors) ? errors : [errors])
+    .map((entry) => (entry as { ErrorCode?: unknown } | undefined)?.ErrorCode)
+    .filter((code) => code !== undefined)
+    .map(String);
+};
+
+/** Trading error codes for an exhausted call quota (HTTP 200 + Ack Failure). */
+const TRADING_QUOTA_CODES = new Set(['518', '218050']);
+
+/** True when any `<Errors>` of a Trading failure says the call quota is exhausted. */
+export const isTradingQuotaError = (error: unknown): boolean =>
+  tradingErrorCodes(error).some((code) => TRADING_QUOTA_CODES.has(code));
+
 /** Translates an error raised while calling eBay (axios or ebay-api) into a stable AppError. */
 export function fromEbayError(error: unknown): AppError {
   if (error instanceof AppError) return error;
@@ -54,7 +71,7 @@ export function fromEbayError(error: unknown): AppError {
   if (isTokenRefused(error)) {
     return new AppError('EBAY_AUTH_EXPIRED', 'eBay authentication expired', { cause: error });
   }
-  if (status === 429) {
+  if (status === 429 || isTradingQuotaError(error)) {
     return new AppError('EBAY_RATE_LIMIT', 'eBay rate limit reached', { cause: error });
   }
   const detail = status ? `status ${status}` : 'no response';

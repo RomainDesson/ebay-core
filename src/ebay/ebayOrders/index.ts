@@ -1,5 +1,5 @@
 import { AppError } from '../../errors';
-import { type EbayApiClient, invalidResponse } from '../ebayApi';
+import { type EbayApiClient, invalidResponse, required } from '../ebayApi';
 import { ebayStatusOf } from '../ebayErrors';
 
 type Amount = { amount: string; currency: string };
@@ -119,11 +119,6 @@ const filterOf = ({ status, since }: OrderQuery): string | undefined => {
     status === undefined ? undefined : FULFILLMENT_FILTERS[status],
   ].filter((part) => part !== undefined);
   return parts.length > 0 ? parts.join(',') : undefined;
-};
-
-const required = (value: string | undefined, what: string): string => {
-  if (typeof value !== 'string' || value === '') throw invalidResponse(`order without ${what}`);
-  return value;
 };
 
 const amountOf = (amount: EbayAmount | undefined, what: string): Amount => ({
@@ -282,12 +277,17 @@ export async function fetchLinesToShip(
   if (status === 'SHIPPED' || status === 'CANCELLED') {
     throw new AppError('ORDER_NOT_SHIPPABLE', `The order is ${status.toLowerCase()}`);
   }
-  return lineItemsOf(order)
+  const lines = lineItemsOf(order)
     .filter((item) => item.lineItemFulfillmentStatus !== 'FULFILLED')
     .map((item) => ({
       lineItemId: required(item.lineItemId, 'line item id'),
       quantity: quantityOf(item.quantity),
     }));
+  // Every line shipped but the order not marked SHIPPED yet: nothing left to send.
+  if (lines.length === 0) {
+    throw new AppError('ORDER_NOT_SHIPPABLE', 'Every line of the order is already shipped');
+  }
+  return lines;
 }
 
 /**

@@ -1,18 +1,11 @@
 import { AxiosError, AxiosHeaders, type InternalAxiosRequestConfig } from 'axios';
-import type { EbayConfig } from '../../config/env';
 import { AppError } from '../../errors';
+import { EBAY_CONFIG } from '../../testing/fixtures';
 import type { EbayHttpRequest } from '../ebayApi';
 import { EBAY_SCOPES, FULFILLMENT_SCOPE } from '../scopes';
 import { createEbayOAuthClient } from '.';
 
-const config: EbayConfig = {
-  appId: 'TestApp-1234567890',
-  certId: 'cert',
-  devId: 'dev',
-  sandbox: true,
-  marketplaceId: 'EBAY_FR',
-  ruName: 'Test-RuName',
-};
+const config = EBAY_CONFIG;
 const NOW = 1_800_000_000_000;
 
 /** Fake HTTP layer given to ebay-api: no network, calls recorded. */
@@ -53,6 +46,15 @@ const rejectionOf = async (promise: Promise<unknown>): Promise<AppError> => {
   }
   throw new Error('expected the promise to reject');
 };
+
+describe('EBAY_SCOPES', () => {
+  it('should be frozen so nobody can change the requested scopes', () => {
+    // Given
+    // When
+    // Then
+    expect(Object.isFrozen(EBAY_SCOPES)).toBe(true);
+  });
+});
 
 describe('createEbayOAuthClient', () => {
   let request: ReturnType<typeof fakeRequest>;
@@ -184,6 +186,19 @@ describe('createEbayOAuthClient', () => {
       const { tokens } = await createEbayOAuthClient(config, request).exchangeCode('code');
 
       expect(tokens.accessTokenExpiresAt).toEqual(new Date(NOW + 10_000));
+    });
+
+    it('should split the granted scopes on any whitespace and drop empty parts', async () => {
+      // Given
+      request.postForm.mockResolvedValue({
+        data: { access_token: 'acc', refresh_token: 'ref', expires_in: 7200, scope: 'a  b\tc\n ' },
+      });
+
+      // When
+      const { scopes } = await createEbayOAuthClient(config, request).exchangeCode('code', NOW);
+
+      // Then
+      expect(scopes).toEqual(['a', 'b', 'c']);
     });
 
     it('should return the scopes eBay granted when the response carries them', async () => {

@@ -1,21 +1,14 @@
 import { AxiosError, AxiosHeaders, type InternalAxiosRequestConfig } from 'axios';
-import type { EbayConfig } from '../../config/env';
 import { AppError } from '../../errors';
 import type { Account } from '../../store/accountStore';
+import { EBAY_CONFIG } from '../../testing/fixtures';
 import type { EbayHttpRequest } from '../ebayApi';
 import { createEbayClientFactory } from '../ebayClient';
 import type { OrderQuery } from '../ebayOrders';
 import { FULFILLMENT_SCOPE } from '../scopes';
 import { createEbayGateway } from '.';
 
-const config: EbayConfig = {
-  appId: 'TestApp-1234567890',
-  certId: 'cert',
-  devId: 'dev',
-  sandbox: true,
-  marketplaceId: 'EBAY_FR',
-  ruName: 'Test-RuName',
-};
+const config = EBAY_CONFIG;
 const INVENTORY_READ_SCOPE = 'https://api.ebay.com/oauth/api_scope/sell.inventory.readonly';
 const NOW = 1_800_000_000_000;
 const ACCOUNT_ID = '11111111-2222-4333-8444-555555555555';

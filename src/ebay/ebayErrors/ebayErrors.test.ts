@@ -201,6 +201,55 @@ describe('fromEbayError with ebay-api errors', () => {
   });
 });
 
+/** Trading failure as ebay-api throws it (HTTP 200 + Ack Failure): the parsed answer is in `meta`. */
+const tradingFailure = (errors: unknown) =>
+  new EBayApiError(
+    'Trading failure',
+    'Trading failure',
+    { Errors: errors } as never,
+    1001,
+    {} as never,
+  );
+
+describe('fromEbayError with Trading quota errors', () => {
+  it.each(['518', '218050'])(
+    'should map the quota code %s (single error object) to EBAY_RATE_LIMIT',
+    (code) => {
+      // Given
+      const original = tradingFailure({ ErrorCode: code });
+
+      // When
+      const error = fromEbayError(original);
+
+      // Then
+      expect(error.code).toBe('EBAY_RATE_LIMIT');
+      expect(error.cause).toBe(original);
+    },
+  );
+
+  it('should map a quota code found in any error of an array to EBAY_RATE_LIMIT', () => {
+    // Given
+    const original = tradingFailure([{ ErrorCode: '17' }, { ErrorCode: 218050 }]);
+
+    // When
+    const error = fromEbayError(original);
+
+    // Then
+    expect(error.code).toBe('EBAY_RATE_LIMIT');
+  });
+
+  it('should keep EBAY_API_ERROR for a Trading failure without a quota code', () => {
+    // Given
+    const original = tradingFailure([{ ErrorCode: '17' }]);
+
+    // When
+    const error = fromEbayError(original);
+
+    // Then
+    expect(error.code).toBe('EBAY_API_ERROR');
+  });
+});
+
 describe('isInvalidGrant', () => {
   const invalidGrantAxios = () => {
     const error = secretAxiosError(400);
