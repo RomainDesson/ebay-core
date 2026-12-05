@@ -26,7 +26,6 @@ interface TradingItem {
   ItemID?: string;
   Title?: string;
   Quantity?: string;
-  QuantityAvailable?: string;
   Seller?: { UserID?: string };
   SellingStatus?: {
     CurrentPrice?: { value?: string; currencyID?: string };
@@ -59,15 +58,22 @@ const ITEM_NOT_FOUND_CODE = '17';
 
 const listingNotFound = () => new AppError('NOT_FOUND', 'Listing not found');
 
-const tradingErrorCode = (error: unknown): string | undefined => {
-  if (!(error instanceof Error) || !('errorCode' in error)) return undefined;
-  return error.errorCode === undefined ? undefined : String(error.errorCode);
+/** Codes of every `<Errors>` of a Trading failure (ebay-api keeps the parsed answer in `meta`). */
+const tradingErrorCodes = (error: unknown): string[] => {
+  const meta: { Errors?: unknown } | undefined = Object(error).meta;
+  const errors = meta?.Errors;
+  return (Array.isArray(errors) ? errors : [errors])
+    .map((entry) => (entry as { ErrorCode?: unknown } | undefined)?.ErrorCode)
+    .filter((code) => code !== undefined)
+    .map(String);
 };
 
-/** Trading answers some failures in HTTP 200 + Ack Failure: read its error code first. */
+const isQuotaError = (error: unknown): boolean =>
+  tradingErrorCodes(error).some((code) => QUOTA_ERROR_CODES.has(code));
+
+/** Trading answers some failures in HTTP 200 + Ack Failure: look for a quota code in any error. */
 const fromTradingError = (error: unknown): AppError => {
-  const code = tradingErrorCode(error);
-  if (code !== undefined && QUOTA_ERROR_CODES.has(code)) {
+  if (isQuotaError(error)) {
     return new AppError('EBAY_RATE_LIMIT', 'eBay rate limit reached', { cause: error });
   }
   return fromEbayError(error);
@@ -123,11 +129,17 @@ const toListing = (
   status,
 });
 
-const quantitySoldOf = (item: TradingItem): number =>
-  count(item.SellingStatus?.QuantitySold ?? '0', 'quantity sold');
+/** One rule for the list and the detail: still available = listed quantity - quantity sold. */
+const toListingWith = (item: TradingItem, status: Listing['status']): Listing => {
+  const quantitySold = count(item.SellingStatus?.QuantitySold ?? '0', 'quantity sold');
+  const quantity = count(item.Quantity, 'quantity') - quantitySold;
+  if (quantity < 0) throw invalidResponse('listing quantity sold above quantity');
+  return toListing(item, quantity, quantitySold, status);
+};
 
-const toActiveListing = (item: TradingItem): Listing =>
-  toListing(item, count(item.QuantityAvailable, 'quantity'), quantitySoldOf(item), 'ACTIVE');
+/** `total` is required as soon as eBay sends an ActiveList (absent: no active listing). */
+const totalOf = (activeList: GetMyeBaySellingResponse['ActiveList']): number =>
+  activeList === undefined ? 0 : count(activeList.PaginationResult?.TotalNumberOfEntries, 'total');
 
 /** Active listings of the client's seller (Trading GetMyeBaySelling), one page. */
 export async function fetchActiveListings(
@@ -142,8 +154,8 @@ export async function fetchActiveListings(
   );
   const activeList = data.ActiveList;
   return {
-    items: (activeList?.ItemArray?.Item ?? []).map(toActiveListing),
-    total: Number(activeList?.PaginationResult?.TotalNumberOfEntries ?? 0),
+    items: (activeList?.ItemArray?.Item ?? []).map((item) => toListingWith(item, 'ACTIVE')),
+    total: totalOf(activeList),
   };
 }
 
@@ -164,7 +176,10 @@ export async function fetchListing(
         STRING_VALUES,
       )) as unknown as GetItemResponse;
     } catch (error) {
-      if (tradingErrorCode(error) === ITEM_NOT_FOUND_CODE) throw listingNotFound();
+      // An exhausted quota wins: the item may well exist.
+      if (!isQuotaError(error) && tradingErrorCodes(error)[0] === ITEM_NOT_FOUND_CODE) {
+        throw listingNotFound();
+      }
       throw error;
     }
   });
@@ -175,7 +190,5 @@ export async function fetchListing(
   }
   const status = LISTING_STATUSES.get(item.SellingStatus?.ListingStatus);
   if (!status) throw invalidResponse('listing status unknown');
-  const quantitySold = quantitySoldOf(item);
-  const quantity = count(item.Quantity, 'quantity') - quantitySold;
-  return toListing(item, quantity, quantitySold, status);
+  return toListingWith(item, status);
 }

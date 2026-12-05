@@ -8,6 +8,7 @@ const GENERATED_DIR = path.join(SRC_DIR, 'generated');
 const STORE_DIR = path.join(SRC_DIR, 'store');
 const CRYPTO_DIR = path.join(SRC_DIR, 'crypto');
 const SERVICES_DIR = path.join(SRC_DIR, 'services');
+const CONFIG_DIR = path.join(SRC_DIR, 'config');
 const HTTP_DIR = path.join(SRC_DIR, 'http');
 const EBAY_DIR = path.join(SRC_DIR, 'ebay');
 const ERRORS_DIR = path.join(SRC_DIR, 'errors');
@@ -104,7 +105,32 @@ const forbiddenInEbay = (specifier: string, file: string): boolean =>
 
 /** src/http only reaches eBay and the database through the services. */
 const forbiddenInHttp = (specifier: string, file: string): boolean =>
-  targetsAny(file, specifier, STORE_DIR, EBAY_DIR);
+  targetsAny(file, specifier, STORE_DIR, EBAY_DIR, CRYPTO_DIR);
+
+/** Specifiers imported by value (`import type` and `export type` are erased at build time). */
+const valueImportsOfSource = (source: string): string[] => {
+  const patterns = [
+    /\bimport\s+(?!type\b)(?:[\w*{}\s,$]+\s+from\s+)?['"]([^'"]+)['"]/g,
+    /\bexport\s+(?!type\b)[\w*{}\s,$]*\s+from\s+['"]([^'"]+)['"]/g,
+    /\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
+    /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
+  ];
+  return patterns.flatMap((pattern) => [...source.matchAll(pattern)].map((match) => match[1]));
+};
+
+/** src/http only takes the types of src/config; the config values are read in index.ts. */
+const hasConfigValueImport = (source: string, file: string): string[] =>
+  valueImportsOfSource(source).filter((specifier) => targetsAny(file, specifier, CONFIG_DIR));
+
+/** The Prisma implementations of src/store (the interfaces stay importable). */
+const isPrismaStoreModule = (specifier: string, file: string): boolean => {
+  const target = resolveRelative(file, specifier);
+  return (
+    target !== undefined &&
+    isInside(target, STORE_DIR) &&
+    path.relative(STORE_DIR, target).startsWith('prisma')
+  );
+};
 
 /** src/crypto stays standalone: packages and node: builtins only. */
 const isInternalImport = (specifier: string, file: string): boolean =>
@@ -157,8 +183,29 @@ describe('architecture', () => {
     expect(offenders).toEqual([]);
   });
 
-  it('should not import src/store nor src/ebay from src/http', () => {
+  it('should not import src/store, src/ebay nor src/crypto from src/http', () => {
     expect(forbiddenImports(sourceFilesIn('http'), forbiddenInHttp)).toEqual([]);
+  });
+
+  it('should import src/config from src/http with import type only', () => {
+    const files = sourceFilesIn('http');
+    // The scan sees the type import of the app (and accepts it).
+    expect(files.flatMap(importsOf).some((s) => s.endsWith('config/env'))).toBe(true);
+
+    const offenders = files.flatMap((file) =>
+      hasConfigValueImport(readFileSync(file, 'utf8'), file).map(
+        (specifier) => `${path.relative(SRC_DIR, file)}: ${specifier}`,
+      ),
+    );
+
+    expect(offenders).toEqual([]);
+  });
+
+  it('should not import the Prisma stores from src/services nor src/ebay', () => {
+    const files = [...sourceFilesIn('services'), ...sourceFilesIn('ebay')];
+    expect(files.length).toBeGreaterThan(0);
+
+    expect(forbiddenImports(files, isPrismaStoreModule)).toEqual([]);
   });
 
   it('should import ebay-api and axios only from src/ebay', () => {
@@ -347,14 +394,43 @@ describe('architecture', () => {
       expect(forbiddenInEbay('ebay-api', file)).toBe(false);
     });
 
-    it('should detect src/store or src/ebay imported from src/http', () => {
+    it('should detect src/store, src/ebay or src/crypto imported from src/http', () => {
       const file = fileIn('http', 'routes');
 
       expect(forbiddenInHttp('../../store/tokenStore', file)).toBe(true);
       expect(forbiddenInHttp('../../ebay', file)).toBe(true);
       expect(forbiddenInHttp('@/ebay/ebayClient', file)).toBe(true);
+      expect(forbiddenInHttp('../../crypto/tokenCipher', file)).toBe(true);
       expect(forbiddenInHttp('../../services/accountService', file)).toBe(false);
       expect(forbiddenInHttp('../../errors', file)).toBe(false);
+    });
+
+    it('should detect a value import of src/config but not a type import', () => {
+      const file = fileIn('http', 'app');
+
+      expect(hasConfigValueImport("import { loadConfig } from '../../config/env';", file)).toEqual([
+        '../../config/env',
+      ]);
+      expect(
+        hasConfigValueImport("import type { HttpConfig } from '../../config/env';", file),
+      ).toEqual([]);
+      expect(hasConfigValueImport("export { x } from '@/config/env';", file)).toEqual([
+        '@/config/env',
+      ]);
+      expect(hasConfigValueImport("export type { X } from '@/config/env';", file)).toEqual([]);
+      expect(hasConfigValueImport("import express from 'express';", file)).toEqual([]);
+      expect(hasConfigValueImport("import { a } from '../errors';", file)).toEqual([]);
+    });
+
+    it('should detect a Prisma store module but accept the store interfaces', () => {
+      const file = fileIn('services', 'accountService');
+
+      expect(isPrismaStoreModule('../../store/prismaAccountStore', file)).toBe(true);
+      expect(isPrismaStoreModule('@/store/prismaClient', file)).toBe(true);
+      expect(isPrismaStoreModule('../../store/accountStore', file)).toBe(false);
+      expect(isPrismaStoreModule('../../store/tokenStore', file)).toBe(false);
+      expect(isPrismaStoreModule('../../errors', file)).toBe(false);
+      expect(isPrismaStoreModule('prisma-like', file)).toBe(false);
     });
 
     it('should detect an internal module other than src/errors imported from src/validation', () => {

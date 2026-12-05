@@ -36,7 +36,8 @@ export interface ShipTo {
 
 /** One order with its shipping address: only the detail exposes the buyer's name and address. */
 export interface OrderDetails extends Order {
-  shipTo: ShipTo;
+  /** null when eBay sends no shipping address at all. */
+  shipTo: ShipTo | null;
 }
 
 /** Filters already validated (orderService schemas): `since` is an ISO 8601 date in the past. */
@@ -175,11 +176,12 @@ export async function fetchOrders(
 }
 
 // Whitelist: phone and email of the shipTo block are never read.
-const shipToOf = (order: EbayOrderDetails): ShipTo => {
+const shipToOf = (order: EbayOrderDetails): ShipTo | null => {
   const shipTo = order.fulfillmentStartInstructions?.[0]?.shippingStep?.shipTo;
-  const address = shipTo?.contactAddress;
+  if (!shipTo) return null;
+  const address = shipTo.contactAddress;
   return {
-    fullName: shipTo?.fullName ?? null,
+    fullName: shipTo.fullName ?? null,
     addressLine1: address?.addressLine1 ?? null,
     addressLine2: address?.addressLine2 ?? null,
     city: address?.city ?? null,
@@ -191,7 +193,8 @@ const shipToOf = (order: EbayOrderDetails): ShipTo => {
 
 /**
  * One order of the client's seller (Sell Fulfillment getOrder). eBay answers 404 for an unknown
- * order and for another seller's: both are NOT_FOUND.
+ * order and for another seller's: both are NOT_FOUND. This call targets the order's own URL, so
+ * any 404 it gets is about that order.
  */
 export async function fetchOrder(client: EbayApiClient, orderId: string): Promise<OrderDetails> {
   let data: EbayOrderDetails;

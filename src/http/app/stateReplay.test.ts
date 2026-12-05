@@ -3,11 +3,12 @@ import request from 'supertest';
 import type { EbayConfig } from '../../config/env';
 import { createTokenCipher } from '../../crypto/tokenCipher';
 import { createEbayOAuthClient, type EbayHttpRequest } from '../../ebay';
+import { toLogSafe } from '../../errors';
 import { Prisma } from '../../generated/prisma/client';
-import { createApp } from '../../http/app';
 import { AccountService } from '../../services/accountService';
 import { createOAuthStateSigner } from '../../services/oauthState';
-import { PrismaAccountStore } from '.';
+import { PrismaAccountStore } from '../../store/prismaAccountStore';
+import { createApp } from '.';
 
 const ACCOUNT_ID = '11111111-2222-4333-8444-555555555555';
 const config: EbayConfig = {
@@ -131,6 +132,7 @@ describe('OAuth state replay', () => {
         trustProxy: 0,
         corsOrigins: [],
       },
+      logSerializer: toLogSafe,
     });
     const state = stateSigner.sign(ACCOUNT_ID);
 

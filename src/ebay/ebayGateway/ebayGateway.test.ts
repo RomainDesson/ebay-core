@@ -138,27 +138,16 @@ const EBAY_USER = {
 };
 
 describe('createEbayGateway', () => {
-  it('should expose the client factory for later phases', () => {
-    const { gateway } = setup();
-
-    expect(typeof gateway.forAccount).toBe('function');
-  });
-
-  describe('forAccount', () => {
-    it('should pass the required scopes to the client factory', async () => {
+  it.each(['forAccount', 'withAccount'])(
+    'should expose only its business methods, not the client factory (%s)',
+    (method) => {
       // Given
-      const clients = { forAccount: jest.fn().mockResolvedValue({}), withAccount: jest.fn() };
-      const gateway = createEbayGateway({ clients });
-
-      // When
-      await gateway.forAccount(ACCOUNT_ID, { requiredScopes: ['scope/orders'] });
+      const { gateway } = setup();
 
       // Then
-      expect(clients.forAccount).toHaveBeenCalledWith(ACCOUNT_ID, {
-        requiredScopes: ['scope/orders'],
-      });
-    });
-  });
+      expect(gateway).not.toHaveProperty(method);
+    },
+  );
 
   describe('getSellerIdentity', () => {
     it('should still read the identity of a CONNECTED account without the fulfillment scope', async () => {
@@ -330,12 +319,13 @@ describe('createEbayGateway', () => {
       id = '110553212345',
       title = 'Vintage lamp',
       price = '12.50',
-      available = '2',
+      quantity = '3',
+      available = '99',
       sold = '<QuantitySold>1</QuantitySold>',
       image = '<PictureDetails><GalleryURL>https://i.ebayimg.com/lamp.jpg</GalleryURL></PictureDetails>',
     } = {}) =>
       `<Item>${id ? `<ItemID>${id}</ItemID>` : ''}<Title>${title}</Title>
-        <QuantityAvailable>${available}</QuantityAvailable>
+        <Quantity>${quantity}</Quantity><QuantityAvailable>${available}</QuantityAvailable>
         <SellingStatus><CurrentPrice currencyID="EUR">${price}</CurrentPrice>${sold}</SellingStatus>
         <ListingDetails><ViewItemURL>https://www.ebay.fr/itm/${id}</ViewItemURL></ListingDetails>
         ${image}</Item>`;
@@ -424,6 +414,52 @@ describe('createEbayGateway', () => {
         expect(items[0]).toMatchObject({ quantitySold: 0, imageUrl: null });
       });
 
+      it('should compute the quantity as Quantity minus QuantitySold, ignoring QuantityAvailable', async () => {
+        // Given
+        const { gateway, request } = frSetup();
+        request.post.mockResolvedValue({
+          data: activeList(
+            [itemXml({ quantity: '5', available: '99', sold: '<QuantitySold>2</QuantitySold>' })],
+            1,
+          ),
+        });
+
+        // When
+        const { items } = await gateway.listActiveListings(ACCOUNT_ID, PAGINATION);
+
+        // Then
+        expect(items[0]).toMatchObject({ quantity: 3, quantitySold: 2 });
+      });
+
+      it.each([
+        ['absent', ''],
+        [
+          'not an integer',
+          '<PaginationResult><TotalNumberOfEntries>abc</TotalNumberOfEntries></PaginationResult>',
+        ],
+        [
+          'empty',
+          '<PaginationResult><TotalNumberOfEntries></TotalNumberOfEntries></PaginationResult>',
+        ],
+      ])(
+        'should reject the answer with EBAY_API_ERROR when the total is %s in an ActiveList',
+        async (_label, pagination) => {
+          // Given
+          const { gateway, request } = frSetup();
+          request.post.mockResolvedValue({
+            data: tradingResponse(
+              `<ActiveList><ItemArray>${itemXml()}</ItemArray>${pagination}</ActiveList>`,
+            ),
+          });
+
+          // When
+          const error = await rejectionOf(gateway.listActiveListings(ACCOUNT_ID, PAGINATION));
+
+          // Then
+          expect(error.code).toBe('EBAY_API_ERROR');
+        },
+      );
+
       it('should return no listing when the seller has none (no ActiveList)', async () => {
         // Given
         const { gateway, request } = frSetup();
@@ -456,13 +492,14 @@ describe('createEbayGateway', () => {
         ['an empty CurrentPrice', (xml: string) => xml.replace('>12.50<', '><')],
         ['currencyID', (xml: string) => xml.replace(' currencyID="EUR"', '')],
         ['ViewItemURL', (xml: string) => xml.replace(/<ViewItemURL>.*?<\/ViewItemURL>/, '')],
+        ['Quantity', (xml: string) => xml.replace(/<Quantity>.*?<\/Quantity>/, '')],
+        ['a non-numeric Quantity', () => itemXml({ quantity: 'abc' })],
+        ['a decimal Quantity', () => itemXml({ quantity: '1.5' })],
+        ['a negative Quantity', () => itemXml({ quantity: '-1' })],
         [
-          'QuantityAvailable',
-          (xml: string) => xml.replace(/<QuantityAvailable>.*?<\/QuantityAvailable>/, ''),
+          'a Quantity lower than QuantitySold',
+          () => itemXml({ quantity: '1', sold: '<QuantitySold>2</QuantitySold>' }),
         ],
-        ['a non-numeric QuantityAvailable', () => itemXml({ available: 'abc' })],
-        ['a negative QuantityAvailable', () => itemXml({ available: '-1' })],
-        ['a decimal QuantityAvailable', () => itemXml({ available: '1.5' })],
         ['a non-numeric QuantitySold', () => itemXml({ sold: '<QuantitySold>abc</QuantitySold>' })],
         ['a negative QuantitySold', () => itemXml({ sold: '<QuantitySold>-2</QuantitySold>' })],
       ])(
@@ -506,6 +543,26 @@ describe('createEbayGateway', () => {
           expect(JSON.stringify({ message: error.message, details: error.details })).not.toContain(
             'secret-ebay',
           );
+        },
+      );
+
+      it.each(['218050', '518'])(
+        'should translate the quota error %s into EBAY_RATE_LIMIT when it is not the first error',
+        async (code) => {
+          // Given
+          const { gateway, request } = frSetup();
+          request.post.mockResolvedValue({
+            data: failureResponse.replace(
+              '</Errors>',
+              `</Errors><Errors><ShortMessage>quota</ShortMessage><ErrorCode>${code}</ErrorCode></Errors>`,
+            ),
+          });
+
+          // When
+          const error = await rejectionOf(gateway.listActiveListings(ACCOUNT_ID, PAGINATION));
+
+          // Then
+          expect(error.code).toBe('EBAY_RATE_LIMIT');
         },
       );
 
@@ -687,6 +744,32 @@ describe('createEbayGateway', () => {
     });
 
     describe('response mapping', () => {
+      it('should compute the quantity as Quantity minus QuantitySold', async () => {
+        // Given
+        const { gateway } = setupWith(
+          getItemResponse({ quantity: '5', sold: '<QuantitySold>2</QuantitySold>' }),
+        );
+
+        // When
+        const found = await gateway.getListing(ACCOUNT_ID, ITEM_ID);
+
+        // Then
+        expect(found).toMatchObject({ quantity: 3, quantitySold: 2 });
+      });
+
+      it('should reject a QuantitySold above Quantity with EBAY_API_ERROR, never a negative quantity', async () => {
+        // Given
+        const { gateway } = setupWith(
+          getItemResponse({ quantity: '1', sold: '<QuantitySold>2</QuantitySold>' }),
+        );
+
+        // When
+        const error = await rejectionOf(gateway.getListing(ACCOUNT_ID, ITEM_ID));
+
+        // Then
+        expect(error.code).toBe('EBAY_API_ERROR');
+      });
+
       it('should use quantitySold 0, the full quantity and imageUrl null when eBay omits them', async () => {
         // Given
         const { gateway } = setupWith(getItemResponse({ sold: '', image: '' }));
@@ -775,6 +858,25 @@ describe('createEbayGateway', () => {
     });
 
     describe('eBay errors', () => {
+      it.each(['218050', '518'])(
+        'should translate the quota error %s into EBAY_RATE_LIMIT when it is not the first error',
+        async (code) => {
+          // Given
+          const { gateway } = setupWith(
+            failureResponse('17').replace(
+              '</Errors>',
+              `</Errors><Errors><ShortMessage>quota</ShortMessage><ErrorCode>${code}</ErrorCode></Errors>`,
+            ),
+          );
+
+          // When
+          const error = await rejectionOf(gateway.getListing(ACCOUNT_ID, ITEM_ID));
+
+          // Then
+          expect(error.code).toBe('EBAY_RATE_LIMIT');
+        },
+      );
+
       it('should translate another Ack Failure into EBAY_API_ERROR without the eBay message', async () => {
         // Given
         const { gateway } = setupWith(failureResponse('218'));
@@ -801,6 +903,56 @@ describe('createEbayGateway', () => {
           expect(visibleText(error)).not.toContain('secret-ebay');
         },
       );
+    });
+  });
+
+  describe('getListing (401 from eBay)', () => {
+    const FR_ACCOUNT: Account = { ...ACCOUNT, marketplaceId: 'EBAY_FR' };
+    const ITEM_ID = '110553212345';
+    const item = `<?xml version="1.0" encoding="UTF-8"?><GetItemResponse xmlns="urn:ebay:apis:eBLBaseComponents"><Ack>Success</Ack><Item><ItemID>${ITEM_ID}</ItemID><Title>Vintage lamp</Title><Quantity>3</Quantity><Seller><UserID>seller_shop</UserID></Seller><SellingStatus><CurrentPrice currencyID="EUR">12.50</CurrentPrice><QuantitySold>1</QuantitySold><ListingStatus>Active</ListingStatus></SellingStatus><ListingDetails><ViewItemURL>https://www.ebay.fr/itm/${ITEM_ID}</ViewItemURL></ListingDetails></Item></GetItemResponse>`;
+    const refreshResponse = {
+      data: { access_token: 'new-access-token', expires_in: 7200, token_type: 'User Access Token' },
+    };
+
+    it('should refresh once, replay the call with the new token and return the listing when eBay answers 401', async () => {
+      // Given
+      const { gateway, request, tokenStore } = setup({ found: FR_ACCOUNT });
+      request.post
+        .mockRejectedValueOnce(tradingHttpError(401))
+        .mockResolvedValueOnce({ data: item });
+      request.get.mockResolvedValue({ data: EBAY_USER });
+      request.postForm.mockResolvedValue(refreshResponse);
+
+      // When
+      const found = await gateway.getListing(ACCOUNT_ID, ITEM_ID);
+
+      // Then
+      expect(found.id).toBe(ITEM_ID);
+      expect(request.postForm).toHaveBeenCalledTimes(1);
+      expect(tokenStore.replace).toHaveBeenCalledWith(
+        ACCOUNT_ID,
+        'access-token',
+        expect.objectContaining({ accessToken: 'new-access-token' }),
+      );
+      expect(request.post).toHaveBeenCalledTimes(2);
+      expect(request.post.mock.calls[1][2].headers['X-EBAY-API-IAF-TOKEN']).toBe(
+        'new-access-token',
+      );
+    });
+
+    it('should answer EBAY_AUTH_EXPIRED after two Trading calls and one refresh when eBay still answers 401', async () => {
+      // Given
+      const { gateway, request } = setup({ found: FR_ACCOUNT });
+      request.post.mockRejectedValue(tradingHttpError(401));
+      request.postForm.mockResolvedValue(refreshResponse);
+
+      // When
+      const error = await rejectionOf(gateway.getListing(ACCOUNT_ID, ITEM_ID));
+
+      // Then
+      expect(error.code).toBe('EBAY_AUTH_EXPIRED');
+      expect(request.post).toHaveBeenCalledTimes(2);
+      expect(request.postForm).toHaveBeenCalledTimes(1);
     });
   });
 

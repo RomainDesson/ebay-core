@@ -31,14 +31,11 @@ export interface ForAccountOptions {
 /** Single entry point to eBay for one seller account (REST routes, later MCP tools). */
 export interface EbayClientFactory {
   /**
-   * An ebay-api client for the account, with a valid access token: tokens are read from the
-   * TokenStore on every call (no client cache) and refreshed first when about to expire.
-   * Rejects with NOT_FOUND (unknown account) or EBAY_AUTH_REQUIRED (account to re-authorize, or
-   * lacking a required scope: its status is left unchanged).
-   */
-  forAccount(accountId: string, options?: ForAccountOptions): Promise<EbayApiClient>;
-  /**
-   * Runs `call` with a client for the account. When eBay answers 401 on an access token not yet
+   * Runs `call` with an ebay-api client for the account, with a valid access token: tokens are
+   * read from the TokenStore on every call (no client cache) and refreshed first when about to
+   * expire. Rejects with NOT_FOUND (unknown account) or EBAY_AUTH_REQUIRED (account to
+   * re-authorize, or lacking a required scope: its status is left unchanged), without calling
+   * `call`. When eBay answers 401 on an access token not yet
    * expired, forces one refresh (same per-account lock) and replays `call` once; a second 401
    * gives EBAY_AUTH_EXPIRED. Errors are translated like `fromEbayError`.
    */
@@ -183,11 +180,6 @@ export function createEbayClientFactory({
   };
 
   return {
-    async forAccount(accountId, options) {
-      const { account, tokens } = await load(accountId, options);
-      return clientFor(account, tokens);
-    },
-
     async withAccount(accountId, call, options) {
       const { account, tokens } = await load(accountId, options);
       try {

@@ -315,20 +315,21 @@ describe('PrismaAccountStore', () => {
       });
     });
 
-    it('should reject with AccountNotConnectableError when the account no longer exists (P2025)', async () => {
+    it('should resolve null when the account no longer exists (P2025)', async () => {
+      // Given
       const { fake, prisma } = createFakePrisma();
       fake.account.update.mockRejectedValue(p2025());
       fake.account.findUnique.mockResolvedValue(null);
 
-      const error = await rejectionOf(
-        new PrismaAccountStore(prisma, cipher).connect(ACCOUNT_ID, {
-          tokens,
-          ebayUserId: 'u',
-          scopes: SCOPES,
-        }),
-      );
+      // When
+      const result = await new PrismaAccountStore(prisma, cipher).connect(ACCOUNT_ID, {
+        tokens,
+        ebayUserId: 'u',
+        scopes: SCOPES,
+      });
 
-      expect(error).toBeInstanceOf(AccountNotConnectableError);
+      // Then
+      expect(result).toBeNull();
     });
 
     it('should reject with EbayAccountMismatchError for a NEEDS_REAUTH account of another seller (P2025)', async () => {

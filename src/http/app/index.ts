@@ -1,6 +1,5 @@
 import express, { type Express } from 'express';
 import type { HttpConfig } from '../../config/env';
-import { toLogSafe } from '../../errors';
 import { createErrorHandler, notFoundHandler } from '../middleware/errorHandler';
 import { type PublicRoute, requireApiKey } from '../middleware/requireApiKey';
 import { createCors, createRateLimiters, helmet } from '../middleware/security';
@@ -16,8 +15,8 @@ export interface AppDependencies {
     orderService: OrderServicePort;
   };
   http: HttpConfig;
-  /** Serializer used to log errors >= 500 (defaults to the generic toLogSafe). */
-  logSerializer?: (error: unknown) => unknown;
+  /** Serializer used to log errors >= 500, with each source's redactors (required: no default). */
+  logSerializer: (error: unknown) => unknown;
 }
 
 /**
@@ -33,7 +32,7 @@ export const PUBLIC_ROUTES: readonly PublicRoute[] = [
 const JSON_BODY_LIMIT = '100kb';
 
 /** Builds the Express app without listening, so it can be tested with supertest. */
-export function createApp({ services, http, logSerializer = toLogSafe }: AppDependencies): Express {
+export function createApp({ services, http, logSerializer }: AppDependencies): Express {
   const { accountService, listingService, orderService } = services;
   const app = express();
 
