@@ -29,3 +29,33 @@ jobs:
       - run: npm run build
       - run: npm run test:coverage
       - run: npm audit --omit=dev --audit-level=high
+
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: smoke
+          # Throwaway database of the job, not a secret.
+          POSTGRES_PASSWORD: smoke
+          POSTGRES_DB: smoke
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U smoke -d smoke"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm run test:smoke
+        env:
+          SMOKE_DATABASE_URL: postgresql://smoke:smoke@127.0.0.1:5432/smoke
