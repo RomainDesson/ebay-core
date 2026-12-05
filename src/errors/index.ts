@@ -9,6 +9,7 @@ export type ErrorCode =
   | 'EBAY_AUTH_EXPIRED'
   | 'EBAY_RATE_LIMIT'
   | 'EBAY_API_ERROR'
+  | 'LISTING_ENDED'
   | 'VALIDATION_ERROR'
   | 'NOT_FOUND'
   | 'RATE_LIMITED'

@@ -16,9 +16,12 @@ const LISTING: Listing = {
 };
 
 const setup = () => {
-  const ebay: jest.Mocked<Pick<EbayGateway, 'listActiveListings' | 'getListing'>> = {
+  const ebay: jest.Mocked<
+    Pick<EbayGateway, 'listActiveListings' | 'getListing' | 'reviseListing'>
+  > = {
     listActiveListings: jest.fn().mockResolvedValue({ items: [LISTING], total: 1 }),
     getListing: jest.fn().mockResolvedValue(LISTING),
+    reviseListing: jest.fn().mockResolvedValue(LISTING),
   };
   return { ebay, service: new ListingService({ ebay }) };
 };

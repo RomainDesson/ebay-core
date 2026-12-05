@@ -116,7 +116,11 @@ describe('token leak through Prisma errors (OAuth callback)', () => {
     const app = createApp({
       services: {
         accountService,
-        listingService: { listListings: jest.fn(), getListing: jest.fn() },
+        listingService: {
+          listListings: jest.fn(),
+          getListing: jest.fn(),
+          updateListing: jest.fn(),
+        },
         orderService: { listOrders: jest.fn(), getOrder: jest.fn() },
       },
       http: {

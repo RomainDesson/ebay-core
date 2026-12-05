@@ -684,6 +684,73 @@ describe('createEbayClientFactory().withAccount', () => {
     });
   });
 
+  describe('a 401 on a write', () => {
+    it.each([
+      ['a raw eBay error', getUser],
+      ['an error already translated by the call', fetchEbayUser],
+    ])(
+      'should refresh once, then answer EBAY_AUTH_EXPIRED without replaying the call (%s)',
+      async (_label, call) => {
+        // Given
+        const { factory, request, tokenStore } = setup();
+        request.get.mockRejectedValue(unauthorized());
+        request.postForm.mockResolvedValue(refreshed());
+
+        // When
+        const error = await rejectionOf(factory.withAccount(ACCOUNT_ID, call, { write: true }));
+
+        // Then
+        expect(error).toBeInstanceOf(AppError);
+        expect(error.code).toBe('EBAY_AUTH_EXPIRED');
+        expect(request.get).toHaveBeenCalledTimes(1);
+        expect(request.postForm).toHaveBeenCalledTimes(1);
+        expect(tokenStore.replace).toHaveBeenCalledWith(
+          ACCOUNT_ID,
+          'old-access',
+          expect.objectContaining({ accessToken: 'new-access' }),
+        );
+      },
+    );
+
+    it('should let the next call use the refreshed token', async () => {
+      // Given
+      const { factory, request, tokenStore } = setup();
+      rejectOldToken(request);
+      request.postForm.mockResolvedValue(refreshed());
+      await rejectionOf(factory.withAccount(ACCOUNT_ID, getUser, { write: true }));
+      tokenStore.get.mockResolvedValue(tokens(VALID, { accessToken: 'new-access' }));
+
+      // When
+      const result = await factory.withAccount(ACCOUNT_ID, getUser, { write: true });
+
+      // Then
+      expect(result).toEqual(USER);
+      expect(bearerOf(request, 1)).toBe('Bearer new-access');
+    });
+
+    it('should share the refresh lock with concurrent calls', async () => {
+      // Given
+      const { factory, request } = setup();
+      rejectOldToken(request);
+      const response = deferred<unknown>();
+      request.postForm.mockReturnValue(response.promise);
+
+      // When
+      const calls = [
+        rejectionOf(factory.withAccount(ACCOUNT_ID, getUser, { write: true })),
+        factory.withAccount(ACCOUNT_ID, getUser),
+      ];
+      await new Promise((resolve) => setImmediate(resolve));
+      response.resolve(refreshed());
+      const [error, result] = await Promise.all(calls);
+
+      // Then
+      expect(error).toMatchObject({ code: 'EBAY_AUTH_EXPIRED' });
+      expect(result).toEqual(USER);
+      expect(request.postForm).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('forced refresh and the refresh lock', () => {
     it('should refresh only once for two concurrent calls taking a 401', async () => {
       // Given

@@ -1,3 +1,4 @@
+import { AxiosError, AxiosHeaders, type InternalAxiosRequestConfig } from 'axios';
 import request from 'supertest';
 import type { AppConfig, EbayConfig } from '../../config/env';
 import { createEbayClientFactory, createEbayGateway, type EbayHttpRequest } from '../../ebay';
@@ -71,6 +72,29 @@ const ITEM_ID = '110553212345';
 const getItemResponse = ({ seller = 'seller_shop', status = 'Active' } = {}) =>
   `<?xml version="1.0" encoding="UTF-8"?><GetItemResponse xmlns="urn:ebay:apis:eBLBaseComponents"><Ack>Success</Ack><Item><ItemID>${ITEM_ID}</ItemID><Title>Vintage lamp</Title><Quantity>3</Quantity><Seller><UserID>${seller}</UserID></Seller><SellingStatus><CurrentPrice currencyID="EUR">12.50</CurrentPrice><QuantitySold>1</QuantitySold><ListingStatus>${status}</ListingStatus></SellingStatus><ListingDetails><ViewItemURL>https://www.ebay.fr/itm/${ITEM_ID}</ViewItemURL></ListingDetails><PictureDetails><GalleryURL>https://i.ebayimg.com/lamp.jpg</GalleryURL></PictureDetails></Item></GetItemResponse>`;
 
+const REVISE_OK = `<?xml version="1.0" encoding="UTF-8"?><ReviseInventoryStatusResponse xmlns="urn:ebay:apis:eBLBaseComponents"><Ack>Success</Ack></ReviseInventoryStatusResponse>`;
+
+/** GetItem answer for the listing once its price is `price`. */
+const getItemAtPrice = (price: string, options: { seller?: string; status?: string } = {}) =>
+  getItemResponse(options).replace('>12.50<', `>${price}<`);
+
+const unauthorized = () => {
+  const config = { headers: new AxiosHeaders() } as InternalAxiosRequestConfig;
+  return new AxiosError(
+    'failed',
+    'ERR_BAD_REQUEST',
+    config,
+    {},
+    {
+      status: 401,
+      statusText: '',
+      headers: {},
+      config,
+      data: '',
+    },
+  );
+};
+
 const tradingFailure = (code: string, root = 'GetItemResponse') =>
   `<?xml version="1.0" encoding="UTF-8"?><${root} xmlns="urn:ebay:apis:eBLBaseComponents"><Ack>Failure</Ack><Errors><ShortMessage>secret-ebay-message</ShortMessage><ErrorCode>${code}</ErrorCode></Errors></${root}>`;
 
@@ -89,7 +113,7 @@ const setup = (account: Account | null = connectedAccount()) => {
     get: jest.fn().mockResolvedValue(account),
     markNeedsReauth: jest.fn(),
   } as unknown as jest.Mocked<AccountStore>;
-  const tokenStore: TokenStore = {
+  const tokenStore: jest.Mocked<TokenStore> = {
     get: jest.fn().mockResolvedValue({
       accessToken: 'access-token',
       accessTokenExpiresAt: new Date(Date.now() + 60 * 60 * 1000),
@@ -126,18 +150,20 @@ const setup = (account: Account | null = connectedAccount()) => {
     http: HTTP,
     logSerializer: toLogSafe,
   });
-  return { app, ebayRequest };
+  return { app, ebayRequest, tokenStore };
 };
 
 /** Consumer-facing page of listings: GET /accounts/:id/listings. */
 class ListingsPage {
   readonly ebayRequest: ReturnType<typeof setup>['ebayRequest'];
+  readonly tokenStore: ReturnType<typeof setup>['tokenStore'];
   private readonly app: ReturnType<typeof setup>['app'];
 
   constructor(account: Account | null = connectedAccount()) {
-    const { app, ebayRequest } = setup(account);
+    const { app, ebayRequest, tokenStore } = setup(account);
     this.app = app;
     this.ebayRequest = ebayRequest;
+    this.tokenStore = tokenStore;
   }
 
   /** eBay answers with `itemCount` listings out of `total`. */
@@ -159,6 +185,48 @@ class ListingsPage {
 
   getItem(itemId = ITEM_ID, id = ACCOUNT_ID) {
     return request(this.app).get(`/accounts/${id}/listings/${itemId}`).set(AUTH);
+  }
+
+  /** Trading calls made so far, with the body sent, for one call name. */
+  tradingBodies(callName: string): string[] {
+    return this.ebayRequest.post.mock.calls
+      .filter(([, , options]) => options?.headers?.['X-EBAY-API-CALL-NAME'] === callName)
+      .map(([, body]) => body as string);
+  }
+
+  /**
+   * The seller is `seller_shop`; GetItem answers `reads` in turn (the last one repeats) and
+   * ReviseInventoryStatus answers `revise`, or fails with it when it is an error.
+   */
+  ebayAnswersRevision({ reads, revise = REVISE_OK }: { reads: string[]; revise?: string | Error }) {
+    let read = 0;
+    this.ebayRequest.get.mockResolvedValue({
+      data: { userId: 'ebay-user-1', username: 'seller_shop' },
+    });
+    this.ebayRequest.post.mockImplementation(
+      async (_url: string, _body: unknown, options?: { headers?: Record<string, unknown> }) => {
+        if (options?.headers?.['X-EBAY-API-CALL-NAME'] === 'ReviseInventoryStatus') {
+          if (revise instanceof Error) throw revise;
+          return { data: revise };
+        }
+        return { data: reads[Math.min(read++, reads.length - 1)] };
+      },
+    );
+  }
+
+  /** The token endpoint answers a refresh with a new access token. */
+  refreshSucceeds() {
+    this.tokenStore.replace.mockResolvedValue(true);
+    this.ebayRequest.postForm.mockResolvedValue({
+      data: { access_token: 'new-access', expires_in: 7200, token_type: 'User Access Token' },
+    });
+  }
+
+  patchItem(body: unknown = { price: '15.00' }, itemId = ITEM_ID, id = ACCOUNT_ID) {
+    return request(this.app)
+      .patch(`/accounts/${id}/listings/${itemId}`)
+      .set(AUTH)
+      .send(body as object);
   }
 
   get ebayBody(): string {
@@ -413,5 +481,201 @@ describe('GET /accounts/:id/listings/:itemId', () => {
         expect(page.ebayRequest.post).not.toHaveBeenCalled();
       },
     );
+  });
+});
+
+describe('PATCH /accounts/:id/listings/:itemId', () => {
+  describe('price change on an active listing of the seller', () => {
+    it('should answer 200 with the listing read again after the write, in the Listing format', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersRevision({ reads: [getItemResponse(), getItemAtPrice('15.00')] });
+
+      // When
+      const res = await page.patchItem({ price: '15.00' });
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({
+        id: ITEM_ID,
+        title: 'Vintage lamp',
+        price: { amount: '15.00', currency: 'EUR' },
+        quantity: 2,
+        quantitySold: 1,
+        url: `https://www.ebay.fr/itm/${ITEM_ID}`,
+        imageUrl: 'https://i.ebayimg.com/lamp.jpg',
+        status: 'ACTIVE',
+      });
+    });
+
+    it('should call ReviseInventoryStatus once with the item id and the price, without currency', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersRevision({ reads: [getItemResponse(), getItemAtPrice('15.00')] });
+
+      // When
+      await page.patchItem({ price: '15.00' });
+
+      // Then
+      const bodies = page.tradingBodies('ReviseInventoryStatus');
+      expect(bodies).toHaveLength(1);
+      expect(bodies[0]).toMatch(new RegExp(`<ItemID>\\s*${ITEM_ID}\\s*</ItemID>`));
+      expect(bodies[0]).toMatch(/<StartPrice>\s*15\.00\s*<\/StartPrice>/);
+      expect(bodies[0]).not.toMatch(/currencyID/i);
+    });
+  });
+
+  describe('invalid body', () => {
+    it.each([
+      ['0', { price: '0' }],
+      ['0.00', { price: '0.00' }],
+      ['-1', { price: '-1' }],
+      ['12.505', { price: '12.505' }],
+      ['abc', { price: 'abc' }],
+      ['a JSON number', { price: 12.5 }],
+      ['an unknown field', { price: '12.50', currency: 'USD' }],
+      ['an empty body', {}],
+    ])('should answer 400 VALIDATION_ERROR for %s, without calling eBay', async (_label, body) => {
+      // Given
+      const page = new ListingsPage();
+
+      // When
+      const res = await page.patchItem(body);
+
+      // Then
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe('VALIDATION_ERROR');
+      expect(page.ebayRequest.post).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('listing not revisable', () => {
+    it('should answer 404 NOT_FOUND, without writing, when the listing belongs to another seller', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersRevision({ reads: [getItemResponse({ seller: 'other_seller' })] });
+
+      // When
+      const res = await page.patchItem();
+
+      // Then
+      expect(res.status).toBe(404);
+      expect(res.body.error.code).toBe('NOT_FOUND');
+      expect(res.text).not.toContain('other_seller');
+      expect(page.tradingBodies('GetItem')).toHaveLength(1);
+      expect(page.tradingBodies('ReviseInventoryStatus')).toHaveLength(0);
+    });
+
+    it('should answer 404 NOT_FOUND, without writing, when eBay does not know the item', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersRevision({ reads: [tradingFailure('17')] });
+
+      // When
+      const res = await page.patchItem();
+
+      // Then
+      expect(res.status).toBe(404);
+      expect(res.body.error.code).toBe('NOT_FOUND');
+      expect(page.tradingBodies('GetItem')).toHaveLength(1);
+      expect(page.tradingBodies('ReviseInventoryStatus')).toHaveLength(0);
+    });
+
+    it('should answer 404 NOT_FOUND for a non-numeric item id, without calling eBay', async () => {
+      // Given
+      const page = new ListingsPage();
+
+      // When
+      const res = await page.patchItem({ price: '15.00' }, 'abc');
+
+      // Then
+      expect(res.status).toBe(404);
+      expect(res.body.error.code).toBe('NOT_FOUND');
+      expect(page.ebayRequest.post).not.toHaveBeenCalled();
+    });
+
+    it('should answer 409 LISTING_ENDED, without writing, when the listing is ended', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersRevision({ reads: [getItemResponse({ status: 'Ended' })] });
+
+      // When
+      const res = await page.patchItem();
+
+      // Then
+      expect(res.status).toBe(409);
+      expect(res.body.error.code).toBe('LISTING_ENDED');
+      expect(page.tradingBodies('ReviseInventoryStatus')).toHaveLength(0);
+    });
+  });
+
+  describe('write replay rule', () => {
+    it('should refresh once and answer 502 EBAY_AUTH_EXPIRED after a single write when eBay answers 401', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersRevision({ reads: [getItemResponse()], revise: unauthorized() });
+      page.refreshSucceeds();
+
+      // When
+      const res = await page.patchItem();
+
+      // Then
+      expect(res.status).toBe(502);
+      expect(res.body.error.code).toBe('EBAY_AUTH_EXPIRED');
+      expect(page.tradingBodies('ReviseInventoryStatus')).toHaveLength(1);
+      expect(page.ebayRequest.postForm).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('account', () => {
+    it.each([
+      ['a non-UUID id', connectedAccount(), 'not-a-uuid'],
+      ['an unknown id', null, ACCOUNT_ID],
+    ])('should answer 404 NOT_FOUND for %s, without calling eBay', async (_label, account, id) => {
+      // Given
+      const page = new ListingsPage(account);
+
+      // When
+      const res = await page.patchItem({ price: '15.00' }, ITEM_ID, id);
+
+      // Then
+      expect(res.status).toBe(404);
+      expect(res.body.error.code).toBe('NOT_FOUND');
+      expect(page.ebayRequest.post).not.toHaveBeenCalled();
+    });
+
+    it.each(['PENDING', 'NEEDS_REAUTH'] as const)(
+      'should answer 409 EBAY_AUTH_REQUIRED for a %s account, without calling eBay',
+      async (status) => {
+        // Given
+        const page = new ListingsPage(connectedAccount(status));
+
+        // When
+        const res = await page.patchItem();
+
+        // Then
+        expect(res.status).toBe(409);
+        expect(res.body.error.code).toBe('EBAY_AUTH_REQUIRED');
+        expect(page.ebayRequest.post).not.toHaveBeenCalled();
+      },
+    );
+  });
+
+  describe('quota', () => {
+    it('should answer 429 EBAY_RATE_LIMIT when the Trading quota is exhausted on the write', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersRevision({
+        reads: [getItemResponse()],
+        revise: tradingFailure('518', 'ReviseInventoryStatusResponse'),
+      });
+
+      // When
+      const res = await page.patchItem();
+
+      // Then
+      expect(res.status).toBe(429);
+      expect(res.body.error.code).toBe('EBAY_RATE_LIMIT');
+    });
   });
 });

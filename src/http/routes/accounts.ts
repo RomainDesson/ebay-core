@@ -82,6 +82,14 @@ export function accountsRouter(
     }),
   );
 
+  // Changes the price of a listing of the seller: { "price": "12.50" }; never replayed.
+  router.patch(
+    '/accounts/:id/listings/:itemId',
+    asyncHandler(async (req, res) => {
+      res.json(await listingService.updateListing(req.params.id, req.params.itemId, req.body));
+    }),
+  );
+
   // Seller orders, one page: ?status=to_ship|shipped&since=&page=&pageSize= (validated by the service).
   router.get(
     '/accounts/:id/orders',
