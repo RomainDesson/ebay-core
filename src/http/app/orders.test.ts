@@ -49,8 +49,12 @@ const connectedAccount = (
 // Personal data eBay sends with an order; none of it may appear in the response.
 const PERSONAL = ['Jean Dupont', 'jean.dupont@example.com', '12 rue des Lilas', 'Marie Martin'];
 
+const SELLER = 'seller_shop';
+const IDENTITY_URL = 'https://apiz.sandbox.ebay.com/commerce/identity/v1/user/';
+
 const ebayOrder = (n: number) => ({
   orderId: `27-12345-6789${n}`,
+  sellerId: SELLER,
   creationDate: `2026-11-0${n}T10:15:30.000Z`,
   orderFulfillmentStatus: n === 1 ? 'NOT_STARTED' : 'FULFILLED',
   cancelStatus: { cancelState: 'NONE_REQUESTED' },
@@ -92,6 +96,11 @@ const order = (n: number) => ({
       lineTotal: { amount: `${n}2.50`, currency: 'EUR' },
     },
   ],
+});
+
+/** Fake `get`: the identity call answers the seller, any other call answers `data`. */
+const answerOrdersAndIdentity = (data: unknown) => async (url: string) => ({
+  data: url === IDENTITY_URL ? { userId: 'ebay-user-1', username: SELLER } : data,
 });
 
 const ORDER_ID = '27-12345-67890';
@@ -231,7 +240,12 @@ class OrdersPage {
   /** eBay answers with `orderCount` orders out of `total`. */
   ebayAnswers(orderCount: number, total = orderCount) {
     const orders = Array.from({ length: orderCount }, (_, i) => ebayOrder(i + 1));
-    this.ebayRequest.get.mockResolvedValue({ data: { orders, total } });
+    this.ebayRequest.get.mockImplementation(answerOrdersAndIdentity({ orders, total }));
+  }
+
+  /** eBay answers with exactly these raw orders. */
+  ebayAnswersOrders(orders: unknown[], total = orders.length) {
+    this.ebayRequest.get.mockImplementation(answerOrdersAndIdentity({ orders, total }));
   }
 
   get(query = '', id = ACCOUNT_ID) {
@@ -272,6 +286,19 @@ describe('GET /accounts/:id/orders', () => {
       expect(res.body).toEqual({ items: [], page: 1, pageSize: 25, total: 0 });
     });
 
+    it('should accept a sellerId that differs from the username only by case', async () => {
+      // Given
+      const page = new OrdersPage();
+      page.ebayAnswersOrders([{ ...ebayOrder(1), sellerId: SELLER.toUpperCase() }], 1);
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.items).toEqual([order(1)]);
+    });
+
     it('should not expose the buyer name nor any address', async () => {
       // Given
       const page = new OrdersPage();
@@ -283,6 +310,32 @@ describe('GET /accounts/:id/orders', () => {
       // Then
       for (const value of PERSONAL) expect(res.text).not.toContain(value);
     });
+  });
+
+  describe('seller check', () => {
+    const { sellerId: _sellerId, ...withoutSeller } = ebayOrder(2);
+
+    it.each([
+      ['another seller', { ...ebayOrder(2), sellerId: 'someone_else' }],
+      ['no seller', withoutSeller],
+    ])(
+      'should reject the whole page with 502 EBAY_API_ERROR when an order has %s',
+      async (_label, foreign) => {
+        // Given
+        const page = new OrdersPage();
+        page.ebayAnswersOrders([ebayOrder(1), foreign], 2);
+
+        // When
+        const res = await page.get();
+
+        // Then
+        expect(res.status).toBe(502);
+        expect(res.body.error.code).toBe('EBAY_API_ERROR');
+        for (const value of [...PERSONAL, 'buyer_1', 'buyer_2', ebayOrder(1).orderId]) {
+          expect(res.text).not.toContain(value);
+        }
+      },
+    );
   });
 
   describe('filters and pagination', () => {
@@ -415,7 +468,7 @@ class OrderDetailsPage {
   }
 
   ebayAnswers(data: unknown) {
-    this.ebayRequest.get.mockResolvedValue({ data });
+    this.ebayRequest.get.mockImplementation(answerOrdersAndIdentity(data));
   }
 
   get(orderId = ORDER_ID, id = ACCOUNT_ID) {
@@ -541,6 +594,50 @@ describe('GET /accounts/:id/orders/:orderId', () => {
         expect(res.text).not.toContain(value);
       }
     });
+  });
+
+  describe('seller check', () => {
+    it('should answer 200 when the sellerId differs from the username only by case', async () => {
+      // Given
+      const page = new OrderDetailsPage();
+      page.ebayAnswers({ ...ebayOrderDetail(), sellerId: SELLER.toUpperCase() });
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual(orderDetails());
+    });
+
+    it.each([
+      ['another seller', { sellerId: 'someone_else' }],
+      ['no seller', { sellerId: undefined }],
+    ])(
+      'should answer 404 NOT_FOUND without any order data when the order has %s',
+      async (_label, override) => {
+        // Given
+        const page = new OrderDetailsPage();
+        page.ebayAnswers({ ...ebayOrderDetail(), ...override });
+
+        // When
+        const res = await page.get();
+
+        // Then
+        expect(res.status).toBe(404);
+        expect(res.body.error.code).toBe('NOT_FOUND');
+        for (const value of [
+          ...PERSONAL,
+          'Marie Martin',
+          '3 avenue Foch',
+          'buyer_1',
+          ORDER_ID,
+          '15.00',
+        ]) {
+          expect(res.text).not.toContain(value);
+        }
+      },
+    );
   });
 
   describe('orderId', () => {

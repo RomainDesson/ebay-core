@@ -254,6 +254,7 @@ const EBAY_ORDERS = {
   orders: [
     {
       orderId: '27-12345-67890',
+      sellerId: 'seller',
       creationDate: '2026-11-02T10:15:30.000Z',
       orderFulfillmentStatus: 'NOT_STARTED',
       cancelStatus: { cancelState: 'NONE_REQUESTED' },

@@ -1,5 +1,5 @@
 import { AppError } from '../../errors';
-import { type EbayUser, fetchEbayUser, invalidResponse } from '../ebayApi';
+import { type EbayApiClient, type EbayUser, fetchEbayUser, invalidResponse } from '../ebayApi';
 import type { EbayClientFactory } from '../ebayClient';
 import {
   fetchActiveListings,
@@ -59,11 +59,15 @@ const usernameOf = (user: EbayUser): string => {
   return user.username;
 };
 
+/** The seller's username, read live: Trading and Fulfillment name the seller by it. */
+const sellerUsernameOf = (client: EbayApiClient) => async () =>
+  usernameOf(await fetchEbayUser(client));
+
 export function createEbayGateway({ clients }: EbayGatewayDependencies): EbayGateway {
   const getListing = (accountId: string, itemId: string) =>
     clients.withAccount(
       accountId,
-      (client) => fetchListing(client, itemId, async () => usernameOf(await fetchEbayUser(client))),
+      (client) => fetchListing(client, itemId, sellerUsernameOf(client)),
       { requiredScopes: [INVENTORY_READ_SCOPE] },
     );
 
@@ -101,15 +105,23 @@ export function createEbayGateway({ clients }: EbayGatewayDependencies): EbayGat
     },
 
     async listOrders(accountId, query) {
-      return clients.withAccount(accountId, (client) => fetchOrders(client, query), {
-        requiredScopes: [FULFILLMENT_SCOPE],
-      });
+      return clients.withAccount(
+        accountId,
+        (client) => fetchOrders(client, query, sellerUsernameOf(client)),
+        {
+          requiredScopes: [FULFILLMENT_SCOPE],
+        },
+      );
     },
 
     async getOrder(accountId, orderId) {
-      return clients.withAccount(accountId, (client) => fetchOrder(client, orderId), {
-        requiredScopes: [FULFILLMENT_SCOPE],
-      });
+      return clients.withAccount(
+        accountId,
+        (client) => fetchOrder(client, orderId, sellerUsernameOf(client)),
+        {
+          requiredScopes: [FULFILLMENT_SCOPE],
+        },
+      );
     },
   };
 }
