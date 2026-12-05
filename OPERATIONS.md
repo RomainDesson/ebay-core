@@ -117,9 +117,10 @@ La CI publie l'image sur GHCR à chaque push sur `main`, une fois tous les jobs 
    sudo mkdir -p /mnt/ebay-core
    echo '/dev/disk/by-id/scsi-0HC_Volume_<id> /mnt/ebay-core ext4 discard,nofail,defaults 0 0' | sudo tee -a /etc/fstab
    sudo systemctl daemon-reload && sudo mount -a && findmnt /mnt/ebay-core
-   sudo mkdir -p /mnt/ebay-core/postgres /mnt/ebay-core/backups && sudo chmod 700 /mnt/ebay-core/backups
+   sudo mkdir -p /mnt/ebay-core/postgres /mnt/ebay-core/backups
+   sudo chown deploy:deploy /mnt/ebay-core/backups && sudo chmod 700 /mnt/ebay-core/backups
    ```
-   Si le volume n'est pas monté, `postgres` et `backups` n'existent pas : Postgres refuse de démarrer et la sauvegarde échoue, au lieu d'écrire sur le disque système.
+   `backups` appartient à `deploy` : sauvegarde, contrôle et restauration tournent sous `deploy`, sans `sudo` (le service systemd aussi : `User=deploy`). `postgres` est repris par le conteneur. Si le volume n'est pas monté, `postgres` et `backups` n'existent pas : Postgres refuse de démarrer et la sauvegarde échoue, au lieu d'écrire sur le disque système.
 4. **Docker** (dépôt officiel), puis l'utilisateur dans le groupe `docker` (équivaut à root : réservé à `deploy`).
    ```bash
    sudo install -m 0755 -d /etc/apt/keyrings
@@ -164,7 +165,14 @@ La CI publie l'image sur GHCR à chaque push sur `main`, une fois tous les jobs 
    sudo tailscale funnel --bg --set-path /auth/ebay/callback http://127.0.0.1:3000/auth/ebay/callback
    tailscale funnel status
    ```
-   Vérifier depuis Internet (hors tailnet, ex. téléphone en 4G) : `https://<hote>/auth/ebay/callback` répond la page d'erreur de la gateway (pas de `state`), `https://<hote>/health` répond 404 et `https://<hote>:8443/health` ne répond pas. Depuis le tailnet : `https://<hote>:8443/health` → 200, et le test de fumée en lecture seule depuis le poste de dev :
+
+   **Ne jamais lancer `tailscale funnel` sur le port 8443** (ni monter `/` sur le 443) : l'API entière deviendrait publique, protégée par la seule clé. `tailscale funnel status` doit montrer le port 443 avec le seul chemin `/auth/ebay/callback` en Funnel, et le 8443 en tailnet seulement.
+
+   **Contrôles à faire sur le serveur réel** (non couverts par la CI) :
+   - Funnel, depuis Internet (hors tailnet, ex. téléphone en 4G) : `https://<hote>/auth/ebay/callback` répond la page d'erreur de la gateway (pas de `state`) ; `https://<hote>/health`, `https://<hote>/accounts` et `https://<hote>/` répondent 404 (page de Tailscale, pas de la gateway) ; `https://<hote>:8443/health` ne répond pas.
+   - `TRUST_PROXY=1` : depuis le téléphone (hors tailnet), ouvrir `https://<hote>/auth/ebay/callback` plus de 20 fois (`RATE_LIMIT_PUBLIC_MAX`) jusqu'à recevoir 429. Puis, depuis le poste de dev (tailnet), `https://<hote>:8443/auth/ebay/callback` répond encore la page d'erreur, pas 429 : la limite voit bien deux IP différentes. Si les deux répondent 429, la gateway ne voit que l'IP du proxy : revoir `TRUST_PROXY`. Attendre 15 min (fenêtre de la limite) avant la suite.
+
+   Depuis le tailnet : `https://<hote>:8443/health` → 200, et le test de fumée en lecture seule depuis le poste de dev :
    ```bash
    SMOKE_URL=https://<hote>:8443 SMOKE_API_KEY=<clé> npm run test:smoke
    ```
@@ -173,7 +181,9 @@ La CI publie l'image sur GHCR à chaque push sur `main`, une fois tous les jobs 
     ```bash
     sudo cp /opt/ebay-core/ebay-core-backup.{service,timer} /etc/systemd/system/
     sudo systemctl daemon-reload && sudo systemctl enable --now ebay-core-backup.timer
-    sudo systemctl start ebay-core-backup.service && journalctl -u ebay-core-backup -n 5
+    sudo systemctl start ebay-core-backup.service && sudo journalctl -u ebay-core-backup -n 5
+    ls -l /mnt/ebay-core/backups      # dump au nom de deploy, mode 600
+    /opt/ebay-core/backup.sh          # à la main, sans sudo
     /opt/ebay-core/restore-check.sh   # restaure la dernière sauvegarde dans une base jetable, puis la supprime
     ```
 
@@ -182,9 +192,9 @@ La CI publie l'image sur GHCR à chaque push sur `main`, une fois tous les jobs 
 Depuis `/opt/ebay-core`, avec `C="docker compose --env-file .env.production"`.
 
 - **Mettre à jour** (nouvelle image publiée par `main`) : `$C pull && $C up -d --wait`, puis `docker image prune -f`. Les migrations s'appliquent au démarrage. Faire une sauvegarde avant (`./backup.sh`).
-- **Revenir à une version** : ajouter `EBAY_CORE_TAG=<sha du commit>` dans `.env.production`, puis `$C up -d --wait` (retirer la ligne pour revenir à `main`). Les migrations ne se défont pas : si la version cible est antérieure à une migration, restaurer la sauvegarde faite avant la mise à jour.
+- **Revenir à une version** : ajouter `EBAY_CORE_TAG=<sha du commit>` dans `.env.production`, puis `$C up -d --wait` (retirer la ligne pour revenir à `main`). Un tag peut être repoussé ; un digest, non. En production (#38), épingler l'image par digest : relever `docker image inspect --format '{{index .RepoDigests 0}}' ghcr.io/romaindesson/ebay-core:<sha>` puis mettre `EBAY_CORE_TAG=<sha>@sha256:<digest>` (Docker utilise alors le digest et ignore le tag). Les migrations ne se défont pas : si la version cible est antérieure à une migration, restaurer la sauvegarde faite avant la mise à jour.
 - **Mettre à jour les fichiers de `deploy/vps/`** : les retélécharger comme à l'étape 6 (et recopier les unités systemd si elles ont changé).
-- **Logs** : `$C logs -f app` (JSON, 3 × 10 Mo gardés par conteneur). Sauvegardes : `systemctl list-timers ebay-core-backup.timer` et `journalctl -u ebay-core-backup`.
+- **Logs** : `$C logs -f app` (JSON, 3 × 10 Mo gardés par conteneur). Sauvegardes : `systemctl list-timers ebay-core-backup.timer` et `sudo journalctl -u ebay-core-backup`.
 - **Restaurer en place** : `$C stop app`, puis `$C exec -T postgres pg_restore -U ebay -d ebay_core --clean --if-exists --no-owner < /mnt/ebay-core/backups/<fichier>.dump`, puis `$C up -d --wait` et vérifier `GET /accounts`. Toujours `./restore-check.sh <fichier>` d'abord.
 - **Limites mémoire** : app 384 Mo (tas Node 192 Mo), Postgres 256 Mo (`shared_buffers` 64 Mo, 20 connexions), 2 Go de swap. `docker stats --no-stream` pour surveiller.
 - Les sauvegardes sont sur le même volume que la base : elles protègent d'une erreur ou d'une corruption, pas de la perte du volume. Une copie hors du serveur viendra avec la production (#38).

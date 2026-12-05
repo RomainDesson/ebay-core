@@ -139,7 +139,10 @@ jobs:
           EBAY_CORE_TAG: ci
           EBAY_CORE_DATA_DIR: ${{ runner.temp }}/vps-data
         run: |
+          # Same layout as OPERATIONS.md: backups owned by the (non-root) user that runs the scripts, mode 700.
           mkdir -p "$EBAY_CORE_DATA_DIR/postgres" "$EBAY_CORE_DATA_DIR/backups"
+          chmod 700 "$EBAY_CORE_DATA_DIR/backups"
+          test "$(id -u)" != 0
           # Throwaway values of the job, not secrets.
           printf '%s\n' EBAY_SANDBOX=true EBAY_APP_ID=ci EBAY_CERT_ID=ci EBAY_DEV_ID=ci EBAY_RUNAME=ci \
             GATEWAY_API_KEY=ci-gateway-api-key-0123456789abcdef \
@@ -153,6 +156,7 @@ jobs:
             -H 'content-type: application/json' -d '{"label":"ci"}' 127.0.0.1:3000/accounts > /dev/null
           for i in 1 2 3; do BACKUP_KEEP=2 ./backup.sh; sleep 1; done
           test "$(ls "$EBAY_CORE_DATA_DIR"/backups/ebay_core-*.dump | wc -l)" = 2
+          for f in "$EBAY_CORE_DATA_DIR"/backups/ebay_core-*.dump; do test "$(stat -c '%U %a' "$f")" = "$(id -un) 600"; done
           ./restore-check.sh | tee restore.log
           grep -q 'accounts: 1,' restore.log
           $C down
