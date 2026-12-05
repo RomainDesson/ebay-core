@@ -10,6 +10,7 @@ export type ErrorCode =
   | 'EBAY_RATE_LIMIT'
   | 'EBAY_API_ERROR'
   | 'LISTING_ENDED'
+  | 'ORDER_NOT_SHIPPABLE'
   | 'VALIDATION_ERROR'
   | 'NOT_FOUND'
   | 'RATE_LIMITED'

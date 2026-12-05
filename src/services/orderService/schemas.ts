@@ -15,3 +15,19 @@ export const listOrdersQuerySchema = paginationSchema.extend({
  * anything else is NOT_FOUND without calling eBay.
  */
 export const orderIdSchema = z.string().regex(/^(\d{2}-\d{5}-\d{5}|\d{9,19}-\d{1,19})$/);
+
+/**
+ * Shipping a whole order: `carrier` is eBay's shippingCarrierCode (eBay validates the code
+ * itself: no closed list here), `shippedAt` an ISO 8601 UTC date not in the future.
+ */
+export const shipOrderSchema = z.strictObject({
+  carrier: z.string().regex(/^[A-Za-z0-9_-]{1,50}$/),
+  trackingNumber: z.string().regex(/^[A-Za-z0-9]{1,50}$/),
+  shippedAt: z.iso
+    .datetime()
+    .refine(
+      (shippedAt) => Date.parse(shippedAt) <= Date.now(),
+      'shippedAt must not be in the future',
+    )
+    .optional(),
+});

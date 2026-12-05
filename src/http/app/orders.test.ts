@@ -184,7 +184,7 @@ const setup = (account: Account | null) => {
     get: jest.fn().mockResolvedValue(account),
     markNeedsReauth: jest.fn(),
   } as unknown as jest.Mocked<AccountStore>;
-  const tokenStore: TokenStore = {
+  const tokenStore: jest.Mocked<TokenStore> = {
     get: jest.fn().mockResolvedValue({
       accessToken: 'access-token',
       accessTokenExpiresAt: new Date(Date.now() + 60 * 60 * 1000),
@@ -223,7 +223,7 @@ const setup = (account: Account | null) => {
     logSerializer: toLogSafe,
     logger: testLogger.logger,
   });
-  return { app, ebayRequest, testLogger };
+  return { app, ebayRequest, testLogger, tokenStore };
 };
 
 /** Consumer-facing page of orders: GET /accounts/:id/orders. */
@@ -746,6 +746,358 @@ describe('GET /accounts/:id/orders/:orderId', () => {
       expect(page.testLogger.lines().filter((line) => line.level === 50)).toHaveLength(1);
       const output = page.testLogger.text();
       for (const value of ['Marie Martin', '3 avenue Foch', 'Jean Dupont', '12 rue des Lilas']) {
+        expect(output).not.toContain(value);
+      }
+    });
+  });
+});
+
+const SHIPPING_URL = `https://api.sandbox.ebay.com/sell/fulfillment/v1/order/${ORDER_ID}/shipping_fulfillment`;
+const SHIPMENT = { carrier: 'COLISSIMO', trackingNumber: '6A12345678901' };
+
+type LineStatus = 'NOT_STARTED' | 'FULFILLED';
+
+/** Raw eBay order with one line per entry of `lines`, `L1`, `L2`… (quantity = line number). */
+const shippableOrder = (
+  lines: LineStatus[],
+  status: { fulfillment: string; cancelState?: string },
+) => {
+  const base = ebayOrderDetail();
+  return {
+    ...base,
+    orderFulfillmentStatus: status.fulfillment,
+    cancelStatus: { cancelState: status.cancelState ?? 'NONE_REQUESTED' },
+    lineItems: lines.map((lineItemFulfillmentStatus, i) => ({
+      ...base.lineItems[0],
+      lineItemId: `L${i + 1}`,
+      lineItemFulfillmentStatus,
+      legacyItemId: `11055321234${i + 1}`,
+      title: `Lamp ${i + 1}`,
+      sku: `LAMP-${i + 1}`,
+      quantity: i + 1,
+      lineItemCost: { value: `${i + 1}2.50`, currency: 'EUR' },
+    })),
+  };
+};
+
+const TO_SHIP = shippableOrder(['NOT_STARTED', 'NOT_STARTED'], { fulfillment: 'NOT_STARTED' });
+const SHIPPED = shippableOrder(['FULFILLED', 'FULFILLED'], { fulfillment: 'FULFILLED' });
+
+// What the gateway answers once shipped: the Order format, no shipTo, no personal data.
+const shippedOrderFormat = () => {
+  const { shipTo: _shipTo, ...rest } = orderDetails();
+  return {
+    ...rest,
+    status: 'SHIPPED',
+    items: [
+      {
+        listingId: '110553212341',
+        title: 'Lamp 1',
+        sku: 'LAMP-1',
+        quantity: 1,
+        lineTotal: { amount: '12.50', currency: 'EUR' },
+      },
+      {
+        listingId: '110553212342',
+        title: 'Lamp 2',
+        sku: 'LAMP-2',
+        quantity: 2,
+        lineTotal: { amount: '22.50', currency: 'EUR' },
+      },
+    ],
+  };
+};
+
+/** Consumer-facing shipment declaration: POST /accounts/:id/orders/:orderId/shipping. */
+class ShippingPage {
+  readonly ebayRequest: ReturnType<typeof setup>['ebayRequest'];
+  readonly testLogger: ReturnType<typeof setup>['testLogger'];
+  private readonly app: ReturnType<typeof setup>['app'];
+  private readonly tokenStore: ReturnType<typeof setup>['tokenStore'];
+
+  constructor(account: Account | null = connectedAccount()) {
+    const { app, ebayRequest, testLogger, tokenStore } = setup(account);
+    this.app = app;
+    this.ebayRequest = ebayRequest;
+    this.testLogger = testLogger;
+    this.tokenStore = tokenStore;
+  }
+
+  /** The seller is `seller_shop`; eBay answers the order `reads` in turn (the last repeats), then accepts the write. */
+  ebayAnswers(reads: unknown[]) {
+    let read = 0;
+    this.ebayRequest.get.mockImplementation(async (url: string) => {
+      if (url === IDENTITY_URL) return { data: { userId: 'ebay-user-1', username: SELLER } };
+      return { data: reads[Math.min(read++, reads.length - 1)] };
+    });
+    this.ebayRequest.post.mockResolvedValue({ data: { fulfillmentId: 'F1' } });
+  }
+
+  /** The token endpoint answers a refresh with a new access token. */
+  refreshSucceeds() {
+    this.tokenStore.replace.mockResolvedValue(true);
+    this.ebayRequest.postForm.mockResolvedValue({
+      data: { access_token: 'new-access', expires_in: 7200, token_type: 'User Access Token' },
+    });
+  }
+
+  /** POST /accounts/:id/orders/:orderId/shipping; no body at all when `body` is null. */
+  ship(body: unknown = SHIPMENT, orderId = ORDER_ID, id = ACCOUNT_ID) {
+    const call = request(this.app).post(`/accounts/${id}/orders/${orderId}/shipping`).set(AUTH);
+    return body === null ? call : call.send(body as object);
+  }
+
+  /** Writes sent to eBay so far, with the body parsed. */
+  get writes(): { url: string; body: Record<string, unknown> }[] {
+    return this.ebayRequest.post.mock.calls.map(([url, body]) => ({
+      url,
+      body: (typeof body === 'string' ? JSON.parse(body) : body) as Record<string, unknown>,
+    }));
+  }
+}
+
+describe('POST /accounts/:id/orders/:orderId/shipping', () => {
+  describe('order to ship', () => {
+    it('should answer 200 with the order read again in the Order format, SHIPPED, without shipTo', async () => {
+      // Given
+      const page = new ShippingPage();
+      page.ebayAnswers([TO_SHIP, SHIPPED]);
+
+      // When
+      const res = await page.ship();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual(shippedOrderFormat());
+    });
+
+    it('should send both lines, the carrier, the tracking number and the date in one createShippingFulfillment', async () => {
+      // Given
+      const page = new ShippingPage();
+      page.ebayAnswers([TO_SHIP, SHIPPED]);
+
+      // When
+      await page.ship({ ...SHIPMENT, shippedAt: '2026-12-05T10:00:00Z' });
+
+      // Then
+      expect(page.writes).toHaveLength(1);
+      expect(page.writes[0].url).toBe(SHIPPING_URL);
+      expect(page.writes[0].body).toEqual({
+        lineItems: [
+          { lineItemId: 'L1', quantity: 1 },
+          { lineItemId: 'L2', quantity: 2 },
+        ],
+        shippedDate: expect.stringMatching(/^2026-12-05T10:00:00(\.000)?Z$/),
+        shippingCarrierCode: 'COLISSIMO',
+        trackingNumber: '6A12345678901',
+      });
+    });
+
+    it('should ship now when shippedAt is omitted', async () => {
+      // Given
+      const page = new ShippingPage();
+      page.ebayAnswers([TO_SHIP, SHIPPED]);
+      const before = Date.now();
+
+      // When
+      await page.ship();
+
+      // Then
+      const shippedDate = new Date(page.writes[0].body.shippedDate as string).getTime();
+      expect(shippedDate).toBeGreaterThanOrEqual(before - 1000);
+      expect(shippedDate).toBeLessThanOrEqual(Date.now() + 1000);
+    });
+  });
+
+  describe('partially shipped order', () => {
+    it('should send only the lines not yet fulfilled', async () => {
+      // Given
+      const page = new ShippingPage();
+      const partial = shippableOrder(['FULFILLED', 'NOT_STARTED'], { fulfillment: 'IN_PROGRESS' });
+      page.ebayAnswers([partial, SHIPPED]);
+
+      // When
+      const res = await page.ship();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(page.writes).toHaveLength(1);
+      expect(page.writes[0].body.lineItems).toEqual([{ lineItemId: 'L2', quantity: 2 }]);
+    });
+  });
+
+  describe('order not shippable', () => {
+    it.each([
+      ['shipped', SHIPPED],
+      [
+        'cancelled',
+        shippableOrder(['NOT_STARTED'], { fulfillment: 'NOT_STARTED', cancelState: 'CANCELED' }),
+      ],
+    ])(
+      'should answer 409 ORDER_NOT_SHIPPABLE, without writing, for a %s order',
+      async (_label, raw) => {
+        // Given
+        const page = new ShippingPage();
+        page.ebayAnswers([raw]);
+
+        // When
+        const res = await page.ship();
+
+        // Then
+        expect(res.status).toBe(409);
+        expect(res.body.error.code).toBe('ORDER_NOT_SHIPPABLE');
+        expect(page.ebayRequest.post).not.toHaveBeenCalled();
+      },
+    );
+  });
+
+  describe('order not found', () => {
+    it('should answer 404 NOT_FOUND, without writing, when eBay does not know the order', async () => {
+      // Given
+      const page = new ShippingPage();
+      page.ebayRequest.get.mockRejectedValue(httpError(404));
+
+      // When
+      const res = await page.ship();
+
+      // Then
+      expect(res.status).toBe(404);
+      expect(res.body.error.code).toBe('NOT_FOUND');
+      expect(page.ebayRequest.post).not.toHaveBeenCalled();
+    });
+
+    it('should answer 404 NOT_FOUND, without writing, when the order belongs to another seller', async () => {
+      // Given
+      const page = new ShippingPage();
+      page.ebayAnswers([{ ...TO_SHIP, sellerId: 'someone_else' }]);
+
+      // When
+      const res = await page.ship();
+
+      // Then
+      expect(res.status).toBe(404);
+      expect(res.body.error.code).toBe('NOT_FOUND');
+      expect(page.ebayRequest.post).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['a malformed order id', 'abc', ACCOUNT_ID],
+      ['a non-UUID account id', ORDER_ID, 'not-a-uuid'],
+    ])('should answer 404 NOT_FOUND for %s, without calling eBay', async (_label, orderId, id) => {
+      // Given
+      const page = new ShippingPage();
+
+      // When
+      const res = await page.ship(SHIPMENT, orderId, id);
+
+      // Then
+      expect(res.status).toBe(404);
+      expect(res.body.error.code).toBe('NOT_FOUND');
+      expect(page.ebayRequest.get).not.toHaveBeenCalled();
+      expect(page.ebayRequest.post).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('invalid body', () => {
+    it.each([
+      ['an empty body', null],
+      ['an empty object', {}],
+      ['an empty carrier', { ...SHIPMENT, carrier: '' }],
+      ['a carrier with a forbidden character', { ...SHIPMENT, carrier: 'COLIS SIMO' }],
+      ['a carrier longer than 50 characters', { ...SHIPMENT, carrier: 'A'.repeat(51) }],
+      ['no carrier', { trackingNumber: SHIPMENT.trackingNumber }],
+      ['an empty tracking number', { ...SHIPMENT, trackingNumber: '' }],
+      ['a tracking number with a forbidden character', { ...SHIPMENT, trackingNumber: '6A-123' }],
+      [
+        'a tracking number longer than 50 characters',
+        { ...SHIPMENT, trackingNumber: '1'.repeat(51) },
+      ],
+      ['no tracking number', { carrier: SHIPMENT.carrier }],
+      ['an invalid shippedAt', { ...SHIPMENT, shippedAt: 'hier' }],
+      ['a future shippedAt', { ...SHIPMENT, shippedAt: '2999-01-01T00:00:00Z' }],
+      ['a shippedAt that is not UTC', { ...SHIPMENT, shippedAt: '2026-12-05T10:00:00+02:00' }],
+      ['an unknown field', { ...SHIPMENT, note: 'x' }],
+    ])('should answer 400 VALIDATION_ERROR for %s, without calling eBay', async (_label, body) => {
+      // Given
+      const page = new ShippingPage();
+
+      // When
+      const res = await page.ship(body);
+
+      // Then
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe('VALIDATION_ERROR');
+      expect(page.ebayRequest.get).not.toHaveBeenCalled();
+      expect(page.ebayRequest.post).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('write replay rule', () => {
+    it('should refresh once and answer 502 EBAY_AUTH_EXPIRED after a single write when eBay answers 401', async () => {
+      // Given
+      const page = new ShippingPage();
+      page.ebayAnswers([TO_SHIP]);
+      page.ebayRequest.post.mockRejectedValue(httpError(401));
+      page.refreshSucceeds();
+
+      // When
+      const res = await page.ship();
+
+      // Then
+      expect(res.status).toBe(502);
+      expect(res.body.error.code).toBe('EBAY_AUTH_EXPIRED');
+      expect(page.ebayRequest.post).toHaveBeenCalledTimes(1);
+      expect(page.ebayRequest.postForm).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('scopes', () => {
+    it('should answer 409 EBAY_AUTH_REQUIRED, without calling eBay, when the account lacks the fulfillment scope', async () => {
+      // Given
+      const page = new ShippingPage(connectedAccount('CONNECTED', ['scope/a']));
+      page.ebayAnswers([TO_SHIP, SHIPPED]);
+
+      // When
+      const res = await page.ship();
+
+      // Then
+      expect(res.status).toBe(409);
+      expect(res.body.error.code).toBe('EBAY_AUTH_REQUIRED');
+      expect(page.ebayRequest.get).not.toHaveBeenCalled();
+      expect(page.ebayRequest.post).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('personal data', () => {
+    it('should not expose the buyer name nor any address in the 200 body', async () => {
+      // Given
+      const page = new ShippingPage();
+      page.ebayAnswers([TO_SHIP, SHIPPED]);
+
+      // When
+      const res = await page.ship();
+
+      // Then
+      expect(res.status).toBe(200);
+      for (const value of ['Marie Martin', '3 avenue Foch', ...PERSONAL]) {
+        expect(res.text).not.toContain(value);
+      }
+    });
+
+    it('should log neither the buyer name nor the address when the write fails with a 5xx', async () => {
+      // Given
+      const page = new ShippingPage();
+      page.ebayAnswers([TO_SHIP]);
+      page.ebayRequest.post.mockRejectedValue(httpError(500, TO_SHIP));
+
+      // When
+      const res = await page.ship();
+
+      // Then
+      expect(res.status).toBe(502);
+      expect(res.body.error.code).toBe('EBAY_API_ERROR');
+      const output = page.testLogger.text();
+      for (const value of ['Marie Martin', '3 avenue Foch', ...PERSONAL]) {
         expect(output).not.toContain(value);
       }
     });

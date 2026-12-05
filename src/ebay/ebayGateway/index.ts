@@ -12,16 +12,20 @@ import {
   reviseInventoryStatus,
 } from '../ebayListings';
 import {
+  createShippingFulfillment,
+  fetchLinesToShip,
   fetchOrder,
+  fetchOrderSummary,
   fetchOrders,
   type Order,
   type OrderDetails,
   type OrderQuery,
+  type Shipment,
 } from '../ebayOrders';
 import { FULFILLMENT_SCOPE, INVENTORY_READ_SCOPE, INVENTORY_SCOPE } from '../scopes';
 
 export type { Listing } from '../ebayListings';
-export type { Order, OrderDetails, OrderQuery } from '../ebayOrders';
+export type { Order, OrderDetails, OrderQuery, Shipment } from '../ebayOrders';
 
 /** Identity of the seller behind an account, in the gateway's own format. */
 export interface SellerIdentity {
@@ -56,6 +60,11 @@ export interface EbayGateway {
   listOrders(accountId: string, query: OrderQuery): Promise<{ items: Order[]; total: number }>;
   /** An order of the account's seller, with its shipping address; NOT_FOUND when unknown. */
   getOrder(accountId: string, orderId: string): Promise<OrderDetails>;
+  /**
+   * Ships every line of an order of the account's seller not shipped yet, then reads it again
+   * (without address). NOT_FOUND / ORDER_NOT_SHIPPABLE before any write; never replayed.
+   */
+  shipOrder(accountId: string, orderId: string, shipment: Shipment): Promise<Order>;
 }
 
 export interface EbayGatewayDependencies {
@@ -144,6 +153,26 @@ export function createEbayGateway({ clients }: EbayGatewayDependencies): EbayGat
         {
           requiredScopes: [FULFILLMENT_SCOPE],
         },
+      );
+    },
+
+    async shipOrder(accountId, orderId, shipment) {
+      const scopes = { requiredScopes: [FULFILLMENT_SCOPE] };
+      const lines = await clients.withAccount(
+        accountId,
+        (client) => fetchLinesToShip(client, orderId, sellerUsernameOf(client)),
+        scopes,
+      );
+      await clients.withAccount(
+        accountId,
+        (client) => createShippingFulfillment(client, orderId, lines, shipment),
+        { ...scopes, write: true },
+      );
+      // The shipment exists from here: if this read fails, the client gets an error anyway.
+      return clients.withAccount(
+        accountId,
+        (client) => fetchOrderSummary(client, orderId, sellerUsernameOf(client)),
+        scopes,
       );
     },
   };
