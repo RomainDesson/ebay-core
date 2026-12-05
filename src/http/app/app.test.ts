@@ -96,6 +96,15 @@ describe('createApp', () => {
     });
   });
 
+  describe('HEAD /health', () => {
+    it('should return 200 with no body', async () => {
+      const res = await request(makeApp()).head('/health');
+
+      expect(res.status).toBe(200);
+      expect(res.text ?? '').toBe('');
+    });
+  });
+
   describe('POST /accounts', () => {
     it('should create the account and return it with its authorization URL', async () => {
       const accountService = makeAccountService();
@@ -712,6 +721,22 @@ describe('createApp', () => {
       expect(res.status).toBe(200);
     });
 
+    it('should serve HEAD /health without a key', async () => {
+      const res = await request(makeApp()).head('/health');
+
+      expect(res.status).toBe(200);
+    });
+
+    it.each([
+      ['GET /health/', () => request(makeApp()).get('/health/')],
+      ['GET /Health', () => request(makeApp()).get('/Health')],
+      ['POST /health', () => request(makeApp()).post('/health')],
+    ])('should keep %s protected without a key', async (_name, call) => {
+      const res = await call();
+
+      expect(res.status).toBe(401);
+    });
+
     it('should serve GET /auth/ebay/callback without a key', async () => {
       const res = await request(makeApp()).get('/auth/ebay/callback?code=xyz');
 
@@ -762,6 +787,7 @@ describe('createApp', () => {
     it('should export exactly the public routes', () => {
       expect(PUBLIC_ROUTES).toEqual([
         { method: 'GET', path: '/health' },
+        { method: 'HEAD', path: '/health' },
         { method: 'GET', path: '/auth/ebay/callback' },
       ]);
     });
@@ -776,8 +802,8 @@ describe('createApp', () => {
     it('should answer 429 RATE_LIMITED in the unified format on a public route over publicMax', async () => {
       const app = limited({ publicMax: 1 });
 
-      const first = await request(app).get('/health');
-      const second = await request(app).get('/health');
+      const first = await request(app).get('/auth/ebay/callback?code=xyz&state=st');
+      const second = await request(app).get('/auth/ebay/callback?code=xyz&state=st');
 
       expect(first.status).toBe(200);
       expect(second.status).toBe(429);
@@ -802,8 +828,8 @@ describe('createApp', () => {
       const first = limited({ publicMax: 1 });
       const second = limited({ publicMax: 1 });
 
-      await request(first).get('/health');
-      const res = await request(second).get('/health');
+      await request(first).get('/auth/ebay/callback?code=xyz&state=st');
+      const res = await request(second).get('/auth/ebay/callback?code=xyz&state=st');
 
       expect(res.status).toBe(200);
     });
@@ -846,7 +872,7 @@ describe('createApp', () => {
 
       await request(app).get('/accounts').set(AUTH);
       await request(app).get('/accounts').set(AUTH);
-      const res = await request(app).get('/health');
+      const res = await request(app).get('/auth/ebay/callback?code=xyz&state=st');
 
       expect(res.status).toBe(200);
     });
@@ -854,9 +880,15 @@ describe('createApp', () => {
     it('should use X-Forwarded-For to tell clients apart behind a proxy', async () => {
       const app = limited({ publicMax: 1 }, 1);
 
-      const a1 = await request(app).get('/health').set('X-Forwarded-For', '203.0.113.1');
-      const a2 = await request(app).get('/health').set('X-Forwarded-For', '203.0.113.1');
-      const b = await request(app).get('/health').set('X-Forwarded-For', '203.0.113.2');
+      const a1 = await request(app)
+        .get('/auth/ebay/callback?code=xyz&state=st')
+        .set('X-Forwarded-For', '203.0.113.1');
+      const a2 = await request(app)
+        .get('/auth/ebay/callback?code=xyz&state=st')
+        .set('X-Forwarded-For', '203.0.113.1');
+      const b = await request(app)
+        .get('/auth/ebay/callback?code=xyz&state=st')
+        .set('X-Forwarded-For', '203.0.113.2');
 
       expect([a1.status, a2.status, b.status]).toEqual([200, 429, 200]);
     });
@@ -864,10 +896,57 @@ describe('createApp', () => {
     it('should ignore X-Forwarded-For when trustProxy is 0', async () => {
       const app = limited({ publicMax: 1 }, 0);
 
-      await request(app).get('/health').set('X-Forwarded-For', '203.0.113.1');
-      const res = await request(app).get('/health').set('X-Forwarded-For', '203.0.113.2');
+      await request(app)
+        .get('/auth/ebay/callback?code=xyz&state=st')
+        .set('X-Forwarded-For', '203.0.113.1');
+      const res = await request(app)
+        .get('/auth/ebay/callback?code=xyz&state=st')
+        .set('X-Forwarded-For', '203.0.113.2');
 
       expect(res.status).toBe(429);
+    });
+
+    it('should not count /health in the public rate limit, whatever the number of calls', async () => {
+      // Given
+      const app = limited({ publicMax: 1 });
+
+      // When
+      const statuses = [];
+      for (let i = 0; i < 5; i++) {
+        statuses.push((await request(app).get('/health')).status);
+      }
+
+      // Then
+      expect(statuses).toEqual([200, 200, 200, 200, 200]);
+    });
+
+    it('should not count HEAD /health in the public rate limit', async () => {
+      // Given
+      const app = limited({ publicMax: 1 });
+
+      // When
+      const statuses = [];
+      for (let i = 0; i < 3; i++) {
+        statuses.push((await request(app).head('/health')).status);
+      }
+
+      // Then
+      expect(statuses).toEqual([200, 200, 200]);
+    });
+
+    it('should not consume the public counter of the other public routes with /health', async () => {
+      // Given
+      const app = limited({ publicMax: 1 });
+
+      // When
+      await request(app).get('/health');
+      await request(app).head('/health');
+      const first = await request(app).get('/auth/ebay/callback?code=xyz&state=st');
+      const second = await request(app).get('/auth/ebay/callback?code=xyz&state=st');
+
+      // Then
+      expect(first.status).toBe(200);
+      expect(second.status).toBe(429);
     });
   });
 

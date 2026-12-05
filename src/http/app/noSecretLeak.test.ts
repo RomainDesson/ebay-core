@@ -588,6 +588,18 @@ describe('no secret in any response of any route', () => {
     assertNoLeak(res);
   });
 
+  it('should answer HEAD /health without the key and leak nothing', async () => {
+    // Given
+    const { app } = makeStack();
+
+    // When
+    const res = await request(app).head('/health');
+
+    // Then
+    expect(res.status).toBe(200);
+    assertNoLeak(res);
+  });
+
   it('should answer POST /accounts with the account summary and the authorization URL', async () => {
     // Given
     const { app } = makeStack();
