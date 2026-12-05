@@ -8,7 +8,14 @@ cleanupOnSignals();
 let code = 1;
 try {
   const databaseUrl = await startDatabase('integration', process.env.INTEGRATION_DATABASE_URL);
-  const env = { ...process.env, DATABASE_URL: databaseUrl, INTEGRATION_DATABASE_URL: databaseUrl };
+  // Our own container is disposable by construction; an external database must opt in itself.
+  const allowWipe = process.env.INTEGRATION_DATABASE_URL ? process.env.INTEGRATION_ALLOW_WIPE : '1';
+  const env = {
+    ...process.env,
+    DATABASE_URL: databaseUrl,
+    INTEGRATION_DATABASE_URL: databaseUrl,
+    INTEGRATION_ALLOW_WIPE: allowWipe,
+  };
 
   const migrate = spawnSync('npx', ['prisma', 'migrate', 'deploy'], { env, encoding: 'utf8' });
   if (migrate.status !== 0) {

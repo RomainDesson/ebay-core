@@ -12,7 +12,16 @@ import { createPrismaClient } from './prismaClient';
 import { PrismaTokenStore } from './prismaTokenStore';
 import { type AccountTokens, UnreadableTokenError } from './tokenStore';
 
+const { assertDisposableDatabase } = require('../../scripts/lib/disposableDatabase.cjs') as {
+  assertDisposableDatabase: (
+    databaseUrl: string | undefined,
+    allowWipe: string | undefined,
+  ) => void;
+};
+
 const databaseUrl = process.env.INTEGRATION_DATABASE_URL;
+// Refuse any non-disposable database before a Prisma client exists (the tests wipe accounts).
+assertDisposableDatabase(databaseUrl, process.env.INTEGRATION_ALLOW_WIPE);
 if (!databaseUrl)
   throw new Error('INTEGRATION_DATABASE_URL is not set: run `npm run test:integration`');
 
@@ -362,10 +371,18 @@ describe('store on Postgres', () => {
         // When
         const tokensOne = await restarted.tokens.get(one.id);
         const tokensTwo = await restarted.tokens.get(two.id);
+        const accountOne = await restarted.accounts.get(one.id);
+        const accountTwo = await restarted.accounts.get(two.id);
 
         // Then
         expect(tokensOne).toEqual(tokensOf('one'));
         expect(tokensTwo).toEqual(tokensOf('two'));
+        expect(accountOne).toEqual(
+          expect.objectContaining({ status: 'CONNECTED', ebayUserId: 'seller-1', scopes: SCOPES }),
+        );
+        expect(accountTwo).toEqual(
+          expect.objectContaining({ status: 'CONNECTED', ebayUserId: 'seller-2', scopes: SCOPES }),
+        );
       } finally {
         await restarted.prisma.$disconnect();
       }

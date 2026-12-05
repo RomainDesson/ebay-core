@@ -4,6 +4,9 @@ import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
+import disposableDatabase from './disposableDatabase.cjs';
+
+const { assertDisposableDatabase } = disposableDatabase;
 
 const cleanups = [];
 let cleaned = false;
@@ -43,11 +46,15 @@ export const freePort = () =>
   });
 
 /**
- * URL of a throwaway Postgres: `existingUrl` when given (e.g. a CI service container, which must
- * be disposable), otherwise a Docker container on a free port, stopped at cleanup.
+ * URL of a throwaway Postgres: `existingUrl` when given (e.g. a CI service container), only if it
+ * passes the disposable-database guard (name ending with _test or _ci, INTEGRATION_ALLOW_WIPE=1);
+ * otherwise a Docker container on a free port, stopped at cleanup.
  */
 export async function startDatabase(label, existingUrl) {
-  if (existingUrl) return existingUrl;
+  if (existingUrl) {
+    assertDisposableDatabase(existingUrl, process.env.INTEGRATION_ALLOW_WIPE);
+    return existingUrl;
+  }
   const port = await freePort();
   const password = randomBytes(12).toString('hex');
   const name = `ebay-core-${label}-${process.pid}`;
@@ -55,7 +62,7 @@ export async function startDatabase(label, existingUrl) {
     'docker',
     ['run', '-d', '--rm', '--name', name, '-p', `127.0.0.1:${port}:5432`]
       .concat(['-e', 'POSTGRES_USER=throwaway', '-e', `POSTGRES_PASSWORD=${password}`])
-      .concat(['-e', 'POSTGRES_DB=throwaway', 'postgres:17-alpine']),
+      .concat(['-e', 'POSTGRES_DB=throwaway_test', 'postgres:17-alpine']),
     { encoding: 'utf8' },
   );
   if (run.status !== 0)
@@ -69,10 +76,10 @@ export async function startDatabase(label, existingUrl) {
       '-U',
       'throwaway',
       '-d',
-      'throwaway',
+      'throwaway_test',
     ]);
     if (ready.status === 0) {
-      return `postgresql://throwaway:${password}@127.0.0.1:${port}/throwaway`;
+      return `postgresql://throwaway:${password}@127.0.0.1:${port}/throwaway_test`;
     }
     await sleep(1000);
   }

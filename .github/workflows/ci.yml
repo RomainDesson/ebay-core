@@ -40,11 +40,11 @@ jobs:
           POSTGRES_USER: smoke
           # Throwaway database of the job, not a secret.
           POSTGRES_PASSWORD: smoke
-          POSTGRES_DB: smoke
+          POSTGRES_DB: smoke_ci
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U smoke -d smoke"
+          --health-cmd "pg_isready -U smoke -d smoke_ci"
           --health-interval 2s
           --health-timeout 5s
           --health-retries 15
@@ -58,7 +58,8 @@ jobs:
       - run: npm run build
       - run: npm run test:smoke
         env:
-          SMOKE_DATABASE_URL: postgresql://smoke:smoke@127.0.0.1:5432/smoke
+          SMOKE_DATABASE_URL: postgresql://smoke:smoke@127.0.0.1:5432/smoke_ci
+          INTEGRATION_ALLOW_WIPE: '1'
 
   integration:
     runs-on: ubuntu-latest
@@ -70,11 +71,11 @@ jobs:
           POSTGRES_USER: integration
           # Throwaway database of the job, not a secret.
           POSTGRES_PASSWORD: integration
-          POSTGRES_DB: integration
+          POSTGRES_DB: integration_ci
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U integration -d integration"
+          --health-cmd "pg_isready -U integration -d integration_ci"
           --health-interval 2s
           --health-timeout 5s
           --health-retries 15
@@ -87,4 +88,5 @@ jobs:
       - run: npm ci
       - run: npm run test:integration
         env:
-          INTEGRATION_DATABASE_URL: postgresql://integration:integration@127.0.0.1:5432/integration
+          INTEGRATION_DATABASE_URL: postgresql://integration:integration@127.0.0.1:5432/integration_ci
+          INTEGRATION_ALLOW_WIPE: '1'
