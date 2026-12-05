@@ -1,6 +1,6 @@
 import request from 'supertest';
 import type { AppConfig } from '../../config/env';
-import type { AccountServicePort, ListingServicePort } from '../routes/types';
+import type { AccountServicePort, ListingServicePort, OrderServicePort } from '../routes/types';
 import { createApp } from '.';
 
 const ORIGIN = 'https://app.example.com';
@@ -22,6 +22,8 @@ const makeListingService = (): jest.Mocked<ListingServicePort> => ({
   getListing: jest.fn(),
 });
 
+const makeOrderService = (): jest.Mocked<OrderServicePort> => ({ listOrders: jest.fn() });
+
 const makeApp = (accountService: AccountServicePort) => {
   const http: AppConfig['http'] = {
     apiKey: API_KEY,
@@ -29,7 +31,14 @@ const makeApp = (accountService: AccountServicePort) => {
     trustProxy: 0,
     corsOrigins: [ORIGIN],
   };
-  return createApp({ services: { accountService, listingService: makeListingService() }, http });
+  return createApp({
+    services: {
+      accountService,
+      listingService: makeListingService(),
+      orderService: makeOrderService(),
+    },
+    http,
+  });
 };
 
 const preflight = (app: ReturnType<typeof makeApp>, origin: string) =>

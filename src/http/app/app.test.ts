@@ -6,7 +6,7 @@ import { AppError } from '../../errors';
 import { AccountService } from '../../services/accountService';
 import { createOAuthStateSigner } from '../../services/oauthState';
 import type { AccountDetails, AccountStore } from '../../store/accountStore';
-import type { AccountServicePort, ListingServicePort } from '../routes/types';
+import type { AccountServicePort, ListingServicePort, OrderServicePort } from '../routes/types';
 import { createApp, PUBLIC_ROUTES } from '.';
 
 type HttpConfig = AppConfig['http'];
@@ -65,11 +65,16 @@ const makeListingService = (): jest.Mocked<ListingServicePort> => ({
   getListing: jest.fn(),
 });
 
+const makeOrderService = (): jest.Mocked<OrderServicePort> => ({
+  listOrders: jest.fn(),
+});
+
 const makeApp = (
   http: HttpConfig = HTTP,
   accountService: AccountServicePort = makeAccountService(),
   listingService: ListingServicePort = makeListingService(),
-) => createApp({ services: { accountService, listingService }, http });
+  orderService: OrderServicePort = makeOrderService(),
+) => createApp({ services: { accountService, listingService, orderService }, http });
 
 describe('createApp', () => {
   beforeEach(() => {
@@ -735,7 +740,11 @@ describe('createApp', () => {
 
     it('should use the key given to createApp', async () => {
       const app = createApp({
-        services: { accountService: makeAccountService(), listingService: makeListingService() },
+        services: {
+          accountService: makeAccountService(),
+          listingService: makeListingService(),
+          orderService: makeOrderService(),
+        },
         http: { ...HTTP, apiKey: 'z'.repeat(32) },
       });
 
@@ -924,7 +933,11 @@ describe('createApp', () => {
       const accountService = makeAccountService();
       accountService.listAccounts.mockRejectedValue(failure);
       const app = createApp({
-        services: { accountService, listingService: makeListingService() },
+        services: {
+          accountService,
+          listingService: makeListingService(),
+          orderService: makeOrderService(),
+        },
         http: HTTP,
         logSerializer,
       });

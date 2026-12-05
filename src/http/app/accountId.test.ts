@@ -4,6 +4,7 @@ import { createEbayClientFactory, createEbayGateway, type EbayHttpRequest } from
 import { AccountService } from '../../services/accountService';
 import { ListingService } from '../../services/listingService';
 import { createOAuthStateSigner } from '../../services/oauthState';
+import { OrderService } from '../../services/orderService';
 import type { Account, AccountStore } from '../../store/accountStore';
 import type { TokenStore } from '../../store/tokenStore';
 import { createApp } from '.';
@@ -78,6 +79,7 @@ class AccountsPage {
           marketplaceId: 'EBAY_FR',
         }),
         listingService: new ListingService({ ebay }),
+        orderService: new OrderService({ ebay }),
       },
       http: HTTP,
     });
@@ -99,6 +101,7 @@ describe('account id rule', () => {
     `/accounts/${PSEUDO_UUID}`,
     `/accounts/${PSEUDO_UUID}/me`,
     `/accounts/${PSEUDO_UUID}/listings`,
+    `/accounts/${PSEUDO_UUID}/orders`,
   ])('should answer 404 NOT_FOUND for GET %s, without any store read', async (path) => {
     // Given
     const page = new AccountsPage();
