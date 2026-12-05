@@ -3,6 +3,8 @@ import { AppError } from '../../errors';
 import { parseAccountId, parseWith } from '../../validation';
 import type { Page } from '../pagination';
 import {
+  END_REASONS,
+  endListingSchema,
   itemIdSchema,
   listListingsQuerySchema,
   MAX_PRICE,
@@ -11,7 +13,7 @@ import {
 } from './schemas';
 
 export interface ListingServiceDependencies {
-  ebay: Pick<EbayGateway, 'listActiveListings' | 'getListing' | 'reviseListing'>;
+  ebay: Pick<EbayGateway, 'listActiveListings' | 'getListing' | 'reviseListing' | 'endListing'>;
 }
 
 /** Listing use cases, per account; eBay is called on each request (no cache). */
@@ -39,10 +41,7 @@ export class ListingService {
     return this.deps.ebay.getListing(accountId, itemId);
   }
 
-  /**
-   * Changes the price and/or quantity available of a listing of the seller (one eBay write) and returns it read again. NOT_FOUND for a
-   * malformed id, VALIDATION_ERROR for an invalid body; no eBay call then.
-   */
+  /** Price and/or quantity in one eBay write, then read again; bad input fails before any call. */
   async updateListing(accountId: string, itemId: string, body: unknown): Promise<Listing> {
     parseAccountId(accountId);
     if (!itemIdSchema.safeParse(itemId).success) {
@@ -54,5 +53,19 @@ export class ListingService {
       `Invalid body: price (a decimal string above 0 and at most ${MAX_PRICE}, with at most 2 decimals) and/or quantityAvailable (an integer from 0 to ${MAX_QUANTITY}), and nothing else`,
     );
     return this.deps.ebay.reviseListing(accountId, itemId, revision);
+  }
+
+  /** Ends a listing early, then reads it again; an ended one is returned without any write. */
+  async endListing(accountId: string, itemId: string, body: unknown): Promise<Listing> {
+    parseAccountId(accountId);
+    if (!itemIdSchema.safeParse(itemId).success) {
+      throw new AppError('NOT_FOUND', 'Listing not found');
+    }
+    const { reason } = parseWith(
+      endListingSchema,
+      body,
+      `Invalid body: reason must be one of ${END_REASONS.join(', ')}, and nothing else`,
+    );
+    return this.deps.ebay.endListing(accountId, itemId, reason);
   }
 }

@@ -220,3 +220,27 @@ export async function reviseInventoryStatus(
     client.trading.ReviseInventoryStatus({ InventoryStatus }, STRING_VALUES),
   );
 }
+
+/** Why a listing is ended early, in the gateway's own words. */
+export type EndReason = 'NOT_AVAILABLE' | 'INCORRECT' | 'LOST_OR_BROKEN' | 'OTHER_LISTING_ERROR';
+
+const ENDING_REASONS: Record<EndReason, string> = {
+  NOT_AVAILABLE: 'NotAvailable',
+  INCORRECT: 'Incorrect',
+  LOST_OR_BROKEN: 'LostOrBroken',
+  OTHER_LISTING_ERROR: 'OtherListingError',
+};
+
+/** Ends one fixed-price listing before its term (Trading EndFixedPriceItem). */
+export async function endFixedPriceItem(
+  client: EbayApiClient,
+  itemId: string,
+  reason: EndReason,
+): Promise<void> {
+  await callTrading(client, () =>
+    client.trading.EndFixedPriceItem(
+      { ItemID: itemId, EndingReason: ENDING_REASONS[reason] },
+      STRING_VALUES,
+    ),
+  );
+}

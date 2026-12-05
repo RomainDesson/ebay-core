@@ -90,6 +90,14 @@ export function accountsRouter(
     }),
   );
 
+  // Ends a listing early: { "reason"? }; an already ended listing answers 200 without any write.
+  router.post(
+    '/accounts/:id/listings/:itemId/end',
+    asyncHandler(async (req, res) => {
+      res.json(await listingService.endListing(req.params.id, req.params.itemId, req.body));
+    }),
+  );
+
   // Seller orders, one page: ?status=to_ship|shipped&since=&page=&pageSize= (validated by the service).
   router.get(
     '/accounts/:id/orders',

@@ -33,3 +33,16 @@ export const updateListingSchema = z
     (revision) => revision.price !== undefined || revision.quantityAvailable !== undefined,
     'price or quantityAvailable is required',
   );
+
+/** Why a listing is ended early; translated to Trading's EndingReason. */
+export const END_REASONS = [
+  'NOT_AVAILABLE',
+  'INCORRECT',
+  'LOST_OR_BROKEN',
+  'OTHER_LISTING_ERROR',
+] as const;
+
+/** Ending a listing: an optional reason, NOT_AVAILABLE by default. */
+export const endListingSchema = z.strictObject({
+  reason: z.enum(END_REASONS).default('NOT_AVAILABLE'),
+});

@@ -95,6 +95,8 @@ const getItemWithQuantities = (
     .replace('<Quantity>3</Quantity>', `<Quantity>${quantity}</Quantity>`)
     .replace('<QuantitySold>1</QuantitySold>', `<QuantitySold>${sold}</QuantitySold>`);
 
+const END_OK = `<?xml version="1.0" encoding="UTF-8"?><EndFixedPriceItemResponse xmlns="urn:ebay:apis:eBLBaseComponents"><Ack>Success</Ack></EndFixedPriceItemResponse>`;
+
 const tradingFailure = (code: string, root = 'GetItemResponse') =>
   `<?xml version="1.0" encoding="UTF-8"?><${root} xmlns="urn:ebay:apis:eBLBaseComponents"><Ack>Failure</Ack><Errors><ShortMessage>secret-ebay-message</ShortMessage><ErrorCode>${code}</ErrorCode></Errors></${root}>`;
 
@@ -213,6 +215,31 @@ class ListingsPage {
         return { data: reads[Math.min(read++, reads.length - 1)] };
       },
     );
+  }
+
+  /**
+   * The seller is `seller_shop`; GetItem answers `reads` in turn (the last one repeats) and
+   * EndFixedPriceItem answers `end`.
+   */
+  ebayAnswersEnding({ reads, end = END_OK }: { reads: string[]; end?: string }) {
+    let read = 0;
+    this.ebayRequest.get.mockResolvedValue({
+      data: { userId: 'ebay-user-1', username: 'seller_shop' },
+    });
+    this.ebayRequest.post.mockImplementation(
+      async (_url: string, _body: unknown, options?: { headers?: Record<string, unknown> }) => {
+        if (options?.headers?.['X-EBAY-API-CALL-NAME'] === 'EndFixedPriceItem') {
+          return { data: end };
+        }
+        return { data: reads[Math.min(read++, reads.length - 1)] };
+      },
+    );
+  }
+
+  /** POST /accounts/:id/listings/:itemId/end; no body at all when `body` is undefined. */
+  endItem(body?: unknown, itemId = ITEM_ID, id = ACCOUNT_ID) {
+    const call = request(this.app).post(`/accounts/${id}/listings/${itemId}/end`).set(AUTH);
+    return body === undefined ? call : call.send(body as object);
   }
 
   /** The token endpoint answers a refresh with a new access token. */
@@ -1000,6 +1027,206 @@ describe('PATCH /accounts/:id/listings/:itemId', () => {
       // Then
       expect(res.status).toBe(429);
       expect(res.body.error.code).toBe('EBAY_RATE_LIMIT');
+    });
+  });
+});
+
+describe('POST /accounts/:id/listings/:itemId/end', () => {
+  describe('active listing of the seller', () => {
+    it('should answer 200 with the listing read again, ENDED, in the Listing format', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersEnding({ reads: [getItemResponse(), getItemResponse({ status: 'Ended' })] });
+
+      // When
+      const res = await page.endItem({});
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({
+        id: ITEM_ID,
+        title: 'Vintage lamp',
+        price: { amount: '12.50', currency: 'EUR' },
+        quantityAvailable: 2,
+        quantitySold: 1,
+        url: `https://www.ebay.fr/itm/${ITEM_ID}`,
+        imageUrl: 'https://i.ebayimg.com/lamp.jpg',
+        status: 'ENDED',
+      });
+    });
+
+    it('should call EndFixedPriceItem once with the item id and the reason NotAvailable by default', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersEnding({ reads: [getItemResponse(), getItemResponse({ status: 'Ended' })] });
+
+      // When
+      await page.endItem({});
+
+      // Then
+      const bodies = page.tradingBodies('EndFixedPriceItem');
+      expect(bodies).toHaveLength(1);
+      expect(bodies[0]).toMatch(new RegExp(`<ItemID>\\s*${ITEM_ID}\\s*</ItemID>`));
+      expect(bodies[0]).toMatch(/<EndingReason>\s*NotAvailable\s*<\/EndingReason>/);
+    });
+
+    it('should treat a request without any body like an empty object', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersEnding({ reads: [getItemResponse(), getItemResponse({ status: 'Ended' })] });
+
+      // When
+      const res = await page.endItem();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(page.tradingBodies('EndFixedPriceItem')[0]).toMatch(
+        /<EndingReason>\s*NotAvailable\s*<\/EndingReason>/,
+      );
+    });
+
+    it.each([
+      ['NOT_AVAILABLE', 'NotAvailable'],
+      ['INCORRECT', 'Incorrect'],
+      ['LOST_OR_BROKEN', 'LostOrBroken'],
+      ['OTHER_LISTING_ERROR', 'OtherListingError'],
+    ])('should translate the reason %s to the EndingReason %s', async (reason, endingReason) => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersEnding({ reads: [getItemResponse(), getItemResponse({ status: 'Ended' })] });
+
+      // When
+      const res = await page.endItem({ reason });
+
+      // Then
+      expect(res.status).toBe(200);
+      const bodies = page.tradingBodies('EndFixedPriceItem');
+      expect(bodies).toHaveLength(1);
+      expect(bodies[0]).toMatch(new RegExp(`<EndingReason>\\s*${endingReason}\\s*</EndingReason>`));
+    });
+  });
+
+  describe('invalid body', () => {
+    it.each([
+      ['an unknown reason', { reason: 'BORED' }],
+      ['an unknown field', { reason: 'INCORRECT', note: 'x' }],
+      ['a lower-case reason', { reason: 'incorrect' }],
+      ['a non-object body', [1]],
+    ])('should answer 400 VALIDATION_ERROR for %s, without calling eBay', async (_label, body) => {
+      // Given
+      const page = new ListingsPage();
+
+      // When
+      const res = await page.endItem(body);
+
+      // Then
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe('VALIDATION_ERROR');
+      expect(page.ebayRequest.post).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('already ended listing', () => {
+    it('should answer 200 with the ENDED listing, without any EndFixedPriceItem call', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersEnding({ reads: [getItemResponse({ status: 'Ended' })] });
+
+      // When
+      const res = await page.endItem({});
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.id).toBe(ITEM_ID);
+      expect(res.body.status).toBe('ENDED');
+      expect(page.tradingBodies('EndFixedPriceItem')).toHaveLength(0);
+    });
+  });
+
+  describe('listing not found', () => {
+    it('should answer 404 NOT_FOUND, without writing, when the listing belongs to another seller', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersEnding({ reads: [getItemResponse({ seller: 'other_seller' })] });
+
+      // When
+      const res = await page.endItem({});
+
+      // Then
+      expect(res.status).toBe(404);
+      expect(res.body.error.code).toBe('NOT_FOUND');
+      expect(res.text).not.toContain('other_seller');
+      expect(page.tradingBodies('EndFixedPriceItem')).toHaveLength(0);
+    });
+
+    it('should answer 404 NOT_FOUND, without writing, when eBay does not know the item', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersEnding({ reads: [tradingFailure('17')] });
+
+      // When
+      const res = await page.endItem({});
+
+      // Then
+      expect(res.status).toBe(404);
+      expect(res.body.error.code).toBe('NOT_FOUND');
+      expect(page.tradingBodies('EndFixedPriceItem')).toHaveLength(0);
+    });
+
+    it.each([
+      ['a non-numeric item id', 'abc', ACCOUNT_ID],
+      ['a non-UUID account id', ITEM_ID, 'not-a-uuid'],
+    ])('should answer 404 NOT_FOUND for %s, without calling eBay', async (_label, itemId, id) => {
+      // Given
+      const page = new ListingsPage();
+
+      // When
+      const res = await page.endItem({}, itemId, id);
+
+      // Then
+      expect(res.status).toBe(404);
+      expect(res.body.error.code).toBe('NOT_FOUND');
+      expect(page.ebayRequest.post).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('write replay rule', () => {
+    it.each(TOKEN_REFUSED_CODES)(
+      'should refresh once and answer 502 EBAY_AUTH_EXPIRED after a single write when eBay refuses the token (code %s)',
+      async (code) => {
+        // Given
+        const page = new ListingsPage();
+        page.ebayAnswersEnding({
+          reads: [getItemResponse()],
+          end: tradingFailure(code, 'EndFixedPriceItemResponse'),
+        });
+        page.refreshSucceeds();
+
+        // When
+        const res = await page.endItem({});
+
+        // Then
+        expect(res.status).toBe(502);
+        expect(res.body.error.code).toBe('EBAY_AUTH_EXPIRED');
+        expect(page.tradingBodies('EndFixedPriceItem')).toHaveLength(1);
+        expect(page.ebayRequest.postForm).toHaveBeenCalledTimes(1);
+      },
+    );
+  });
+
+  describe('scopes', () => {
+    it('should answer 409 EBAY_AUTH_REQUIRED, without any EndFixedPriceItem call, when the account only has the read scope', async () => {
+      // Given
+      const page = new ListingsPage({ ...connectedAccount(), scopes: ['scope/a', READ_SCOPE] });
+      page.ebayAnswersEnding({ reads: [getItemResponse(), getItemResponse({ status: 'Ended' })] });
+
+      // When
+      const res = await page.endItem({});
+
+      // Then
+      expect(res.status).toBe(409);
+      expect(res.body.error.code).toBe('EBAY_AUTH_REQUIRED');
+      expect(page.tradingBodies('EndFixedPriceItem')).toHaveLength(0);
     });
   });
 });

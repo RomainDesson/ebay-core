@@ -2,6 +2,8 @@ import { AppError } from '../../errors';
 import { type EbayApiClient, type EbayUser, fetchEbayUser, invalidResponse } from '../ebayApi';
 import type { EbayClientFactory } from '../ebayClient';
 import {
+  type EndReason,
+  endFixedPriceItem,
   fetchActiveListings,
   fetchListing,
   type Listing,
@@ -45,6 +47,11 @@ export interface EbayGateway {
    * (NOT_FOUND), an ended listing is LISTING_ENDED; the write itself is never replayed.
    */
   reviseListing(accountId: string, itemId: string, revision: ListingRevision): Promise<Listing>;
+  /**
+   * Ends a listing of the account's seller, then reads it again. Ownership is checked first
+   * (NOT_FOUND); an already ended listing is returned as is, without any write.
+   */
+  endListing(accountId: string, itemId: string, reason: EndReason): Promise<Listing>;
   /** Orders of the account's seller, one page; EBAY_AUTH_REQUIRED without sell.fulfillment. */
   listOrders(accountId: string, query: OrderQuery): Promise<{ items: Order[]; total: number }>;
   /** An order of the account's seller, with its shipping address; NOT_FOUND when unknown. */
@@ -106,6 +113,17 @@ export function createEbayGateway({ clients }: EbayGatewayDependencies): EbayGat
         },
       );
       // eBay may have applied the change from here: if this read fails, the client gets an error anyway.
+      return getListing(accountId, itemId);
+    },
+
+    async endListing(accountId, itemId, reason) {
+      const listing = await getListing(accountId, itemId);
+      // Already ended: nothing to write, so a client may safely send it again.
+      if (listing.status === 'ENDED') return listing;
+      await clients.withAccount(accountId, (client) => endFixedPriceItem(client, itemId, reason), {
+        requiredScopes: [INVENTORY_SCOPE],
+        write: true,
+      });
       return getListing(accountId, itemId);
     },
 
