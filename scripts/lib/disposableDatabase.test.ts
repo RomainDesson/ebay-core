@@ -3,7 +3,7 @@ type AssertDisposableDatabase = (
   allowWipe: string | undefined,
 ) => void;
 
-const { assertDisposableDatabase } = require('../../scripts/lib/disposableDatabase.cjs') as {
+const { assertDisposableDatabase } = require('./disposableDatabase.cjs') as {
   assertDisposableDatabase: AssertDisposableDatabase;
 };
 
@@ -84,7 +84,7 @@ describe('assertDisposableDatabase', () => {
       // Then
       expect(check).toThrow(/_test/);
       expect(check).toThrow(/_ci/);
-      expect(check).toThrow(/INTEGRATION_ALLOW_WIPE=1/);
+      expect(check).toThrow(/ALLOW_DISPOSABLE_DB_WIPE=1/);
       for (const secret of ['s3cretPass', 'someuser', 'db.internal.example', 'prod_data', '6543']) {
         expect(check).not.toThrow(secret);
       }
@@ -98,7 +98,7 @@ describe('assertDisposableDatabase', () => {
       const check = () => assertDisposableDatabase(url, undefined);
 
       // Then
-      expect(check).toThrow(/INTEGRATION_ALLOW_WIPE=1/);
+      expect(check).toThrow(/ALLOW_DISPOSABLE_DB_WIPE=1/);
       for (const secret of ['s3cretPass', 'someuser', 'db.internal.example', 'app_test']) {
         expect(check).not.toThrow(secret);
       }

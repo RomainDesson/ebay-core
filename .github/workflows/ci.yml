@@ -59,7 +59,7 @@ jobs:
       - run: npm run test:smoke
         env:
           SMOKE_DATABASE_URL: postgresql://smoke:smoke@127.0.0.1:5432/smoke_ci
-          INTEGRATION_ALLOW_WIPE: '1'
+          ALLOW_DISPOSABLE_DB_WIPE: '1'
 
   integration:
     runs-on: ubuntu-latest
@@ -89,7 +89,7 @@ jobs:
       - run: npm run test:integration
         env:
           INTEGRATION_DATABASE_URL: postgresql://integration:integration@127.0.0.1:5432/integration_ci
-          INTEGRATION_ALLOW_WIPE: '1'
+          ALLOW_DISPOSABLE_DB_WIPE: '1'
 
   docker:
     runs-on: ubuntu-latest
@@ -136,4 +136,4 @@ jobs:
         env:
           SMOKE_IMAGE: ebay-core:ci
           SMOKE_DATABASE_URL: postgresql://smoke:smoke@127.0.0.1:5432/smoke_ci
-          INTEGRATION_ALLOW_WIPE: '1'
+          ALLOW_DISPOSABLE_DB_WIPE: '1'

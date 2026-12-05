@@ -10,7 +10,7 @@ const SUFFIXES = ['_test', '_ci'];
 function assertDisposableDatabase(databaseUrl, allowWipe) {
   const refuse = (reason) => {
     throw new Error(
-      `Refusing to use this database: ${reason}. It must be a disposable database whose name ends with ${SUFFIXES.join(' or ')}, and INTEGRATION_ALLOW_WIPE=1 must be set explicitly (the tests delete every account).`,
+      `Refusing to use this database: ${reason}. It must be a disposable database whose name ends with ${SUFFIXES.join(' or ')}, and ALLOW_DISPOSABLE_DB_WIPE=1 must be set explicitly (the tests delete every account).`,
     );
   };
 
@@ -23,7 +23,7 @@ function assertDisposableDatabase(databaseUrl, allowWipe) {
   if (!SUFFIXES.some((suffix) => name.endsWith(suffix))) {
     return refuse('its name does not end with a disposable suffix');
   }
-  if (allowWipe !== '1') return refuse('INTEGRATION_ALLOW_WIPE=1 is not set');
+  if (allowWipe !== '1') return refuse('ALLOW_DISPOSABLE_DB_WIPE=1 is not set');
 }
 
 module.exports = { assertDisposableDatabase };

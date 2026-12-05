@@ -1,4 +1,6 @@
+import { type ChildProcess, spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { createServer } from 'node:net';
 import { createTokenCipher } from '../crypto/tokenCipher';
 import type { PrismaClient } from '../generated/prisma/client';
 import {
@@ -12,18 +14,78 @@ import { createPrismaClient } from './prismaClient';
 import { PrismaTokenStore } from './prismaTokenStore';
 import { type AccountTokens, UnreadableTokenError } from './tokenStore';
 
-const { assertDisposableDatabase } = require('../../scripts/lib/disposableDatabase.cjs') as {
-  assertDisposableDatabase: (
-    databaseUrl: string | undefined,
-    allowWipe: string | undefined,
-  ) => void;
-};
-
 const databaseUrl = process.env.INTEGRATION_DATABASE_URL;
-// Refuse any non-disposable database before a Prisma client exists (the tests wipe accounts).
-assertDisposableDatabase(databaseUrl, process.env.INTEGRATION_ALLOW_WIPE);
+// The disposable-database guard runs in the Jest globalSetup (the tests wipe accounts).
 if (!databaseUrl)
   throw new Error('INTEGRATION_DATABASE_URL is not set: run `npm run test:integration`');
+
+const freePort = () =>
+  new Promise<number>((resolve, reject) => {
+    const server = createServer();
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address() as { port: number };
+      server.close(() => resolve(port));
+    });
+  });
+
+/** The real gateway (`src/index.ts`) in its own Node process, on the test database. */
+class GatewayProcess {
+  private constructor(
+    private readonly child: ChildProcess,
+    readonly baseUrl: string,
+    readonly apiKey: string,
+  ) {}
+
+  static async start(key: Buffer): Promise<GatewayProcess> {
+    const port = await freePort();
+    const apiKey = randomBytes(24).toString('base64');
+    const child = spawn(process.execPath, ['--import', 'tsx', 'src/index.ts'], {
+      env: {
+        ...process.env,
+        PORT: String(port),
+        DATABASE_URL: databaseUrl,
+        GATEWAY_API_KEY: apiKey,
+        TOKEN_ENCRYPTION_KEY: key.toString('base64'),
+        OAUTH_STATE_SECRET: randomBytes(24).toString('base64'),
+        EBAY_SANDBOX: 'true',
+        EBAY_APP_ID: 'test-app',
+        EBAY_CERT_ID: 'test-cert',
+        EBAY_DEV_ID: 'test-dev',
+        EBAY_RUNAME: 'test-runame',
+        DEBUG: '',
+      },
+      stdio: 'ignore',
+    });
+    const gateway = new GatewayProcess(child, `http://127.0.0.1:${port}`, apiKey);
+    for (let i = 0; i < 60; i += 1) {
+      if (child.exitCode !== null) throw new Error('The gateway exited before answering');
+      try {
+        if ((await fetch(`${gateway.baseUrl}/health`)).status === 200) return gateway;
+      } catch {
+        // not listening yet
+      }
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    gateway.stop();
+    throw new Error('The gateway did not answer /health in time');
+  }
+
+  async listAccounts(): Promise<{ id: string; status: string }[]> {
+    const response = await fetch(`${this.baseUrl}/accounts`, {
+      headers: { Authorization: `Bearer ${this.apiKey}` },
+    });
+    return ((await response.json()) as { items: { id: string; status: string }[] }).items;
+  }
+
+  /** Ends the process and waits for it to be gone. */
+  async stop(): Promise<void> {
+    if (this.child.exitCode !== null) return;
+    const exited = new Promise((resolve) => this.child.once('exit', resolve));
+    this.child.kill('SIGTERM');
+    await exited;
+  }
+}
 
 const SCOPES = ['scope.a', 'scope.b'];
 
@@ -361,7 +423,7 @@ describe('store on Postgres', () => {
   });
 
   describe('restart', () => {
-    it('should read and decrypt every account tokens with a new client built from the same key', async () => {
+    it('should read and decrypt every account tokens with a new Prisma client built from the same key', async () => {
       // Given
       const one = await stores.createConnected('one', 'seller-1');
       const two = await stores.createConnected('two', 'seller-2');
@@ -387,6 +449,33 @@ describe('store on Postgres', () => {
         await restarted.prisma.$disconnect();
       }
     });
+
+    it('should serve both connected accounts again from a new gateway process', async () => {
+      // Given
+      const one = await stores.createConnected('one', 'seller-1');
+      const two = await stores.createConnected('two', 'seller-2');
+      const first = await GatewayProcess.start(key);
+      const before = await first.listAccounts();
+      await first.stop();
+
+      // When
+      const second = await GatewayProcess.start(key);
+
+      try {
+        const after = await second.listAccounts();
+
+        // Then
+        const expected = [
+          expect.objectContaining({ id: one.id, status: 'CONNECTED' }),
+          expect.objectContaining({ id: two.id, status: 'CONNECTED' }),
+        ];
+        expect(before).toEqual(expect.arrayContaining(expected));
+        expect(after).toEqual(expect.arrayContaining(expected));
+        expect(after).toHaveLength(2);
+      } finally {
+        await second.stop();
+      }
+    }, 60000);
 
     it('should fail to read the tokens with another key, for those accounts only', async () => {
       // Given
