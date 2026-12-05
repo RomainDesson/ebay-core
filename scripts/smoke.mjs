@@ -4,10 +4,17 @@
 // (SMOKE_DATABASE_URL if given, e.g. a CI service container, otherwise a Docker container on a
 // free port), runs every check, then stops only the processes it started.
 // Remote mode (SMOKE_URL + SMOKE_API_KEY): read-only checks against an already deployed gateway.
-import { spawn, spawnSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
-import { createServer } from 'node:net';
+import { spawn } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
+import {
+  cleanupOnSignals,
+  freePort,
+  killGroup,
+  onCleanup,
+  runCleanups,
+  secret,
+  startDatabase,
+} from './lib/throwaway.mjs';
 
 const REMOTE_URL = process.env.SMOKE_URL;
 const REMOTE_KEY = process.env.SMOKE_API_KEY;
@@ -17,42 +24,7 @@ if ((REMOTE_URL === undefined) !== (REMOTE_KEY === undefined)) {
   process.exit(1);
 }
 
-const secret = () => randomBytes(32).toString('base64');
-const freePort = () =>
-  new Promise((resolve, reject) => {
-    const server = createServer();
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      const { port } = server.address();
-      server.close(() => resolve(port));
-    });
-  });
-
-const cleanups = [];
 let childOutput = '';
-
-async function startDatabase() {
-  if (process.env.SMOKE_DATABASE_URL) return process.env.SMOKE_DATABASE_URL;
-  const port = await freePort();
-  const password = randomBytes(12).toString('hex');
-  const name = `ebay-core-smoke-${process.pid}`;
-  const run = spawnSync(
-    'docker',
-    ['run', '-d', '--rm', '--name', name, '-p', `127.0.0.1:${port}:5432`]
-      .concat(['-e', 'POSTGRES_USER=smoke', '-e', `POSTGRES_PASSWORD=${password}`])
-      .concat(['-e', 'POSTGRES_DB=smoke', 'postgres:17-alpine']),
-    { encoding: 'utf8' },
-  );
-  if (run.status !== 0)
-    throw new Error('Could not start the throwaway Postgres (is Docker running?)');
-  cleanups.push(() => spawnSync('docker', ['stop', name], { stdio: 'ignore' }));
-  for (let i = 0; i < 60; i += 1) {
-    const ready = spawnSync('docker', ['exec', name, 'pg_isready', '-U', 'smoke', '-d', 'smoke']);
-    if (ready.status === 0) return `postgresql://smoke:${password}@127.0.0.1:${port}/smoke`;
-    await sleep(1000);
-  }
-  throw new Error('The throwaway Postgres did not become ready');
-}
 
 async function startGateway(databaseUrl) {
   const port = await freePort();
@@ -85,9 +57,7 @@ async function startGateway(databaseUrl) {
   child.on('exit', () => {
     exited = true;
   });
-  cleanups.push(() => {
-    if (!exited) process.kill(-child.pid, 'SIGTERM');
-  });
+  onCleanup(() => killGroup(child, () => exited));
 
   const baseUrl = `http://127.0.0.1:${port}`;
   for (let i = 0; i < 90; i += 1) {
@@ -163,7 +133,8 @@ async function main() {
     );
     return;
   }
-  const databaseUrl = await startDatabase();
+  cleanupOnSignals();
+  const databaseUrl = await startDatabase('smoke', process.env.SMOKE_DATABASE_URL);
   await runChecks(await startGateway(databaseUrl), { write: true });
 }
 
@@ -174,7 +145,7 @@ try {
   console.log(`FAIL ${error.message}`);
   if (childOutput !== '') console.log(`--- gateway output ---\n${childOutput}`);
 } finally {
-  for (const cleanup of cleanups.reverse()) cleanup();
+  await runCleanups();
 }
 console.log(failures === 0 ? 'Smoke test passed' : `Smoke test failed (${failures})`);
 process.exit(failures === 0 ? 0 : 1);

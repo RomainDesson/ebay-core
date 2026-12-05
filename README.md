@@ -98,7 +98,8 @@ Erreurs au format `{ "error": { "code", "message", "details"? } }`.
 | `npm run start:prod` | Production : `prisma migrate deploy` puis `dist/index.js` ; si les migrations échouent, le serveur ne démarre pas (code de sortie non nul) |
 | `npm test` | Tests Jest (swc + supertest), sans vérification de types |
 | `npm run test:coverage` | Tests + rapport de coverage (objectif 100 %) |
-| `npm run test:smoke` | Test de fumée de la gateway buildée (`build` avant) : Postgres Docker jetable sur un port libre, `start:prod`, puis `/health`, 401 sans clé, 200 avec clé, création et suppression d'un compte. Avec `SMOKE_URL` et `SMOKE_API_KEY` : vérifie une gateway déjà déployée (lecture seule). `SMOKE_DATABASE_URL` : base déjà disponible (CI) |
+| `npm run test:smoke` | Test de fumée de la gateway buildée (`build` avant) : Postgres Docker jetable sur un port libre, `start:prod`, puis `/health`, 401 sans clé, 200 avec clé, création et suppression d'un compte. Avec `SMOKE_URL` et `SMOKE_API_KEY` : vérifie une gateway déjà déployée (lecture seule). `SMOKE_DATABASE_URL` : base déjà disponible (CI), qui doit être **jetable** : le test y crée et supprime un compte |
+| `npm run test:integration` | Tests d'intégration (`*.integration.test.ts`) sur un vrai Postgres jetable : Docker sur un port libre, migrations, puis Jest. `INTEGRATION_DATABASE_URL` : base déjà disponible (CI), **jetable** (les tables y sont vidées). `npm test` n'a pas besoin de base |
 | `npm run typecheck` | Vérification des types (`tsc --noEmit`) |
 | `npm run lint` / `npm run format` | Biome (lint + format) |
 | `npm run db:up` / `npm run db:down` | Démarre / arrête le Postgres local |
