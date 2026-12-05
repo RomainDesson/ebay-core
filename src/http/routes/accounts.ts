@@ -1,10 +1,11 @@
 import { Router } from 'express';
 import { asyncHandler } from '../asyncHandler';
-import type { AccountServicePort, ListingServicePort } from './types';
+import type { AccountServicePort, ListingServicePort, OrderServicePort } from './types';
 
 export function accountsRouter(
   accountService: AccountServicePort,
   listingService: ListingServicePort,
+  orderService: OrderServicePort,
 ): Router {
   const router = Router();
 
@@ -78,6 +79,14 @@ export function accountsRouter(
     '/accounts/:id/listings/:itemId',
     asyncHandler(async (req, res) => {
       res.json(await listingService.getListing(req.params.id, req.params.itemId));
+    }),
+  );
+
+  // Seller orders, one page: ?status=to_ship|shipped&since=&page=&pageSize= (validated by the service).
+  router.get(
+    '/accounts/:id/orders',
+    asyncHandler(async (req, res) => {
+      res.json(await orderService.listOrders(req.params.id, req.query));
     }),
   );
 

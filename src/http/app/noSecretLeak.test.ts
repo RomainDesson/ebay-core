@@ -10,10 +10,12 @@ import {
   type EbayHttpRequest,
   redactEbayError,
 } from '../../ebay';
+import { FULFILLMENT_SCOPE } from '../../ebay/scopes';
 import { AppError, createLogSerializer, toLogSafe } from '../../errors';
 import { AccountService } from '../../services/accountService';
 import { ListingService } from '../../services/listingService';
 import { createOAuthStateSigner } from '../../services/oauthState';
+import { OrderService } from '../../services/orderService';
 import type { Account, AccountStore } from '../../store/accountStore';
 import type { TokenStore } from '../../store/tokenStore';
 import { createApp } from '.';
@@ -177,7 +179,7 @@ const STORED_ACCOUNT = {
   status: 'CONNECTED' as const,
   ebayUserId: 'ebay-user-1',
   marketplaceId: 'EBAY_FR',
-  scopes: ['scope-a'],
+  scopes: ['scope-a', FULFILLMENT_SCOPE],
   createdAt: new Date('2026-12-03T10:00:00Z'),
   accessToken: ACCESS_TOKEN,
   refreshToken: REFRESH_TOKEN,
@@ -244,6 +246,44 @@ const tradingAnswer = (
         : TRADING_LISTINGS_XML,
   });
 
+/** Sell Fulfillment getOrders answer: personal data of the buyer, and a marker in each field not mapped. */
+const EBAY_ORDERS = {
+  total: 1,
+  orders: [
+    {
+      orderId: '27-12345-67890',
+      creationDate: '2026-11-02T10:15:30.000Z',
+      orderFulfillmentStatus: 'NOT_STARTED',
+      cancelStatus: { cancelState: 'NONE_REQUESTED' },
+      buyer: {
+        username: 'buyer_one',
+        buyerRegistrationAddress: { fullName: ACCESS_TOKEN, email: REFRESH_TOKEN },
+      },
+      pricingSummary: { total: { value: '25.00', currency: 'EUR' } },
+      lineItems: [
+        {
+          legacyItemId: '110553212345',
+          title: 'Vintage lamp',
+          quantity: 1,
+          lineItemCost: { value: '25.00', currency: 'EUR' },
+        },
+      ],
+      fulfillmentStartInstructions: [{ shippingStep: { shipTo: { fullName: CERT_ID } } }],
+    },
+  ],
+};
+
+const getAnswer = (url: string) =>
+  url.includes('/sell/fulfillment/')
+    ? EBAY_ORDERS
+    : {
+        userId: 'ebay-user-1',
+        username: 'seller',
+        accountType: 'INDIVIDUAL',
+        registrationMarketplaceId: 'EBAY_FR',
+        email: ACCESS_TOKEN,
+      };
+
 const makeEbayRequest = (failure: Failure) => {
   const fail = () =>
     Promise.reject(failure === 'raw-error' ? rawErrorWithSecrets() : axiosErrorWithSecrets());
@@ -251,13 +291,10 @@ const makeEbayRequest = (failure: Failure) => {
     failure === 'none' ? jest.fn().mockResolvedValue({ data }) : jest.fn().mockImplementation(fail);
   const ebayRequest = {
     instance: {},
-    get: answer({
-      userId: 'ebay-user-1',
-      username: 'seller',
-      accountType: 'INDIVIDUAL',
-      registrationMarketplaceId: 'EBAY_FR',
-      email: ACCESS_TOKEN,
-    }),
+    get:
+      failure === 'none'
+        ? jest.fn().mockImplementation((url: string) => Promise.resolve({ data: getAnswer(url) }))
+        : answer(null),
     post: failure === 'none' ? jest.fn().mockImplementation(tradingAnswer) : answer(null),
     postForm: answer({
       access_token: ACCESS_TOKEN,
@@ -313,7 +350,11 @@ const makeStack = (failure: Failure = 'none') => {
     marketplaceId: EBAY_CONFIG.marketplaceId,
   });
   const app = createApp({
-    services: { accountService, listingService: new ListingService({ ebay }) },
+    services: {
+      accountService,
+      listingService: new ListingService({ ebay }),
+      orderService: new OrderService({ ebay }),
+    },
     http: HTTP,
     logSerializer: createLogSerializer([redactEbayError]),
   });

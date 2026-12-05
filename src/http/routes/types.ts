@@ -1,5 +1,6 @@
 import type { AccountService } from '../../services/accountService';
 import type { ListingService } from '../../services/listingService';
+import type { OrderService } from '../../services/orderService';
 
 /** Account use cases exposed over HTTP. */
 export type AccountServicePort = Pick<
@@ -16,3 +17,6 @@ export type AccountServicePort = Pick<
 
 /** Listing use cases exposed over HTTP. */
 export type ListingServicePort = Pick<ListingService, 'listListings' | 'getListing'>;
+
+/** Order use cases exposed over HTTP. */
+export type OrderServicePort = Pick<OrderService, 'listOrders'>;

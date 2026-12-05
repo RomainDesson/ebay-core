@@ -4,6 +4,8 @@ import { AppError } from '../../errors';
 import type { Account } from '../../store/accountStore';
 import type { EbayHttpRequest } from '../ebayApi';
 import { createEbayClientFactory } from '../ebayClient';
+import type { OrderQuery } from '../ebayOrders';
+import { FULFILLMENT_SCOPE } from '../scopes';
 import { createEbayGateway } from '.';
 
 const config: EbayConfig = {
@@ -799,6 +801,235 @@ describe('createEbayGateway', () => {
           expect(visibleText(error)).not.toContain('secret-ebay');
         },
       );
+    });
+  });
+
+  describe('listOrders', () => {
+    const ORDERS_ACCOUNT: Account = { ...ACCOUNT, scopes: ['scope/a', FULFILLMENT_SCOPE] };
+    const QUERY: OrderQuery = { page: 1, pageSize: 25 };
+    const ordersSetup = () => setup({ found: ORDERS_ACCOUNT });
+
+    const ebayOrder = (overrides: Record<string, unknown> = {}) => ({
+      orderId: '27-12345-67890',
+      creationDate: '2026-11-02T10:15:30.000Z',
+      orderFulfillmentStatus: 'NOT_STARTED',
+      cancelStatus: { cancelState: 'NONE_REQUESTED' },
+      buyer: {
+        username: 'buyer_one',
+        buyerRegistrationAddress: {
+          fullName: 'Jean Dupont',
+          email: 'jean.dupont@example.com',
+          primaryPhone: { phoneNumber: '0601020304' },
+          contactAddress: { addressLine1: '12 rue des Lilas', city: 'Paris', postalCode: '75011' },
+        },
+      },
+      pricingSummary: { total: { value: '25.00', currency: 'EUR' } },
+      lineItems: [
+        {
+          legacyItemId: '110553212345',
+          title: 'Vintage lamp',
+          sku: 'LAMP-1',
+          quantity: 2,
+          lineItemCost: { value: '10.50', currency: 'EUR' },
+        },
+        {
+          legacyItemId: '110553212346',
+          title: 'Lamp shade',
+          quantity: 1,
+          lineItemCost: { value: '4.00', currency: 'EUR' },
+        },
+      ],
+      fulfillmentStartInstructions: [
+        {
+          shippingStep: {
+            shipTo: {
+              fullName: 'Marie Martin',
+              contactAddress: { addressLine1: '3 avenue Foch', city: 'Lyon', postalCode: '69006' },
+            },
+          },
+        },
+      ],
+      ...overrides,
+    });
+
+    const ebayAnswers = (request: ReturnType<typeof fakeRequest>, orders: unknown[], total = 2) =>
+      request.get.mockResolvedValue({ data: { orders, total } });
+
+    describe('request sent to eBay', () => {
+      it('should call getOrders on the fulfillment API with the account access token', async () => {
+        // Given
+        const { gateway, request } = ordersSetup();
+        ebayAnswers(request, []);
+
+        // When
+        await gateway.listOrders(ACCOUNT_ID, QUERY);
+
+        // Then
+        const [url, options] = request.get.mock.calls[0];
+        expect(url).toBe('https://api.sandbox.ebay.com/sell/fulfillment/v1/order');
+        expect(options.headers.Authorization).toBe('Bearer access-token');
+      });
+
+      it.each([
+        ['no filter', {}, undefined],
+        [
+          'both',
+          { status: 'shipped', since: '2026-11-01T00:00:00Z' },
+          'creationdate:[2026-11-01T00:00:00.000Z..],orderfulfillmentstatus:{FULFILLED}',
+        ],
+      ] as const)('should send the eBay filter for %s', async (_label, query, filter) => {
+        // Given
+        const { gateway, request } = ordersSetup();
+        ebayAnswers(request, []);
+
+        // When
+        await gateway.listOrders(ACCOUNT_ID, { ...QUERY, ...query });
+
+        // Then
+        expect(request.get.mock.calls[0][1].params.filter).toBe(filter);
+      });
+    });
+
+    describe('response mapping', () => {
+      it('should map the orders to the Order format, amounts kept as eBay strings', async () => {
+        // Given
+        const { gateway, request } = ordersSetup();
+        ebayAnswers(request, [ebayOrder()], 12);
+
+        // When
+        const page = await gateway.listOrders(ACCOUNT_ID, QUERY);
+
+        // Then
+        expect(page).toEqual({
+          total: 12,
+          items: [
+            {
+              id: '27-12345-67890',
+              createdAt: '2026-11-02T10:15:30.000Z',
+              status: 'TO_SHIP',
+              buyer: { username: 'buyer_one' },
+              total: { amount: '25.00', currency: 'EUR' },
+              items: [
+                {
+                  listingId: '110553212345',
+                  title: 'Vintage lamp',
+                  sku: 'LAMP-1',
+                  quantity: 2,
+                  price: { amount: '10.50', currency: 'EUR' },
+                },
+                {
+                  listingId: '110553212346',
+                  title: 'Lamp shade',
+                  sku: null,
+                  quantity: 1,
+                  price: { amount: '4.00', currency: 'EUR' },
+                },
+              ],
+            },
+          ],
+        });
+      });
+
+      it.each([
+        ['NOT_STARTED', 'NONE_REQUESTED', 'TO_SHIP'],
+        ['IN_PROGRESS', 'NONE_REQUESTED', 'PARTIALLY_SHIPPED'],
+        ['FULFILLED', 'NONE_REQUESTED', 'SHIPPED'],
+        ['NOT_STARTED', 'CANCELED', 'CANCELLED'],
+        ['FULFILLED', 'CANCELED', 'CANCELLED'],
+      ])(
+        'should map fulfillment %s with cancel state %s to %s',
+        async (fulfillment, cancelState, expected) => {
+          // Given
+          const { gateway, request } = ordersSetup();
+          ebayAnswers(
+            request,
+            [ebayOrder({ orderFulfillmentStatus: fulfillment, cancelStatus: { cancelState } })],
+            1,
+          );
+
+          // When
+          const page = await gateway.listOrders(ACCOUNT_ID, QUERY);
+
+          // Then
+          expect(page.items[0].status).toBe(expected);
+        },
+      );
+
+      it.each([
+        ['creationDate', { creationDate: undefined }],
+        ['an invalid creationDate', { creationDate: 'not-a-date' }],
+        ['buyer.username', { buyer: { username: '' } }],
+        ['pricingSummary.total.value', { pricingSummary: { total: { currency: 'EUR' } } }],
+        ['pricingSummary.total.currency', { pricingSummary: { total: { value: '1.00' } } }],
+        ['orderFulfillmentStatus', { orderFulfillmentStatus: undefined }],
+        ['an unknown orderFulfillmentStatus', { orderFulfillmentStatus: 'WHATEVER' }],
+      ])('should answer EBAY_API_ERROR when an order has %s', async (_label, overrides) => {
+        // Given
+        const { gateway, request } = ordersSetup();
+        ebayAnswers(request, [ebayOrder(overrides)], 1);
+
+        // When
+        const error = await rejectionOf(gateway.listOrders(ACCOUNT_ID, QUERY));
+
+        // Then
+        expect(error.code).toBe('EBAY_API_ERROR');
+      });
+
+      it.each([
+        ['legacyItemId', { legacyItemId: undefined }],
+        ['title', { title: '' }],
+        ['quantity', { quantity: undefined }],
+        ['a non-integer quantity', { quantity: '2' }],
+        ['lineItemCost.value', { lineItemCost: { currency: 'EUR' } }],
+        ['lineItemCost.currency', { lineItemCost: { value: '1.00' } }],
+      ])('should answer EBAY_API_ERROR when a line item has no valid %s', async (_label, item) => {
+        // Given
+        const { gateway, request } = ordersSetup();
+        const [line] = ebayOrder().lineItems;
+        ebayAnswers(request, [ebayOrder({ lineItems: [{ ...line, ...item }] })], 1);
+
+        // When
+        const error = await rejectionOf(gateway.listOrders(ACCOUNT_ID, QUERY));
+
+        // Then
+        expect(error.code).toBe('EBAY_API_ERROR');
+      });
+
+      it('should answer EBAY_API_ERROR when eBay sends no total', async () => {
+        // Given
+        const { gateway, request } = ordersSetup();
+        request.get.mockResolvedValue({ data: { orders: [ebayOrder()] } });
+
+        // When
+        const error = await rejectionOf(gateway.listOrders(ACCOUNT_ID, QUERY));
+
+        // Then
+        expect(error.code).toBe('EBAY_API_ERROR');
+      });
+
+      it('should accept an order without line items', async () => {
+        // Given
+        const { gateway, request } = ordersSetup();
+        ebayAnswers(request, [ebayOrder({ lineItems: undefined })], 1);
+
+        // When
+        const page = await gateway.listOrders(ACCOUNT_ID, QUERY);
+
+        // Then
+        expect(page.items[0].items).toEqual([]);
+      });
+
+      it('should answer EBAY_API_ERROR when an order has no id', async () => {
+        // Given
+        const { gateway, request } = ordersSetup();
+        ebayAnswers(request, [ebayOrder({ orderId: undefined })], 1);
+
+        // When
+        const error = await rejectionOf(gateway.listOrders(ACCOUNT_ID, QUERY));
+
+        // Then
+        expect(error.code).toBe('EBAY_API_ERROR');
+      });
     });
   });
 });

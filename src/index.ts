@@ -11,6 +11,7 @@ import { createApp } from './http/app';
 import { AccountService } from './services/accountService';
 import { ListingService } from './services/listingService';
 import { createOAuthStateSigner } from './services/oauthState';
+import { OrderService } from './services/orderService';
 import { PrismaAccountStore } from './store/prismaAccountStore';
 import { createPrismaClient } from './store/prismaClient';
 import { redactPrismaLog } from './store/prismaErrors';
@@ -37,8 +38,9 @@ async function main(): Promise<void> {
     marketplaceId: config.ebay.marketplaceId,
   });
   const listingService = new ListingService({ ebay });
+  const orderService = new OrderService({ ebay });
   const app = createApp({
-    services: { accountService, listingService },
+    services: { accountService, listingService, orderService },
     http: config.http,
     logSerializer: logSafe,
   });

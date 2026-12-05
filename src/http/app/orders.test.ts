@@ -1,0 +1,352 @@
+import { AxiosError, AxiosHeaders, type InternalAxiosRequestConfig } from 'axios';
+import request from 'supertest';
+import type { AppConfig, EbayConfig } from '../../config/env';
+import { createEbayClientFactory, createEbayGateway, type EbayHttpRequest } from '../../ebay';
+import { FULFILLMENT_SCOPE } from '../../ebay/scopes';
+import { AccountService } from '../../services/accountService';
+import { ListingService } from '../../services/listingService';
+import { createOAuthStateSigner } from '../../services/oauthState';
+import { OrderService } from '../../services/orderService';
+import type { Account, AccountStore } from '../../store/accountStore';
+import type { TokenStore } from '../../store/tokenStore';
+import { createApp } from '.';
+
+const API_KEY = 'orders-test-gateway-api-key-0123456789';
+const AUTH = { Authorization: `Bearer ${API_KEY}` };
+const ACCOUNT_ID = '11111111-2222-4333-8444-555555555555';
+
+const HTTP: AppConfig['http'] = {
+  apiKey: API_KEY,
+  rateLimit: { windowMs: 60_000, max: 1000, publicMax: 1000 },
+  trustProxy: 0,
+  corsOrigins: [],
+};
+
+const EBAY_CONFIG: EbayConfig = {
+  appId: 'TestApp-1234567890',
+  certId: 'cert',
+  devId: 'dev',
+  sandbox: true,
+  marketplaceId: 'EBAY_FR',
+  ruName: 'Test-RuName',
+};
+
+const connectedAccount = (
+  status: Account['status'] = 'CONNECTED',
+  scopes = ['scope/a', FULFILLMENT_SCOPE],
+): Account => ({
+  id: ACCOUNT_ID,
+  label: 'Shop',
+  status,
+  ebayUserId: 'ebay-user-1',
+  marketplaceId: 'EBAY_FR',
+  scopes,
+  createdAt: new Date('2026-12-03T10:00:00Z'),
+});
+
+// Personal data eBay sends with an order; none of it may appear in the response.
+const PERSONAL = ['Jean Dupont', 'jean.dupont@example.com', '12 rue des Lilas', 'Marie Martin'];
+
+const ebayOrder = (n: number) => ({
+  orderId: `27-12345-6789${n}`,
+  creationDate: `2026-11-0${n}T10:15:30.000Z`,
+  orderFulfillmentStatus: n === 1 ? 'NOT_STARTED' : 'FULFILLED',
+  cancelStatus: { cancelState: 'NONE_REQUESTED' },
+  buyer: {
+    username: `buyer_${n}`,
+    buyerRegistrationAddress: {
+      fullName: 'Jean Dupont',
+      email: 'jean.dupont@example.com',
+      contactAddress: { addressLine1: '12 rue des Lilas', city: 'Paris' },
+    },
+  },
+  pricingSummary: { total: { value: `${n}5.00`, currency: 'EUR' } },
+  lineItems: [
+    {
+      legacyItemId: `11055321234${n}`,
+      title: `Lamp ${n}`,
+      sku: `LAMP-${n}`,
+      quantity: n,
+      lineItemCost: { value: `${n}2.50`, currency: 'EUR' },
+    },
+  ],
+  fulfillmentStartInstructions: [
+    { shippingStep: { shipTo: { fullName: 'Marie Martin', contactAddress: { city: 'Lyon' } } } },
+  ],
+});
+
+const order = (n: number) => ({
+  id: `27-12345-6789${n}`,
+  createdAt: `2026-11-0${n}T10:15:30.000Z`,
+  status: n === 1 ? 'TO_SHIP' : 'SHIPPED',
+  buyer: { username: `buyer_${n}` },
+  total: { amount: `${n}5.00`, currency: 'EUR' },
+  items: [
+    {
+      listingId: `11055321234${n}`,
+      title: `Lamp ${n}`,
+      sku: `LAMP-${n}`,
+      quantity: n,
+      price: { amount: `${n}2.50`, currency: 'EUR' },
+    },
+  ],
+});
+
+const httpError = (status: number) => {
+  const requestConfig = {
+    method: 'get',
+    url: 'https://api.sandbox.ebay.com/sell/fulfillment/v1/order',
+    headers: new AxiosHeaders({ Authorization: 'Bearer access-token' }),
+  } as InternalAxiosRequestConfig;
+  return new AxiosError(
+    'failed',
+    'ERR_BAD_RESPONSE',
+    requestConfig,
+    {},
+    {
+      status,
+      statusText: '',
+      headers: {},
+      config: requestConfig,
+      data: { errors: [{ errorId: 1, message: 'secret-ebay-message' }] },
+    },
+  );
+};
+
+/** Real order service and eBay layer in the real app; only the stores and the HTTP layer are fake. */
+const setup = (account: Account | null) => {
+  const fakeHttp = {
+    instance: {},
+    get: jest.fn().mockRejectedValue(new Error('unexpected get')),
+    post: jest.fn().mockRejectedValue(new Error('unexpected post')),
+    postForm: jest.fn().mockRejectedValue(new Error('unexpected postForm')),
+    put: jest.fn().mockRejectedValue(new Error('unexpected put')),
+    delete: jest.fn().mockRejectedValue(new Error('unexpected delete')),
+  };
+  const ebayRequest = fakeHttp as typeof fakeHttp & EbayHttpRequest;
+  const accountStore = {
+    get: jest.fn().mockResolvedValue(account),
+    markNeedsReauth: jest.fn(),
+  } as unknown as jest.Mocked<AccountStore>;
+  const tokenStore: TokenStore = {
+    get: jest.fn().mockResolvedValue({
+      accessToken: 'access-token',
+      accessTokenExpiresAt: new Date(Date.now() + 60 * 60 * 1000),
+      refreshToken: 'refresh-token',
+      refreshTokenExpiresAt: null,
+    }),
+    replace: jest.fn(),
+  };
+  const ebay = createEbayGateway({
+    clients: createEbayClientFactory({
+      config: EBAY_CONFIG,
+      tokenStore,
+      accountStore,
+      request: ebayRequest,
+    }),
+  });
+  const app = createApp({
+    services: {
+      accountService: new AccountService({
+        accountStore,
+        ebay,
+        oauthClient: {
+          scopes: [],
+          authorizationUrl: jest.fn(),
+          exchangeCode: jest.fn(),
+          fetchUserId: jest.fn(),
+        },
+        stateSigner: createOAuthStateSigner('orders-test-state-secret-0123456789abcdef'),
+        marketplaceId: 'EBAY_FR',
+      }),
+      listingService: new ListingService({ ebay }),
+      orderService: new OrderService({ ebay }),
+    },
+    http: HTTP,
+  });
+  return { app, ebayRequest };
+};
+
+/** Consumer-facing page of orders: GET /accounts/:id/orders. */
+class OrdersPage {
+  readonly ebayRequest: ReturnType<typeof setup>['ebayRequest'];
+  private readonly app: ReturnType<typeof setup>['app'];
+
+  constructor(account: Account | null = connectedAccount()) {
+    const { app, ebayRequest } = setup(account);
+    this.app = app;
+    this.ebayRequest = ebayRequest;
+  }
+
+  /** eBay answers with `orderCount` orders out of `total`. */
+  ebayAnswers(orderCount: number, total = orderCount) {
+    const orders = Array.from({ length: orderCount }, (_, i) => ebayOrder(i + 1));
+    this.ebayRequest.get.mockResolvedValue({ data: { orders, total } });
+  }
+
+  get(query = '', id = ACCOUNT_ID) {
+    return request(this.app).get(`/accounts/${id}/orders${query}`).set(AUTH);
+  }
+
+  /** Query params of the first call to eBay. */
+  get ebayParams(): Record<string, unknown> {
+    return this.ebayRequest.get.mock.calls[0][1].params;
+  }
+}
+
+describe('GET /accounts/:id/orders', () => {
+  describe('orders', () => {
+    it('should return the 2 orders in the Order format with the default page', async () => {
+      // Given
+      const page = new OrdersPage();
+      page.ebayAnswers(2);
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ items: [order(1), order(2)], page: 1, pageSize: 25, total: 2 });
+    });
+
+    it('should return an empty page when there is no order', async () => {
+      // Given
+      const page = new OrdersPage();
+      page.ebayRequest.get.mockResolvedValue({ data: { total: 0 } });
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ items: [], page: 1, pageSize: 25, total: 0 });
+    });
+
+    it('should not expose the buyer name nor any address', async () => {
+      // Given
+      const page = new OrdersPage();
+      page.ebayAnswers(2);
+
+      // When
+      const res = await page.get();
+
+      // Then
+      for (const value of PERSONAL) expect(res.text).not.toContain(value);
+    });
+  });
+
+  describe('filters and pagination', () => {
+    it.each([
+      ['status=to_ship', 'orderfulfillmentstatus:{NOT_STARTED|IN_PROGRESS}'],
+      ['status=shipped', 'orderfulfillmentstatus:{FULFILLED}'],
+      ['since=2026-11-01T00:00:00Z', 'creationdate:[2026-11-01T00:00:00.000Z..]'],
+    ])('should send the eBay filter for ?%s', async (query, filter) => {
+      // Given
+      const page = new OrdersPage();
+      page.ebayAnswers(0);
+
+      // When
+      await page.get(`?${query}`);
+
+      // Then
+      expect(page.ebayParams.filter).toBe(filter);
+    });
+
+    it('should send offset 20 and limit 10 for page 3 of size 10', async () => {
+      // Given
+      const page = new OrdersPage();
+      page.ebayAnswers(0, 25);
+
+      // When
+      const res = await page.get('?page=3&pageSize=10');
+
+      // Then
+      expect(res.body).toEqual({ items: [], page: 3, pageSize: 10, total: 25 });
+      expect(page.ebayParams).toMatchObject({ offset: 20, limit: 10 });
+    });
+  });
+
+  describe('invalid query', () => {
+    it.each(['status=foo', 'since=hier', 'since=2999-01-01T00:00:00Z', 'pageSize=0'])(
+      'should answer 400 VALIDATION_ERROR for ?%s, without calling eBay',
+      async (query) => {
+        // Given
+        const page = new OrdersPage();
+
+        // When
+        const res = await page.get(`?${query}`);
+
+        // Then
+        expect(res.status).toBe(400);
+        expect(res.body.error.code).toBe('VALIDATION_ERROR');
+        expect(page.ebayRequest.get).not.toHaveBeenCalled();
+      },
+    );
+  });
+
+  describe('account', () => {
+    it('should answer 409 EBAY_AUTH_REQUIRED, without calling eBay, when the account lacks the fulfillment scope', async () => {
+      // Given
+      const page = new OrdersPage(connectedAccount('CONNECTED', ['scope/a']));
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(409);
+      expect(res.body.error.code).toBe('EBAY_AUTH_REQUIRED');
+      expect(page.ebayRequest.get).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['a non-UUID id', connectedAccount(), 'not-a-uuid'],
+      ['an unknown id', null, ACCOUNT_ID],
+    ])('should answer 404 NOT_FOUND for %s, without calling eBay', async (_label, account, id) => {
+      // Given
+      const page = new OrdersPage(account);
+
+      // When
+      const res = await page.get('', id);
+
+      // Then
+      expect(res.status).toBe(404);
+      expect(res.body.error.code).toBe('NOT_FOUND');
+      expect(page.ebayRequest.get).not.toHaveBeenCalled();
+    });
+
+    it.each(['PENDING', 'NEEDS_REAUTH'] as const)(
+      'should answer 409 EBAY_AUTH_REQUIRED for a %s account, without calling eBay',
+      async (status) => {
+        // Given
+        const page = new OrdersPage(connectedAccount(status));
+
+        // When
+        const res = await page.get();
+
+        // Then
+        expect(res.status).toBe(409);
+        expect(res.body.error.code).toBe('EBAY_AUTH_REQUIRED');
+        expect(page.ebayRequest.get).not.toHaveBeenCalled();
+      },
+    );
+  });
+
+  describe('eBay errors', () => {
+    it.each([
+      [500, 502, 'EBAY_API_ERROR'],
+      [429, 429, 'EBAY_RATE_LIMIT'],
+    ])('should answer a stable error for an eBay %s', async (ebayStatus, status, code) => {
+      // Given
+      const page = new OrdersPage();
+      page.ebayRequest.get.mockRejectedValue(httpError(ebayStatus));
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(status);
+      expect(res.body.error.code).toBe(code);
+      expect(res.text).not.toContain('secret-ebay');
+    });
+  });
+});

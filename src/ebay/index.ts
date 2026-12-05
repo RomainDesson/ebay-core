@@ -6,6 +6,8 @@ export {
   createEbayGateway,
   type EbayGateway,
   type Listing,
+  type Order,
+  type OrderQuery,
   type SellerIdentity,
 } from './ebayGateway';
 export { createEbayOAuthClient, type EbayOAuthClient } from './ebayOAuth';

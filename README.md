@@ -77,7 +77,9 @@ curl http://localhost:3000/accounts -H "Authorization: Bearer $GATEWAY_API_KEY"
 | `DELETE /accounts/:id` | Supprime un compte et ses tokens |
 | `POST /accounts/:id/reauth` | Nouvelle URL d'autorisation (compte `NEEDS_REAUTH` ou `PENDING`) |
 | `GET /accounts/:id/me` | Identité du vendeur chez eBay |
-| `GET /accounts/:id/listings` | `501 NOT_IMPLEMENTED` jusqu'à la phase 4 |
+| `GET /accounts/:id/listings` | Annonces actives paginées : `?page=&pageSize=` |
+| `GET /accounts/:id/listings/:itemId` | Détail d'une annonce du vendeur |
+| `GET /accounts/:id/orders` | Commandes paginées : `?status=to_ship\|shipped&since=<ISO 8601>&page=&pageSize=`. Sans `since`, eBay ne renvoie que les 90 derniers jours. Compte sans le scope `sell.fulfillment` → `409 EBAY_AUTH_REQUIRED` (reconnecter via `POST /accounts/:id/reauth`) |
 | `GET /auth/ebay/callback` | Retour d'eBay après connexion (publique, ouverte par le navigateur) |
 
 Erreurs au format `{ "error": { "code", "message", "details"? } }`.

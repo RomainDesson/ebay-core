@@ -13,6 +13,7 @@ import { createLogSerializer } from '../../errors';
 import { AccountService } from '../../services/accountService';
 import { ListingService } from '../../services/listingService';
 import { createOAuthStateSigner } from '../../services/oauthState';
+import { OrderService } from '../../services/orderService';
 import type { AccountStore } from '../../store/accountStore';
 import type { TokenStore } from '../../store/tokenStore';
 import { createApp } from '.';
@@ -150,7 +151,11 @@ const makeApp = async (accessTokenExpiresAt: Date | null) => {
     marketplaceId: config.marketplaceId,
   });
   const app = createApp({
-    services: { accountService, listingService: new ListingService({ ebay }) },
+    services: {
+      accountService,
+      listingService: new ListingService({ ebay }),
+      orderService: new OrderService({ ebay }),
+    },
     http: {
       apiKey: API_KEY,
       rateLimit: { windowMs: 60_000, max: 1000, publicMax: 1000 },
