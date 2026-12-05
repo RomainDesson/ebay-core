@@ -985,6 +985,7 @@ describe('createEbayGateway', () => {
 
     const ebayOrder = (overrides: Record<string, unknown> = {}) => ({
       orderId: '27-12345-67890',
+      sellerId: 'seller_shop',
       creationDate: '2026-11-02T10:15:30.000Z',
       orderFulfillmentStatus: 'NOT_STARTED',
       cancelStatus: { cancelState: 'NONE_REQUESTED' },
@@ -1027,7 +1028,11 @@ describe('createEbayGateway', () => {
     });
 
     const ebayAnswers = (request: ReturnType<typeof fakeRequest>, orders: unknown[], total = 2) =>
-      request.get.mockResolvedValue({ data: { orders, total } });
+      request.get.mockImplementation(async (url: string) => ({
+        data: url.includes('/commerce/identity/')
+          ? { userId: 'ebay-user-1', username: 'seller_shop' }
+          : { orders, total },
+      }));
 
     describe('request sent to eBay', () => {
       it('should call getOrders on the fulfillment API with the account access token', async () => {

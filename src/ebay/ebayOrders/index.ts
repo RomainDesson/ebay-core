@@ -55,6 +55,8 @@ interface EbayAmount {
 
 interface EbayOrder {
   orderId?: string;
+  /** The seller's eBay user id, i.e. its username. */
+  sellerId?: string;
   creationDate?: string;
   orderFulfillmentStatus?: string;
   cancelStatus?: { cancelState?: string };
@@ -157,13 +159,18 @@ const toOrder = (order: EbayOrder): Order => ({
   })),
 });
 
+// Case ignored, as for listings: eBay usernames are not case-sensitive.
+const isSoldBy = (order: EbayOrder, username: string): boolean =>
+  order.sellerId?.toLowerCase() === username.toLowerCase();
+
 /**
- * Orders of the client's seller (Sell Fulfillment getOrders), one page. Without `since`, eBay
- * only returns the orders of the last 90 days.
+ * Orders of the seller named `sellerUsername` (Sell Fulfillment getOrders), one page. Without
+ * `since`, eBay only returns the orders of the last 90 days.
  */
 export async function fetchOrders(
   client: EbayApiClient,
   query: OrderQuery,
+  sellerUsername: () => Promise<string>,
 ): Promise<{ items: Order[]; total: number }> {
   // Errors go up raw: withAccount translates them (a 401 forces one refresh and a replay).
   const data: { orders?: EbayOrder[]; total?: number } = await client.sell.fulfillment.getOrders({
@@ -172,8 +179,19 @@ export async function fetchOrders(
     offset: (query.page - 1) * query.pageSize,
   });
   if (!Number.isInteger(data.total)) throw invalidResponse('orders without total');
-  return { items: (data.orders ?? []).map(toOrder), total: data.total as number };
+  const orders = data.orders ?? [];
+  // eBay scopes getOrders to the token's seller: another seller's order is an anomaly, and
+  // dropping it would make `total` wrong. No order, nothing to check: no identity call.
+  if (orders.length > 0) {
+    const username = await sellerUsername();
+    if (!orders.every((order) => isSoldBy(order, username))) {
+      throw invalidResponse('order of another seller');
+    }
+  }
+  return { items: orders.map(toOrder), total: data.total as number };
 }
+
+const orderNotFound = () => new AppError('NOT_FOUND', 'Order not found');
 
 // Whitelist: phone and email of the shipTo block are never read.
 const shipToOf = (order: EbayOrderDetails): ShipTo | null => {
@@ -192,18 +210,23 @@ const shipToOf = (order: EbayOrderDetails): ShipTo | null => {
 };
 
 /**
- * One order of the client's seller (Sell Fulfillment getOrder). eBay answers 404 for an unknown
- * order and for another seller's: both are NOT_FOUND. This call targets the order's own URL, so
- * any 404 it gets is about that order.
+ * One order of the seller named `sellerUsername` (Sell Fulfillment getOrder). Unknown (eBay 404:
+ * this call targets the order's own URL, so a 404 is about that order) or another seller's: both
+ * are NOT_FOUND, without any order data.
  */
-export async function fetchOrder(client: EbayApiClient, orderId: string): Promise<OrderDetails> {
+export async function fetchOrder(
+  client: EbayApiClient,
+  orderId: string,
+  sellerUsername: () => Promise<string>,
+): Promise<OrderDetails> {
   let data: EbayOrderDetails;
   try {
     data = await client.sell.fulfillment.getOrder(orderId);
   } catch (error) {
-    if (ebayStatusOf(error) === 404) throw new AppError('NOT_FOUND', 'Order not found');
+    if (ebayStatusOf(error) === 404) throw orderNotFound();
     // Other errors go up raw: withAccount translates them.
     throw error;
   }
+  if (!isSoldBy(data, await sellerUsername())) throw orderNotFound();
   return { ...toOrder(data), shipTo: shipToOf(data) };
 }
