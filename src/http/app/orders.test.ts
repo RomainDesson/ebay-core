@@ -1,3 +1,4 @@
+import { inspect } from 'node:util';
 import { AxiosError, AxiosHeaders, type InternalAxiosRequestConfig } from 'axios';
 import request from 'supertest';
 import type { AppConfig, EbayConfig } from '../../config/env';
@@ -87,12 +88,56 @@ const order = (n: number) => ({
       title: `Lamp ${n}`,
       sku: `LAMP-${n}`,
       quantity: n,
-      price: { amount: `${n}2.50`, currency: 'EUR' },
+      lineTotal: { amount: `${n}2.50`, currency: 'EUR' },
     },
   ],
 });
 
-const httpError = (status: number) => {
+const ORDER_ID = '27-12345-67890';
+
+// Detail answer: the shipTo block carries personal data, phone and email included.
+const ebayOrderDetail = () => ({
+  ...ebayOrder(1),
+  orderId: ORDER_ID,
+  fulfillmentStartInstructions: [
+    {
+      shippingStep: {
+        shipTo: {
+          fullName: 'Marie Martin',
+          primaryPhone: { phoneNumber: '0601020304' },
+          email: 'marie.martin@example.com',
+          contactAddress: {
+            addressLine1: '3 avenue Foch',
+            addressLine2: 'Floor 2',
+            city: 'Lyon',
+            postalCode: '69006',
+            stateOrProvince: 'ARA',
+            countryCode: 'FR',
+          },
+        },
+      },
+    },
+  ],
+});
+
+const orderDetails = () => ({
+  ...order(1),
+  id: ORDER_ID,
+  shipTo: {
+    fullName: 'Marie Martin',
+    addressLine1: '3 avenue Foch',
+    addressLine2: 'Floor 2',
+    city: 'Lyon',
+    postalCode: '69006',
+    stateOrProvince: 'ARA',
+    countryCode: 'FR',
+  },
+});
+
+const httpError = (
+  status: number,
+  data: unknown = { errors: [{ errorId: 1, message: 'secret-ebay-message' }] },
+) => {
   const requestConfig = {
     method: 'get',
     url: 'https://api.sandbox.ebay.com/sell/fulfillment/v1/order',
@@ -108,7 +153,7 @@ const httpError = (status: number) => {
       statusText: '',
       headers: {},
       config: requestConfig,
-      data: { errors: [{ errorId: 1, message: 'secret-ebay-message' }] },
+      data,
     },
   );
 };
@@ -347,6 +392,181 @@ describe('GET /accounts/:id/orders', () => {
       expect(res.status).toBe(status);
       expect(res.body.error.code).toBe(code);
       expect(res.text).not.toContain('secret-ebay');
+    });
+  });
+});
+
+/** Consumer-facing order detail: GET /accounts/:id/orders/:orderId. */
+class OrderDetailsPage {
+  readonly ebayRequest: ReturnType<typeof setup>['ebayRequest'];
+  private readonly app: ReturnType<typeof setup>['app'];
+
+  constructor(account: Account | null = connectedAccount()) {
+    const { app, ebayRequest } = setup(account);
+    this.app = app;
+    this.ebayRequest = ebayRequest;
+  }
+
+  ebayAnswers(data: unknown) {
+    this.ebayRequest.get.mockResolvedValue({ data });
+  }
+
+  get(orderId = ORDER_ID, id = ACCOUNT_ID) {
+    return request(this.app).get(`/accounts/${id}/orders/${orderId}`).set(AUTH);
+  }
+}
+
+describe('GET /accounts/:id/orders/:orderId', () => {
+  describe('order', () => {
+    it('should return the order in the OrderDetails format with its shipTo', async () => {
+      // Given
+      const page = new OrderDetailsPage();
+      page.ebayAnswers(ebayOrderDetail());
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual(orderDetails());
+      expect(page.ebayRequest.get.mock.calls[0][0]).toBe(
+        `https://api.sandbox.ebay.com/sell/fulfillment/v1/order/${ORDER_ID}`,
+      );
+    });
+
+    it('should answer null for every shipTo field eBay does not send', async () => {
+      // Given
+      const page = new OrderDetailsPage();
+      page.ebayAnswers({ ...ebayOrderDetail(), fulfillmentStartInstructions: undefined });
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.shipTo).toEqual({
+        fullName: null,
+        addressLine1: null,
+        addressLine2: null,
+        city: null,
+        postalCode: null,
+        stateOrProvince: null,
+        countryCode: null,
+      });
+    });
+
+    it('should not expose the buyer phone, email nor registration address', async () => {
+      // Given
+      const page = new OrderDetailsPage();
+      page.ebayAnswers(ebayOrderDetail());
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(200);
+      for (const value of ['0601020304', 'marie.martin@example.com', ...PERSONAL.slice(0, 3)]) {
+        expect(res.text).not.toContain(value);
+      }
+    });
+  });
+
+  describe('orderId', () => {
+    it.each(['abc', '1234', '27-12345-6789x'])(
+      'should answer 404 NOT_FOUND for the malformed id %s, without calling eBay',
+      async (orderId) => {
+        // Given
+        const page = new OrderDetailsPage();
+
+        // When
+        const res = await page.get(orderId);
+
+        // Then
+        expect(res.status).toBe(404);
+        expect(res.body.error.code).toBe('NOT_FOUND');
+        expect(page.ebayRequest.get).not.toHaveBeenCalled();
+      },
+    );
+
+    it('should answer 404 NOT_FOUND when eBay does not know the order', async () => {
+      // Given
+      const page = new OrderDetailsPage();
+      page.ebayRequest.get.mockRejectedValue(httpError(404));
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(page.ebayRequest.get).toHaveBeenCalledTimes(1);
+      expect(res.status).toBe(404);
+      expect(res.body.error.code).toBe('NOT_FOUND');
+    });
+  });
+
+  describe('account', () => {
+    it('should answer 409 EBAY_AUTH_REQUIRED, without calling eBay, when the account lacks the fulfillment scope', async () => {
+      // Given
+      const page = new OrderDetailsPage(connectedAccount('CONNECTED', ['scope/a']));
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(409);
+      expect(res.body.error.code).toBe('EBAY_AUTH_REQUIRED');
+      expect(page.ebayRequest.get).not.toHaveBeenCalled();
+    });
+
+    it('should answer 404 NOT_FOUND for a non-UUID account id, without calling eBay', async () => {
+      // Given
+      const page = new OrderDetailsPage();
+
+      // When
+      const res = await page.get(ORDER_ID, 'not-a-uuid');
+
+      // Then
+      expect(res.status).toBe(404);
+      expect(res.body.error.code).toBe('NOT_FOUND');
+      expect(page.ebayRequest.get).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('unexpected failure', () => {
+    it('should answer 500 INTERNAL_ERROR, not NOT_FOUND, when the HTTP layer fails without a response', async () => {
+      // Given
+      const logged = jest.spyOn(console, 'error').mockImplementation(() => {});
+      const page = new OrderDetailsPage();
+      page.ebayRequest.get.mockRejectedValue(new Error('socket closed'));
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(500);
+      expect(res.body.error.code).toBe('INTERNAL_ERROR');
+      logged.mockRestore();
+    });
+  });
+
+  describe('eBay errors', () => {
+    it('should answer 502 EBAY_API_ERROR for an eBay 5xx, and log neither the buyer name nor the address', async () => {
+      // Given
+      const logged = jest.spyOn(console, 'error').mockImplementation(() => {});
+      const page = new OrderDetailsPage();
+      page.ebayRequest.get.mockRejectedValue(httpError(500, ebayOrderDetail()));
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(502);
+      expect(res.body.error.code).toBe('EBAY_API_ERROR');
+      expect(logged).toHaveBeenCalled();
+      const output = inspect(logged.mock.calls, { depth: Infinity });
+      for (const value of ['Marie Martin', '3 avenue Foch', 'Jean Dupont', '12 rue des Lilas']) {
+        expect(output).not.toContain(value);
+      }
+      logged.mockRestore();
     });
   });
 });

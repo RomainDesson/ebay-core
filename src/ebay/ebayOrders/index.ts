@@ -1,4 +1,6 @@
+import { AppError } from '../../errors';
 import { type EbayApiClient, invalidResponse } from '../ebayApi';
+import { ebayStatusOf } from '../ebayErrors';
 
 type Amount = { amount: string; currency: string };
 
@@ -16,8 +18,25 @@ export interface Order {
     title: string;
     sku: string | null;
     quantity: number;
-    price: Amount;
+    /** eBay's lineItemCost: price of the line, quantity included. */
+    lineTotal: Amount;
   }[];
+}
+
+/** Shipping address of an order; any field eBay leaves out is null. Never phone nor email. */
+export interface ShipTo {
+  fullName: string | null;
+  addressLine1: string | null;
+  addressLine2: string | null;
+  city: string | null;
+  postalCode: string | null;
+  stateOrProvince: string | null;
+  countryCode: string | null;
+}
+
+/** One order with its shipping address: only the detail exposes the buyer's name and address. */
+export interface OrderDetails extends Order {
+  shipTo: ShipTo;
 }
 
 /** Filters already validated (orderService schemas): `since` is an ISO 8601 date in the past. */
@@ -46,6 +65,24 @@ interface EbayOrder {
     sku?: string;
     quantity?: number;
     lineItemCost?: EbayAmount;
+  }[];
+}
+
+interface EbayOrderDetails extends EbayOrder {
+  fulfillmentStartInstructions?: {
+    shippingStep?: {
+      shipTo?: {
+        fullName?: string;
+        contactAddress?: {
+          addressLine1?: string;
+          addressLine2?: string;
+          city?: string;
+          postalCode?: string;
+          stateOrProvince?: string;
+          countryCode?: string;
+        };
+      };
+    };
   }[];
 }
 
@@ -97,6 +134,12 @@ const statusOf = (order: EbayOrder): Order['status'] => {
   return status;
 };
 
+// eBay always sends at least one line: an order without any is an anomaly, not an empty order.
+const lineItemsOf = (order: EbayOrder): NonNullable<EbayOrder['lineItems']> => {
+  if (!order.lineItems?.length) throw invalidResponse('order without line items');
+  return order.lineItems;
+};
+
 /** Missing required fields reject the whole answer: an Order never holds placeholders. */
 const toOrder = (order: EbayOrder): Order => ({
   id: required(order.orderId, 'id'),
@@ -104,12 +147,12 @@ const toOrder = (order: EbayOrder): Order => ({
   status: statusOf(order),
   buyer: { username: required(order.buyer?.username, 'buyer username') },
   total: amountOf(order.pricingSummary?.total, 'total'),
-  items: (order.lineItems ?? []).map((item) => ({
+  items: lineItemsOf(order).map((item) => ({
     listingId: required(item.legacyItemId, 'listing id'),
     title: required(item.title, 'title'),
     sku: item.sku ?? null,
     quantity: quantityOf(item.quantity),
-    price: amountOf(item.lineItemCost, 'price'),
+    lineTotal: amountOf(item.lineItemCost, 'line total'),
   })),
 });
 
@@ -129,4 +172,35 @@ export async function fetchOrders(
   });
   if (!Number.isInteger(data.total)) throw invalidResponse('orders without total');
   return { items: (data.orders ?? []).map(toOrder), total: data.total as number };
+}
+
+// Whitelist: phone and email of the shipTo block are never read.
+const shipToOf = (order: EbayOrderDetails): ShipTo => {
+  const shipTo = order.fulfillmentStartInstructions?.[0]?.shippingStep?.shipTo;
+  const address = shipTo?.contactAddress;
+  return {
+    fullName: shipTo?.fullName ?? null,
+    addressLine1: address?.addressLine1 ?? null,
+    addressLine2: address?.addressLine2 ?? null,
+    city: address?.city ?? null,
+    postalCode: address?.postalCode ?? null,
+    stateOrProvince: address?.stateOrProvince ?? null,
+    countryCode: address?.countryCode ?? null,
+  };
+};
+
+/**
+ * One order of the client's seller (Sell Fulfillment getOrder). eBay answers 404 for an unknown
+ * order and for another seller's: both are NOT_FOUND.
+ */
+export async function fetchOrder(client: EbayApiClient, orderId: string): Promise<OrderDetails> {
+  let data: EbayOrderDetails;
+  try {
+    data = await client.sell.fulfillment.getOrder(orderId);
+  } catch (error) {
+    if (ebayStatusOf(error) === 404) throw new AppError('NOT_FOUND', 'Order not found');
+    // Other errors go up raw: withAccount translates them.
+    throw error;
+  }
+  return { ...toOrder(data), shipTo: shipToOf(data) };
 }

@@ -79,7 +79,8 @@ curl http://localhost:3000/accounts -H "Authorization: Bearer $GATEWAY_API_KEY"
 | `GET /accounts/:id/me` | Identité du vendeur chez eBay |
 | `GET /accounts/:id/listings` | Annonces actives paginées : `?page=&pageSize=` |
 | `GET /accounts/:id/listings/:itemId` | Détail d'une annonce du vendeur |
-| `GET /accounts/:id/orders` | Commandes paginées : `?status=to_ship\|shipped&since=<ISO 8601>&page=&pageSize=`. Sans `since`, eBay ne renvoie que les 90 derniers jours. Compte sans le scope `sell.fulfillment` → `409 EBAY_AUTH_REQUIRED` (reconnecter via `POST /accounts/:id/reauth`) |
+| `GET /accounts/:id/orders` | Commandes paginées : `?status=to_ship\|shipped&since=<ISO 8601>&page=&pageSize=`. Sans `since`, eBay ne renvoie que les 90 derniers jours. `status=to_ship` inclut les commandes annulées pas encore expédiées (statut `CANCELLED`). Chaque ligne donne `items[].lineTotal`, le total de la ligne (quantité comprise). Pseudo de l'acheteur seulement. Compte sans le scope `sell.fulfillment` → `409 EBAY_AUTH_REQUIRED` (reconnecter via `POST /accounts/:id/reauth`) |
+| `GET /accounts/:id/orders/:orderId` | Détail d'une commande du vendeur : même format que la liste, plus `shipTo` (nom et adresse de livraison, champ absent → `null` ; ni téléphone ni e-mail). Id mal formé, commande inconnue ou d'un autre vendeur → `404 NOT_FOUND`. Même scope que la liste |
 | `GET /auth/ebay/callback` | Retour d'eBay après connexion (publique, ouverte par le navigateur) |
 
 Erreurs au format `{ "error": { "code", "message", "details"? } }`.

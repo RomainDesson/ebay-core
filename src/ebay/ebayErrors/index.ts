@@ -23,18 +23,21 @@ const isLibError = (error: unknown): error is LibError =>
 
 const metaOf = (error: LibError): LibErrorMeta => (error.meta ?? {}) as LibErrorMeta;
 
+/** HTTP status of a failed eBay call (axios or ebay-api error), if eBay answered. */
+export function ebayStatusOf(error: unknown): number | undefined {
+  if (axios.isAxiosError(error)) return error.response?.status;
+  if (isLibError(error)) return metaOf(error).res?.status;
+  return undefined;
+}
+
 /** Translates an error raised while calling eBay (axios or ebay-api) into a stable AppError. */
 export function fromEbayError(error: unknown): AppError {
   if (error instanceof AppError) return error;
 
-  let status: number | undefined;
-  if (axios.isAxiosError(error)) {
-    status = error.response?.status;
-  } else if (isLibError(error)) {
-    status = metaOf(error).res?.status;
-  } else {
+  if (!axios.isAxiosError(error) && !isLibError(error)) {
     return new AppError('INTERNAL_ERROR', 'Internal server error', { cause: error });
   }
+  const status = ebayStatusOf(error);
 
   if (status === 401) {
     return new AppError('EBAY_AUTH_EXPIRED', 'eBay authentication expired', { cause: error });

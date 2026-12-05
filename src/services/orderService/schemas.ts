@@ -9,3 +9,6 @@ export const listOrdersQuerySchema = paginationSchema.extend({
     .refine((since) => Date.parse(since) <= Date.now(), 'since must not be in the future')
     .optional(),
 });
+
+/** eBay order ids look like 27-12345-67890; anything else is NOT_FOUND without calling eBay. */
+export const orderIdSchema = z.string().regex(/^\d{2}-\d{5}-\d{5}$/);
