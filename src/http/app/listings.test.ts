@@ -1,5 +1,4 @@
 import request from 'supertest';
-import type { AppConfig, EbayConfig } from '../../config/env';
 import { createEbayClientFactory, createEbayGateway, type EbayHttpRequest } from '../../ebay';
 import { EBAY_SCOPES } from '../../ebay/scopes';
 import { toLogSafe } from '../../errors';
@@ -9,27 +8,14 @@ import { ListingService } from '../../services/listingService';
 import { createOAuthStateSigner } from '../../services/oauthState';
 import type { Account, AccountStore } from '../../store/accountStore';
 import type { TokenStore } from '../../store/tokenStore';
+import { EBAY_CONFIG, httpConfig } from '../../testing/fixtures';
 import { createApp } from '.';
 
 const API_KEY = 'listings-test-gateway-api-key-0123456789';
 const AUTH = { Authorization: `Bearer ${API_KEY}` };
 const ACCOUNT_ID = '11111111-2222-4333-8444-555555555555';
 
-const HTTP: AppConfig['http'] = {
-  apiKey: API_KEY,
-  rateLimit: { windowMs: 60_000, max: 1000, publicMax: 1000 },
-  trustProxy: 0,
-  corsOrigins: [],
-};
-
-const EBAY_CONFIG: EbayConfig = {
-  appId: 'TestApp-1234567890',
-  certId: 'cert',
-  devId: 'dev',
-  sandbox: true,
-  marketplaceId: 'EBAY_FR',
-  ruName: 'Test-RuName',
-};
+const HTTP = httpConfig(API_KEY);
 
 const READ_SCOPE = 'https://api.ebay.com/oauth/api_scope/sell.inventory.readonly';
 const WRITE_SCOPE = 'https://api.ebay.com/oauth/api_scope/sell.inventory';
@@ -458,7 +444,7 @@ describe('GET /accounts/:id/listings (scope)', () => {
 });
 
 describe('Trading scopes of an account connected with EBAY_SCOPES', () => {
-  const account = { ...connectedAccount(), scopes: EBAY_SCOPES };
+  const account = { ...connectedAccount(), scopes: [...EBAY_SCOPES] };
 
   it('should still list the active listings', async () => {
     // Given

@@ -1,6 +1,5 @@
 import { randomBytes } from 'node:crypto';
 import request from 'supertest';
-import type { EbayConfig } from '../../config/env';
 import { createTokenCipher } from '../../crypto/tokenCipher';
 import { createEbayOAuthClient, type EbayHttpRequest } from '../../ebay';
 import { toLogSafe } from '../../errors';
@@ -9,17 +8,11 @@ import { makeTestLogger } from '../../logging/testLogger';
 import { AccountService } from '../../services/accountService';
 import { createOAuthStateSigner } from '../../services/oauthState';
 import { PrismaAccountStore } from '../../store/prismaAccountStore';
+import { EBAY_CONFIG } from '../../testing/fixtures';
 import { createApp } from '.';
 
 const ACCOUNT_ID = '11111111-2222-4333-8444-555555555555';
-const config: EbayConfig = {
-  appId: 'TestApp-1234567890',
-  certId: 'cert',
-  devId: 'dev',
-  sandbox: true,
-  marketplaceId: 'EBAY_FR',
-  ruName: 'Test-RuName',
-};
+const config = EBAY_CONFIG;
 
 /** Fake HTTP layer under ebay-api: nothing reaches eBay. */
 const fakeRequest = () => {

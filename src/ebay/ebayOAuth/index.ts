@@ -19,7 +19,7 @@ export interface AuthorizationGrant {
 /** OAuth calls needed to connect a seller account (authorization code grant). */
 export interface EbayOAuthClient {
   /** Scopes asked by `authorizationUrl`: the single source for `Account.scopes`. */
-  scopes: string[];
+  scopes: readonly string[];
   /** URL of the eBay consent page, carrying our signed `state`. */
   authorizationUrl(state: string): string;
   /** Exchanges an authorization code for the account tokens and the scopes eBay granted. */
@@ -39,7 +39,7 @@ export function createEbayOAuthClient(
     scopes: EBAY_SCOPES,
 
     authorizationUrl(state) {
-      const url = new URL(appClient.OAuth2.generateAuthUrl(config.ruName, EBAY_SCOPES, state));
+      const url = new URL(appClient.OAuth2.generateAuthUrl(config.ruName, [...EBAY_SCOPES], state));
       // Always show the eBay login, so the seller picks the account to connect.
       url.searchParams.set('prompt', 'login');
       return url.toString();
@@ -64,13 +64,18 @@ export function createEbayOAuthClient(
             ? null
             : new Date(now + token.refreshTokenExpiresIn * 1000),
       };
-      return { tokens, scopes: token.scopes ?? EBAY_SCOPES };
+      return { tokens, scopes: token.scopes ?? [...EBAY_SCOPES] };
     },
 
     async fetchUserId(accessToken) {
       const client = createEbayApi(config, { request });
       client.OAuth2.setCredentials(accessToken);
-      return (await fetchEbayUser(client)).userId;
+      // Outside withAccount (no account yet): translate the eBay errors here.
+      try {
+        return (await fetchEbayUser(client)).userId;
+      } catch (error) {
+        throw fromEbayError(error);
+      }
     },
   };
 }

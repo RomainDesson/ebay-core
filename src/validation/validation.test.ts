@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { AppError } from '../errors';
-import { accountIdSchema, parseAccountId, parseWith } from '.';
+import { accountIdSchema, parseAccountId, parseId, parseWith } from '.';
 
 const ACCOUNT_ID = '11111111-2222-4333-8444-555555555555';
 
@@ -42,6 +42,30 @@ describe('validation', () => {
       expect(error).toBeInstanceOf(AppError);
       expect(error.code).toBe('NOT_FOUND');
       expect(error.message).toBe('Account not found');
+    });
+  });
+
+  describe('parseId', () => {
+    const digits = z.string().regex(/^\d+$/);
+
+    it('should return a valid id unchanged', () => {
+      // Given
+      // When
+      const id = parseId(digits, '12345', 'Listing not found');
+
+      // Then
+      expect(id).toBe('12345');
+    });
+
+    it('should throw NOT_FOUND with the given message for a malformed id', () => {
+      // Given
+      // When
+      const error = thrownBy(() => parseId(digits, 'abc', 'Listing not found'));
+
+      // Then
+      expect(error).toBeInstanceOf(AppError);
+      expect(error.code).toBe('NOT_FOUND');
+      expect(error.message).toBe('Listing not found');
     });
   });
 

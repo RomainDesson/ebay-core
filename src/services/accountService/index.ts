@@ -190,7 +190,7 @@ export class AccountService {
    * account works. NOT_FOUND for an unknown account, EBAY_AUTH_REQUIRED if it must reconnect.
    */
   async getSellerIdentity(accountId: string): Promise<SellerIdentity> {
-    return this.deps.ebay.getSellerIdentity(accountId);
+    return this.deps.ebay.getSellerIdentity(parseAccountId(accountId));
   }
 
   private authorizationUrl(accountId: string): string {

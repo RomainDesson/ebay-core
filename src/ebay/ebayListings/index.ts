@@ -1,6 +1,6 @@
 import { AppError } from '../../errors';
-import { type EbayApiClient, invalidResponse } from '../ebayApi';
-import { fromEbayError } from '../ebayErrors';
+import { type EbayApiClient, invalidResponse, required } from '../ebayApi';
+import { isTradingQuotaError, tradingErrorCodes } from '../ebayErrors';
 
 /** A listing of the seller, in the gateway's own format. */
 export interface Listing {
@@ -52,35 +52,12 @@ interface GetItemResponse {
 // Strings only: the default parser turns "12.50" into 12.5.
 const STRING_VALUES = { parseOptions: { parseTagValue: false, parseAttributeValue: false } };
 
-/** Trading error codes for an exhausted call quota (HTTP 200 + Ack Failure). */
-const QUOTA_ERROR_CODES = new Set(['518', '218050']);
 /** GetItem: the item does not exist (or cannot be accessed). */
 const ITEM_NOT_FOUND_CODE = '17';
 /** EndFixedPriceItem: the listing is already closed. */
 const LISTING_CLOSED_CODE = '1047';
 
 const listingNotFound = () => new AppError('NOT_FOUND', 'Listing not found');
-
-/** Codes of every `<Errors>` of a Trading failure (ebay-api keeps the parsed answer in `meta`). */
-const tradingErrorCodes = (error: unknown): string[] => {
-  const meta: { Errors?: unknown } | undefined = Object(error).meta;
-  const errors = meta?.Errors;
-  return (Array.isArray(errors) ? errors : [errors])
-    .map((entry) => (entry as { ErrorCode?: unknown } | undefined)?.ErrorCode)
-    .filter((code) => code !== undefined)
-    .map(String);
-};
-
-const isQuotaError = (error: unknown): boolean =>
-  tradingErrorCodes(error).some((code) => QUOTA_ERROR_CODES.has(code));
-
-/** Trading answers some failures in HTTP 200 + Ack Failure: look for a quota code in any error. */
-const fromTradingError = (error: unknown): AppError => {
-  if (isQuotaError(error)) {
-    return new AppError('EBAY_RATE_LIMIT', 'eBay rate limit reached', { cause: error });
-  }
-  return fromEbayError(error);
-};
 
 const callTrading = async <T>(client: EbayApiClient, call: () => Promise<T>): Promise<T> => {
   if (client.config.siteId === undefined) {
@@ -89,16 +66,8 @@ const callTrading = async <T>(client: EbayApiClient, call: () => Promise<T>): Pr
       `Marketplace ${client.config.marketplaceId} is not supported by the Trading API`,
     );
   }
-  try {
-    return await call();
-  } catch (error) {
-    throw fromTradingError(error);
-  }
-};
-
-const required = (value: string | undefined, what: string): string => {
-  if (!value) throw invalidResponse(`listing without ${what}`);
-  return value;
+  // Errors go up raw: withAccount translates them (fromEbayError, Trading quota included).
+  return call();
 };
 
 const count = (value: string | undefined, what: string): number => {
@@ -180,7 +149,7 @@ export async function fetchListing(
       )) as unknown as GetItemResponse;
     } catch (error) {
       // An exhausted quota wins: the item may well exist.
-      if (!isQuotaError(error) && tradingErrorCodes(error)[0] === ITEM_NOT_FOUND_CODE) {
+      if (!isTradingQuotaError(error) && tradingErrorCodes(error)[0] === ITEM_NOT_FOUND_CODE) {
         throw listingNotFound();
       }
       throw error;

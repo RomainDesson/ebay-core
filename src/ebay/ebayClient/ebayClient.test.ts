@@ -1,20 +1,13 @@
 import { AxiosError, AxiosHeaders, type InternalAxiosRequestConfig } from 'axios';
-import type { EbayConfig } from '../../config/env';
 import { AppError } from '../../errors';
 import type { Account, AccountStore } from '../../store/accountStore';
 import { type AccountTokens, type TokenStore, UnreadableTokenError } from '../../store/tokenStore';
+import { EBAY_CONFIG } from '../../testing/fixtures';
 import { type EbayApiClient, type EbayHttpRequest, fetchEbayUser } from '../ebayApi';
 import { EBAY_SCOPES, FULFILLMENT_SCOPE } from '../scopes';
 import { createEbayClientFactory, type EbayClientFactory } from '.';
 
-const config: EbayConfig = {
-  appId: 'TestApp-1234567890',
-  certId: 'cert',
-  devId: 'dev',
-  sandbox: true,
-  marketplaceId: 'EBAY_FR',
-  ruName: 'Test-RuName',
-};
+const config = EBAY_CONFIG;
 
 const NOW = 1_800_000_000_000;
 const MINUTE = 60 * 1000;
@@ -205,7 +198,7 @@ describe('createEbayClientFactory().withAccount (required scopes, tokens and ref
 
     it('should call eBay for an account holding the unified EBAY_SCOPES when orders are required', async () => {
       // Given
-      const { factory } = setup({ found: account({ scopes: EBAY_SCOPES }) });
+      const { factory } = setup({ found: account({ scopes: [...EBAY_SCOPES] }) });
       const call = jest.fn().mockResolvedValue('done');
 
       // When
@@ -238,21 +231,6 @@ describe('createEbayClientFactory().withAccount (required scopes, tokens and ref
 
       expect(error).toBeInstanceOf(AppError);
       expect(error.code).toBe('NOT_FOUND');
-      expect(tokenStore.get).not.toHaveBeenCalled();
-    });
-
-    it.each([
-      ['not a UUID', 'not-a-uuid'],
-      ['an empty id', ''],
-      ['a UUID with trailing text', `${ACCOUNT_ID}x`],
-      ['an all-a pseudo UUID', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'],
-    ])('should reject %s with NOT_FOUND without querying the stores', async (_label, id) => {
-      const { factory, accountStore, tokenStore } = setup();
-
-      const error = await rejectionOf(clientOf(factory, id));
-
-      expect(error.code).toBe('NOT_FOUND');
-      expect(accountStore.get).not.toHaveBeenCalled();
       expect(tokenStore.get).not.toHaveBeenCalled();
     });
 

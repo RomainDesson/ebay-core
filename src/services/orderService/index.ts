@@ -1,6 +1,5 @@
 import type { EbayGateway, Order, OrderDetails } from '../../ebay';
-import { AppError } from '../../errors';
-import { parseAccountId, parseWith } from '../../validation';
+import { parseAccountId, parseId, parseWith } from '../../validation';
 import type { Page } from '../pagination';
 import { listOrdersQuerySchema, orderIdSchema, shipOrderSchema } from './schemas';
 
@@ -34,18 +33,14 @@ export class OrderService {
   /** NOT_FOUND for a malformed account or order id, without calling eBay. */
   async getOrder(accountId: string, orderId: string): Promise<OrderDetails> {
     parseAccountId(accountId);
-    if (!orderIdSchema.safeParse(orderId).success) {
-      throw new AppError('NOT_FOUND', 'Order not found');
-    }
+    parseId(orderIdSchema, orderId, 'Order not found');
     return this.deps.ebay.getOrder(accountId, orderId);
   }
 
   /** Ships the whole order with a tracking number (shippedAt: now by default); bad input first. */
   async shipOrder(accountId: string, orderId: string, body: unknown): Promise<Order> {
     parseAccountId(accountId);
-    if (!orderIdSchema.safeParse(orderId).success) {
-      throw new AppError('NOT_FOUND', 'Order not found');
-    }
+    parseId(orderIdSchema, orderId, 'Order not found');
     const { shippedAt, ...shipment } = parseWith(
       shipOrderSchema,
       body,

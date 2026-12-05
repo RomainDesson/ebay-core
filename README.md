@@ -77,7 +77,7 @@ curl http://localhost:3000/accounts -H "Authorization: Bearer $GATEWAY_API_KEY"
 | `GET /accounts/:id` | Un compte, avec l'expiration de son refresh token |
 | `PATCH /accounts/:id` | Renomme un compte (`{ "label": "..." }`) |
 | `DELETE /accounts/:id` | Supprime un compte et ses tokens |
-| `POST /accounts/:id/reauth` | Nouvelle URL d'autorisation (compte `NEEDS_REAUTH` ou `PENDING`) |
+| `POST /accounts/:id/reauth` | Nouvelle URL d'autorisation : compte `NEEDS_REAUTH` ou `PENDING`, ou compte `CONNECTED` auquel il manque un scope de `EBAY_SCOPES` (il passe `NEEDS_REAUTH`, puis le même vendeur doit se reconnecter) ; compte qui a tous les scopes → `409 ACCOUNT_ALREADY_CONNECTED` |
 | `GET /accounts/:id/me` | Identité du vendeur chez eBay |
 | `GET /accounts/:id/listings` | Annonces actives paginées : `?page=&pageSize=` |
 | `GET /accounts/:id/listings/:itemId` | Détail d'une annonce du vendeur |

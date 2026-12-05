@@ -4,5 +4,10 @@
     "noEmit": false,
     "types": ["node"]
   },
-  "exclude": ["src/**/*.test.ts", "src/**/__tests__/**", "src/logging/testLogger.ts"]
+  "exclude": [
+    "src/**/*.test.ts",
+    "src/**/__tests__/**",
+    "src/logging/testLogger.ts",
+    "src/testing/**"
+  ]
 }

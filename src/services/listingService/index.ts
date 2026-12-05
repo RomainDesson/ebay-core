@@ -1,6 +1,5 @@
 import type { EbayGateway, Listing } from '../../ebay';
-import { AppError } from '../../errors';
-import { parseAccountId, parseWith } from '../../validation';
+import { parseAccountId, parseId, parseWith } from '../../validation';
 import type { Page } from '../pagination';
 import {
   END_REASONS,
@@ -35,18 +34,14 @@ export class ListingService {
   /** NOT_FOUND for a malformed account or item id, without calling eBay. */
   async getListing(accountId: string, itemId: string): Promise<Listing> {
     parseAccountId(accountId);
-    if (!itemIdSchema.safeParse(itemId).success) {
-      throw new AppError('NOT_FOUND', 'Listing not found');
-    }
+    parseId(itemIdSchema, itemId, 'Listing not found');
     return this.deps.ebay.getListing(accountId, itemId);
   }
 
   /** Price and/or quantity in one eBay write, then read again; bad input fails before any call. */
   async updateListing(accountId: string, itemId: string, body: unknown): Promise<Listing> {
     parseAccountId(accountId);
-    if (!itemIdSchema.safeParse(itemId).success) {
-      throw new AppError('NOT_FOUND', 'Listing not found');
-    }
+    parseId(itemIdSchema, itemId, 'Listing not found');
     const revision = parseWith(
       updateListingSchema,
       body,
@@ -58,9 +53,7 @@ export class ListingService {
   /** Ends a listing early, then reads it again; an ended one is returned without any write. */
   async endListing(accountId: string, itemId: string, body: unknown): Promise<Listing> {
     parseAccountId(accountId);
-    if (!itemIdSchema.safeParse(itemId).success) {
-      throw new AppError('NOT_FOUND', 'Listing not found');
-    }
+    parseId(itemIdSchema, itemId, 'Listing not found');
     const { reason } = parseWith(
       endListingSchema,
       body,

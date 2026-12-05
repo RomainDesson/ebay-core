@@ -1,6 +1,5 @@
 import { randomBytes } from 'node:crypto';
 import request from 'supertest';
-import type { EbayConfig } from '../../config/env';
 import { createTokenCipher } from '../../crypto/tokenCipher';
 import { createEbayOAuthClient, type EbayHttpRequest } from '../../ebay';
 import { toLogSafe } from '../../errors';
@@ -10,6 +9,7 @@ import { AccountService } from '../../services/accountService';
 import { createOAuthStateSigner } from '../../services/oauthState';
 import { PrismaAccountStore } from '../../store/prismaAccountStore';
 import type { PrismaTokenStore } from '../../store/prismaTokenStore';
+import { EBAY_CONFIG } from '../../testing/fixtures';
 import { createApp } from '.';
 
 const API_KEY = 'test-gateway-api-key-0123456789abcdef';
@@ -22,14 +22,7 @@ const MARKERS = [ACCESS_MARKER, REFRESH_MARKER];
 const ECHOED_CALL = `Invalid \`prisma.token.upsert()\` invocation:
 prisma.token.upsert({ create: { accessToken: "${ACCESS_MARKER}", refreshToken: "${REFRESH_MARKER}" } })`;
 
-const config: EbayConfig = {
-  appId: 'TestApp-1234567890',
-  certId: 'cert',
-  devId: 'dev',
-  sandbox: true,
-  marketplaceId: 'EBAY_FR',
-  ruName: 'Test-RuName',
-};
+const config = EBAY_CONFIG;
 
 /** Fake HTTP layer under ebay-api: nothing reaches eBay. */
 const fakeRequest = () => {
