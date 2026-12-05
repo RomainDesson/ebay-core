@@ -1,5 +1,7 @@
 # ebay-core
 
+[![CI](https://github.com/RomainDesson/ebay-core/actions/workflows/ci.yml/badge.svg)](https://github.com/RomainDesson/ebay-core/actions/workflows/ci.yml)
+
 Gateway auto-hébergée qui gère l'authentification OAuth de plusieurs comptes vendeur eBay et expose une API REST simplifiée. Voir [PLAN.md](PLAN.md) pour la feuille de route.
 
 ## Démarrer depuis un clone neuf
