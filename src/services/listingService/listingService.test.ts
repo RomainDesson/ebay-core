@@ -8,7 +8,7 @@ const LISTING: Listing = {
   id: '110553212345',
   title: 'Vintage lamp',
   price: { amount: '12.50', currency: 'EUR' },
-  quantity: 2,
+  quantityAvailable: 2,
   quantitySold: 1,
   url: 'https://www.ebay.fr/itm/110553212345',
   imageUrl: null,

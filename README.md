@@ -86,6 +86,8 @@ curl http://localhost:3000/accounts -H "Authorization: Bearer $GATEWAY_API_KEY"
 | `GET /accounts/:id/orders/:orderId` | Détail d'une commande du vendeur : même format que la liste, plus `shipTo` (nom et adresse de livraison, champ absent → `null`, `shipTo: null` sans adresse ; ni téléphone ni e-mail). Id au format `12-34567-89012` ou ancien format `itemId-transactionId`. Id mal formé, commande inconnue ou d'un autre vendeur → `404 NOT_FOUND`. Même scope que la liste |
 | `GET /auth/ebay/callback` | Retour d'eBay après connexion (publique, ouverte par le navigateur) |
 
+Une annonce (`Listing`) : `id`, `title`, `price` (`{ amount, currency }`, montant en chaîne), `quantityAvailable` (quantité encore en vente : quantité mise en vente moins quantité vendue), `quantitySold` (quantité déjà vendue), `url`, `imageUrl` (ou `null`), `status` (`ACTIVE` ou `ENDED` ; la liste ne renvoie que des `ACTIVE`). Dans une commande, `items[].quantity` est la quantité **achetée** sur la ligne, et `items[].lineTotal` le total de la ligne.
+
 Erreurs au format `{ "error": { "code", "message", "details"? } }`.
 
 ## Scripts
