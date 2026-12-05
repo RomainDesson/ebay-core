@@ -25,7 +25,6 @@ if ((REMOTE_URL === undefined) !== (REMOTE_KEY === undefined)) {
 }
 
 let childOutput = '';
-let gatewayChild;
 let gatewayExitCode;
 
 const IMAGE = process.env.SMOKE_IMAGE;
@@ -77,7 +76,6 @@ async function startGateway(databaseUrl) {
     DEBUG: '',
   };
   const child = spawnGateway(port, gatewayEnv, databaseUrl);
-  gatewayChild = child;
   child.stdout.on('data', (chunk) => {
     childOutput += chunk;
   });
