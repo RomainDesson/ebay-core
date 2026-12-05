@@ -6,7 +6,8 @@ import {
   fetchListing,
   type Listing,
   type ListingPagination,
-  reviseListingPrice,
+  type ListingRevision,
+  reviseInventoryStatus,
 } from '../ebayListings';
 import {
   fetchOrder,
@@ -43,7 +44,7 @@ export interface EbayGateway {
    * Changes a listing of the account's seller, then reads it again. Ownership is checked first
    * (NOT_FOUND), an ended listing is LISTING_ENDED; the write itself is never replayed.
    */
-  reviseListing(accountId: string, itemId: string, revision: { price: string }): Promise<Listing>;
+  reviseListing(accountId: string, itemId: string, revision: ListingRevision): Promise<Listing>;
   /** Orders of the account's seller, one page; EBAY_AUTH_REQUIRED without sell.fulfillment. */
   listOrders(accountId: string, query: OrderQuery): Promise<{ items: Order[]; total: number }>;
   /** An order of the account's seller, with its shipping address; NOT_FOUND when unknown. */
@@ -91,16 +92,20 @@ export function createEbayGateway({ clients }: EbayGatewayDependencies): EbayGat
 
     getListing,
 
-    async reviseListing(accountId, itemId, { price }) {
+    async reviseListing(accountId, itemId, revision) {
       const listing = await getListing(accountId, itemId);
       if (listing.status === 'ENDED') {
         throw new AppError('LISTING_ENDED', 'The listing has ended and cannot be changed');
       }
-      await clients.withAccount(accountId, (client) => reviseListingPrice(client, itemId, price), {
-        requiredScopes: [INVENTORY_SCOPE],
-        write: true,
-      });
-      // The price has changed from here: if this read fails, the client gets an error anyway.
+      await clients.withAccount(
+        accountId,
+        (client) => reviseInventoryStatus(client, itemId, revision),
+        {
+          requiredScopes: [INVENTORY_SCOPE],
+          write: true,
+        },
+      );
+      // eBay may have applied the change from here: if this read fails, the client gets an error anyway.
       return getListing(accountId, itemId);
     },
 
