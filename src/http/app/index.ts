@@ -25,7 +25,9 @@ export interface AppDependencies {
  * later, requires `Authorization: Bearer <GATEWAY_API_KEY>`.
  */
 export const PUBLIC_ROUTES: readonly PublicRoute[] = [
+  // Probe route (Docker HEALTHCHECK, hosts): GET, plus HEAD which Express answers via the GET handler.
   { method: 'GET', path: '/health' },
+  { method: 'HEAD', path: '/health' },
   // Called by the browser when eBay redirects back after login.
   { method: 'GET', path: '/auth/ebay/callback' },
 ];
@@ -45,12 +47,13 @@ export function createApp({ services, http, logSerializer = toLogSafe }: AppDepe
   app.use(helmet());
   app.use(createCors(http.corsOrigins));
   app.use(requireApiKey({ apiKey: http.apiKey, publicRoutes: PUBLIC_ROUTES }));
+  // Before the limiters: a probe every few seconds must never hit the per-IP limit.
+  app.use(healthRouter());
   app.use(limiters.byRejection);
   app.use(limiters.byKey);
   app.use(limiters.byIp);
   app.use(express.json({ limit: JSON_BODY_LIMIT }));
 
-  app.use(healthRouter());
   app.use(authRouter(accountService));
   app.use(accountsRouter(accountService, listingService, orderService));
 
