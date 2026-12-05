@@ -15,7 +15,7 @@ import {
   type OrderDetails,
   type OrderQuery,
 } from '../ebayOrders';
-import { FULFILLMENT_SCOPE } from '../scopes';
+import { FULFILLMENT_SCOPE, INVENTORY_READ_SCOPE, INVENTORY_SCOPE } from '../scopes';
 
 export type { Listing } from '../ebayListings';
 export type { Order, OrderDetails, OrderQuery } from '../ebayOrders';
@@ -61,8 +61,10 @@ const usernameOf = (user: EbayUser): string => {
 
 export function createEbayGateway({ clients }: EbayGatewayDependencies): EbayGateway {
   const getListing = (accountId: string, itemId: string) =>
-    clients.withAccount(accountId, (client) =>
-      fetchListing(client, itemId, async () => usernameOf(await fetchEbayUser(client))),
+    clients.withAccount(
+      accountId,
+      (client) => fetchListing(client, itemId, async () => usernameOf(await fetchEbayUser(client))),
+      { requiredScopes: [INVENTORY_READ_SCOPE] },
     );
 
   return {
@@ -78,7 +80,9 @@ export function createEbayGateway({ clients }: EbayGatewayDependencies): EbayGat
     },
 
     async listActiveListings(accountId, pagination) {
-      return clients.withAccount(accountId, (client) => fetchActiveListings(client, pagination));
+      return clients.withAccount(accountId, (client) => fetchActiveListings(client, pagination), {
+        requiredScopes: [INVENTORY_READ_SCOPE],
+      });
     },
 
     getListing,
@@ -89,8 +93,10 @@ export function createEbayGateway({ clients }: EbayGatewayDependencies): EbayGat
         throw new AppError('LISTING_ENDED', 'The listing has ended and cannot be changed');
       }
       await clients.withAccount(accountId, (client) => reviseListingPrice(client, itemId, price), {
+        requiredScopes: [INVENTORY_SCOPE],
         write: true,
       });
+      // The price has changed from here: if this read fails, the client gets an error anyway.
       return getListing(accountId, itemId);
     },
 

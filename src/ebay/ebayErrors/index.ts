@@ -30,6 +30,17 @@ export function ebayStatusOf(error: unknown): number | undefined {
   return undefined;
 }
 
+/**
+ * Trading answers a refused token in HTTP 200 + Ack Failure (IAF token expired or invalid, auth
+ * token invalid or hard expired): ebay-api throws them without any HTTP status.
+ */
+const TRADING_TOKEN_REFUSED_CODES = new Set(['21917053', '21916984', '931', '932']);
+
+/** True when eBay refused the access token: an HTTP 401, or its Trading equivalent. */
+const isTokenRefused = (error: unknown): boolean =>
+  ebayStatusOf(error) === 401 ||
+  (isLibError(error) && TRADING_TOKEN_REFUSED_CODES.has(String(error.errorCode)));
+
 /** Translates an error raised while calling eBay (axios or ebay-api) into a stable AppError. */
 export function fromEbayError(error: unknown): AppError {
   if (error instanceof AppError) return error;
@@ -39,7 +50,8 @@ export function fromEbayError(error: unknown): AppError {
   }
   const status = ebayStatusOf(error);
 
-  if (status === 401) {
+  // withAccount reacts to this code: forced refresh, then one replay for a read, none for a write.
+  if (isTokenRefused(error)) {
     return new AppError('EBAY_AUTH_EXPIRED', 'eBay authentication expired', { cause: error });
   }
   if (status === 429) {

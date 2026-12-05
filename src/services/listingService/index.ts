@@ -2,7 +2,7 @@ import type { EbayGateway, Listing } from '../../ebay';
 import { AppError } from '../../errors';
 import { parseAccountId, parseWith } from '../../validation';
 import type { Page } from '../pagination';
-import { itemIdSchema, listListingsQuerySchema, updateListingSchema } from './schemas';
+import { itemIdSchema, listListingsQuerySchema, MAX_PRICE, updateListingSchema } from './schemas';
 
 export interface ListingServiceDependencies {
   ebay: Pick<EbayGateway, 'listActiveListings' | 'getListing' | 'reviseListing'>;
@@ -45,7 +45,7 @@ export class ListingService {
     const revision = parseWith(
       updateListingSchema,
       body,
-      'Invalid body: price must be a decimal string above 0 with at most 2 decimals, and nothing else',
+      `Invalid body: price must be a decimal string above 0 and at most ${MAX_PRICE}, with at most 2 decimals, and nothing else`,
     );
     return this.deps.ebay.reviseListing(accountId, itemId, revision);
   }

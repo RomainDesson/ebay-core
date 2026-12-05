@@ -16,6 +16,7 @@ const config: EbayConfig = {
   marketplaceId: 'EBAY_FR',
   ruName: 'Test-RuName',
 };
+const INVENTORY_READ_SCOPE = 'https://api.ebay.com/oauth/api_scope/sell.inventory.readonly';
 const NOW = 1_800_000_000_000;
 const ACCOUNT_ID = '11111111-2222-4333-8444-555555555555';
 
@@ -89,6 +90,10 @@ const tradingHttpError = (
     },
   );
 };
+
+/** A real Trading answer (HTTP 200) refusing the IAF token as expired. */
+const tokenRefusedResponse = (root: string) =>
+  `<?xml version="1.0" encoding="UTF-8"?><${root} xmlns="urn:ebay:apis:eBLBaseComponents"><Ack>Failure</Ack><Errors><ShortMessage>secret-ebay-message</ShortMessage><ErrorCode>21917053</ErrorCode></Errors></${root}>`;
 
 const rejectionOf = async (promise: Promise<unknown>): Promise<AppError> => {
   try {
@@ -309,7 +314,11 @@ describe('createEbayGateway', () => {
   });
 
   describe('listActiveListings', () => {
-    const FR_ACCOUNT: Account = { ...ACCOUNT, marketplaceId: 'EBAY_FR' };
+    const FR_ACCOUNT: Account = {
+      ...ACCOUNT,
+      marketplaceId: 'EBAY_FR',
+      scopes: ['scope/a', INVENTORY_READ_SCOPE],
+    };
     const PAGINATION = { page: 1, pageSize: 25 };
 
     const tradingResponse = (inner: string) =>
@@ -375,7 +384,9 @@ describe('createEbayGateway', () => {
 
       it('should fail with INTERNAL_ERROR naming the marketplace, without calling eBay, when it has no site id', async () => {
         // Given
-        const { gateway, request } = setup({ found: ACCOUNT });
+        const { gateway, request } = setup({
+          found: { ...ACCOUNT, scopes: ['scope/a', INVENTORY_READ_SCOPE] },
+        });
 
         // When
         const error = await rejectionOf(gateway.listActiveListings(ACCOUNT_ID, PAGINATION));
@@ -642,11 +653,11 @@ describe('createEbayGateway', () => {
         },
       };
 
-      it('should refresh once, replay the call with the new token and return the listings when eBay answers 401', async () => {
+      it('should refresh once, replay the call with the new token and return the listings when eBay refuses the token (Ack Failure)', async () => {
         // Given
         const { gateway, request, tokenStore } = frSetup();
         request.post
-          .mockRejectedValueOnce(tradingHttpError(401))
+          .mockResolvedValueOnce({ data: tokenRefusedResponse('GetMyeBaySellingResponse') })
           .mockResolvedValueOnce({ data: activeList([itemXml()], 1) });
         request.postForm.mockResolvedValue(refreshResponse);
 
@@ -669,10 +680,10 @@ describe('createEbayGateway', () => {
         expect(replayOptions.headers['X-EBAY-API-IAF-TOKEN']).toBe('new-access-token');
       });
 
-      it('should answer EBAY_AUTH_EXPIRED after exactly two Trading calls and one refresh when eBay still answers 401', async () => {
+      it('should answer EBAY_AUTH_EXPIRED after exactly two Trading calls and one refresh when eBay refuses the token again (Ack Failure)', async () => {
         // Given
         const { gateway, request } = frSetup();
-        request.post.mockRejectedValue(tradingHttpError(401));
+        request.post.mockResolvedValue({ data: tokenRefusedResponse('GetMyeBaySellingResponse') });
         request.postForm.mockResolvedValue(refreshResponse);
 
         // When
@@ -687,7 +698,11 @@ describe('createEbayGateway', () => {
   });
 
   describe('getListing', () => {
-    const FR_ACCOUNT: Account = { ...ACCOUNT, marketplaceId: 'EBAY_FR' };
+    const FR_ACCOUNT: Account = {
+      ...ACCOUNT,
+      marketplaceId: 'EBAY_FR',
+      scopes: ['scope/a', INVENTORY_READ_SCOPE],
+    };
     const ITEM_ID = '110553212345';
 
     const getItemResponse = ({
@@ -731,7 +746,10 @@ describe('createEbayGateway', () => {
 
       it('should fail with INTERNAL_ERROR, without calling eBay, when the marketplace has no site id', async () => {
         // Given
-        const { gateway, request } = setupWith(getItemResponse(), ACCOUNT);
+        const { gateway, request } = setupWith(getItemResponse(), {
+          ...ACCOUNT,
+          scopes: ['scope/a', INVENTORY_READ_SCOPE],
+        });
 
         // When
         const error = await rejectionOf(gateway.getListing(ACCOUNT_ID, ITEM_ID));
@@ -907,18 +925,22 @@ describe('createEbayGateway', () => {
   });
 
   describe('getListing (401 from eBay)', () => {
-    const FR_ACCOUNT: Account = { ...ACCOUNT, marketplaceId: 'EBAY_FR' };
+    const FR_ACCOUNT: Account = {
+      ...ACCOUNT,
+      marketplaceId: 'EBAY_FR',
+      scopes: ['scope/a', INVENTORY_READ_SCOPE],
+    };
     const ITEM_ID = '110553212345';
     const item = `<?xml version="1.0" encoding="UTF-8"?><GetItemResponse xmlns="urn:ebay:apis:eBLBaseComponents"><Ack>Success</Ack><Item><ItemID>${ITEM_ID}</ItemID><Title>Vintage lamp</Title><Quantity>3</Quantity><Seller><UserID>seller_shop</UserID></Seller><SellingStatus><CurrentPrice currencyID="EUR">12.50</CurrentPrice><QuantitySold>1</QuantitySold><ListingStatus>Active</ListingStatus></SellingStatus><ListingDetails><ViewItemURL>https://www.ebay.fr/itm/${ITEM_ID}</ViewItemURL></ListingDetails></Item></GetItemResponse>`;
     const refreshResponse = {
       data: { access_token: 'new-access-token', expires_in: 7200, token_type: 'User Access Token' },
     };
 
-    it('should refresh once, replay the call with the new token and return the listing when eBay answers 401', async () => {
+    it('should refresh once, replay the call with the new token and return the listing when eBay refuses the token (Ack Failure)', async () => {
       // Given
       const { gateway, request, tokenStore } = setup({ found: FR_ACCOUNT });
       request.post
-        .mockRejectedValueOnce(tradingHttpError(401))
+        .mockResolvedValueOnce({ data: tokenRefusedResponse('GetItemResponse') })
         .mockResolvedValueOnce({ data: item });
       request.get.mockResolvedValue({ data: EBAY_USER });
       request.postForm.mockResolvedValue(refreshResponse);
@@ -940,10 +962,10 @@ describe('createEbayGateway', () => {
       );
     });
 
-    it('should answer EBAY_AUTH_EXPIRED after two Trading calls and one refresh when eBay still answers 401', async () => {
+    it('should answer EBAY_AUTH_EXPIRED after two Trading calls and one refresh when eBay refuses the token again (Ack Failure)', async () => {
       // Given
       const { gateway, request } = setup({ found: FR_ACCOUNT });
-      request.post.mockRejectedValue(tradingHttpError(401));
+      request.post.mockResolvedValue({ data: tokenRefusedResponse('GetItemResponse') });
       request.postForm.mockResolvedValue(refreshResponse);
 
       // When
