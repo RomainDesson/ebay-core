@@ -27,6 +27,7 @@ if ((REMOTE_URL === undefined) !== (REMOTE_KEY === undefined)) {
 let childOutput = '';
 
 const IMAGE = process.env.SMOKE_IMAGE;
+const CONTAINER = `ebay-core-smoke-image-${process.pid}`;
 
 /** Starts `npm run start:prod`, or the Docker image `SMOKE_IMAGE` (published on a free port). */
 function spawnGateway(port, gatewayEnv, databaseUrl) {
@@ -37,7 +38,7 @@ function spawnGateway(port, gatewayEnv, databaseUrl) {
       env: { ...process.env, ...gatewayEnv, PORT: String(port), DATABASE_URL: databaseUrl },
     });
   }
-  const name = `ebay-core-smoke-image-${process.pid}`;
+  const name = CONTAINER;
   onCleanup(() => spawnSync('docker', ['stop', name], { stdio: 'ignore' }));
   // `-e NAME` without a value takes it from our environment: no secret in the process list.
   const env = {
@@ -163,6 +164,20 @@ async function main() {
   cleanupOnSignals();
   const databaseUrl = await startDatabase('smoke', process.env.SMOKE_DATABASE_URL);
   await runChecks(await startGateway(databaseUrl), { write: true });
+  if (IMAGE !== undefined) await checkGracefulStop();
+}
+
+// docker stop sends SIGTERM, then SIGKILL after the grace period: a prompt stop with exit code 143
+// (128 + SIGTERM) means the signal reached the server through tini.
+async function checkGracefulStop() {
+  await check('docker stop -> server ends on SIGTERM, not SIGKILL', async () => {
+    const start = Date.now();
+    const stop = spawnSync('docker', ['stop', '--time', '20', CONTAINER], { encoding: 'utf8' });
+    if (stop.status !== 0) throw new Error('docker stop failed');
+    const elapsed = Date.now() - start;
+    if (elapsed > 10000)
+      throw new Error(`stop took ${elapsed} ms (SIGKILL after the grace period?)`);
+  });
 }
 
 try {

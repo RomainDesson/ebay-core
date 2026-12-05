@@ -65,14 +65,14 @@ Périmètre : **prix** et **quantité** d'une annonce, **fin d'annonce**, **n° 
 
 > [Milestone « Phase 6 — Tests »](https://github.com/RomainDesson/ebay-core/milestone/3).
 
-Les tests unitaires et de routes sont écrits au fil des phases. Reste : tests d'intégration sur un Postgres jetable (#13) et test de fumée de la gateway buildée (#29).
+Les tests unitaires et de routes sont écrits au fil des phases. Faits : tests d'intégration sur un Postgres jetable (#13) et test de fumée de la gateway buildée (#29).
 
 ### Phase 7 — Déploiement
 
 > [Milestone « Phase 7 — Déploiement (hébergement à choisir) »](https://github.com/RomainDesson/ebay-core/milestone/4).
 
 1. Fait : CI GitHub Actions (#22), migrations Prisma au démarrage en production (#23), healthcheck (#24).
-2. Prêt au déploiement : logs structurés `pino` (#26), garde-fous de configuration (#27), image Docker (#32), documentation d'exploitation (#33).
+2. Prêt au déploiement : logs structurés `pino` (#26), garde-fous de configuration (#27), image Docker (#32), documentation d'exploitation (#33, [OPERATIONS.md](OPERATIONS.md)).
 3. Choix de l'hébergeur (#34).
 4. Ensuite : déploiement sandbox (#36), RuName et recette sur la gateway déployée (#37), passage en production eBay (#38).
 

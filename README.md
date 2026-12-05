@@ -122,4 +122,4 @@ docker run --rm -p 3000:3000 --env-file .env.production ebay-core   # DATABASE_U
 
 ## Déploiement
 
-Hébergement pas encore choisi (PLAN.md, phase 7). Les logs sont du JSON sur stdout, une ligne par requête (sans en-têtes, query string ni corps) ; niveau réglable par `LOG_LEVEL` (défaut `info`). Derrière un proxy, régler `TRUST_PROXY` (défaut `0` : aucun proxy) avec le nombre de proxys ou une liste d'adresses ; `true` est refusé. Ne pas définir `DEBUG` : s'il active les logs d'`ebay-api` (`ebay:*`) avec `EBAY_SANDBOX=false`, le démarrage est refusé (avertissement en sandbox).
+Hébergement pas encore choisi (PLAN.md, phase 7). Tout le nécessaire à l'exploitation est dans [OPERATIONS.md](OPERATIONS.md) : instance unique, stockage des tokens, sauvegardes, rotation des secrets, variables obligatoires, healthcheck (`/health`), logs JSON sur stdout (`LOG_LEVEL`), `TRUST_PROXY` et checklist avant mise en ligne. Ne pas définir `DEBUG` : s'il active les logs d'`ebay-api` (`ebay:*`) avec `EBAY_SANDBOX=false`, le démarrage est refusé (avertissement en sandbox).

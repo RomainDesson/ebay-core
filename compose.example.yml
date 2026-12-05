@@ -12,7 +12,8 @@ services:
     init: true
     env_file: .env.production
     ports:
-      - '3000:3000'
+      # Loopback only: put a reverse proxy (TLS) in front, or change to '3000:3000' on purpose.
+      - '127.0.0.1:3000:3000'
     depends_on:
       postgres:
         condition: service_healthy
