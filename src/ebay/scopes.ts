@@ -1,6 +1,12 @@
 /** Orders (Sell Fulfillment), read and write: tracking numbers come in phase 5. */
 export const FULFILLMENT_SCOPE = 'https://api.ebay.com/oauth/api_scope/sell.fulfillment';
 
+/** Listings read through the Trading API (GetMyeBaySelling, GetItem). */
+export const INVENTORY_READ_SCOPE = 'https://api.ebay.com/oauth/api_scope/sell.inventory.readonly';
+
+/** Listings changed through the Trading API (ReviseInventoryStatus). */
+export const INVENTORY_SCOPE = 'https://api.ebay.com/oauth/api_scope/sell.inventory';
+
 /**
  * The single list of OAuth scopes requested when connecting a seller account: listings
  * (sell.inventory), orders (sell.fulfillment) and the seller identity (commerce.identity, read by
@@ -9,8 +15,8 @@ export const FULFILLMENT_SCOPE = 'https://api.ebay.com/oauth/api_scope/sell.fulf
  */
 export const EBAY_SCOPES: string[] = [
   'https://api.ebay.com/oauth/api_scope',
-  'https://api.ebay.com/oauth/api_scope/sell.inventory',
-  'https://api.ebay.com/oauth/api_scope/sell.inventory.readonly',
+  INVENTORY_SCOPE,
+  INVENTORY_READ_SCOPE,
   'https://api.ebay.com/oauth/api_scope/commerce.identity.readonly',
   FULFILLMENT_SCOPE,
 ];

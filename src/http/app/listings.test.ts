@@ -1,7 +1,7 @@
-import { AxiosError, AxiosHeaders, type InternalAxiosRequestConfig } from 'axios';
 import request from 'supertest';
 import type { AppConfig, EbayConfig } from '../../config/env';
 import { createEbayClientFactory, createEbayGateway, type EbayHttpRequest } from '../../ebay';
+import { EBAY_SCOPES } from '../../ebay/scopes';
 import { toLogSafe } from '../../errors';
 import { makeTestLogger } from '../../logging/testLogger';
 import { AccountService } from '../../services/accountService';
@@ -31,13 +31,19 @@ const EBAY_CONFIG: EbayConfig = {
   ruName: 'Test-RuName',
 };
 
+const READ_SCOPE = 'https://api.ebay.com/oauth/api_scope/sell.inventory.readonly';
+const WRITE_SCOPE = 'https://api.ebay.com/oauth/api_scope/sell.inventory';
+
+/** Trading error codes for a refused token: IAF expired / invalid, auth token invalid / hard expired. */
+const TOKEN_REFUSED_CODES = ['21917053', '21916984', '931', '932'];
+
 const connectedAccount = (status: Account['status'] = 'CONNECTED'): Account => ({
   id: ACCOUNT_ID,
   label: 'Shop',
   status,
   ebayUserId: 'ebay-user-1',
   marketplaceId: 'EBAY_FR',
-  scopes: ['scope/a'],
+  scopes: ['scope/a', READ_SCOPE, WRITE_SCOPE],
   createdAt: new Date('2026-12-03T10:00:00Z'),
 });
 
@@ -78,23 +84,6 @@ const REVISE_OK = `<?xml version="1.0" encoding="UTF-8"?><ReviseInventoryStatusR
 /** GetItem answer for the listing once its price is `price`. */
 const getItemAtPrice = (price: string, options: { seller?: string; status?: string } = {}) =>
   getItemResponse(options).replace('>12.50<', `>${price}<`);
-
-const unauthorized = () => {
-  const config = { headers: new AxiosHeaders() } as InternalAxiosRequestConfig;
-  return new AxiosError(
-    'failed',
-    'ERR_BAD_REQUEST',
-    config,
-    {},
-    {
-      status: 401,
-      statusText: '',
-      headers: {},
-      config,
-      data: '',
-    },
-  );
-};
 
 const tradingFailure = (code: string, root = 'GetItemResponse') =>
   `<?xml version="1.0" encoding="UTF-8"?><${root} xmlns="urn:ebay:apis:eBLBaseComponents"><Ack>Failure</Ack><Errors><ShortMessage>secret-ebay-message</ShortMessage><ErrorCode>${code}</ErrorCode></Errors></${root}>`;
@@ -222,6 +211,13 @@ class ListingsPage {
     this.ebayRequest.postForm.mockResolvedValue({
       data: { access_token: 'new-access', expires_in: 7200, token_type: 'User Access Token' },
     });
+  }
+
+  /** eBay refuses the token (Ack Failure `code`) on the first Trading call, then `then` answers. */
+  ebayRefusesTokenThenAnswers(code: string, root: string, then: string) {
+    this.ebayRequest.post
+      .mockResolvedValueOnce({ data: tradingFailure(code, root) })
+      .mockResolvedValue({ data: then });
   }
 
   patchItem(body: unknown = { price: '15.00' }, itemId = ITEM_ID, id = ACCOUNT_ID) {
@@ -353,6 +349,105 @@ describe('GET /accounts/:id/listings', () => {
   });
 });
 
+describe('GET /accounts/:id/listings (refused token)', () => {
+  it.each(TOKEN_REFUSED_CODES)(
+    'should refresh once, replay the call once and answer 200 when eBay refuses the token (code %s)',
+    async (code) => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayRefusesTokenThenAnswers(code, 'GetMyeBaySellingResponse', tradingResponse(1));
+      page.refreshSucceeds();
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.items).toEqual([listing(1)]);
+      expect(page.ebayRequest.postForm).toHaveBeenCalledTimes(1);
+      expect(page.tokenStore.replace).toHaveBeenCalledWith(
+        ACCOUNT_ID,
+        'access-token',
+        expect.objectContaining({ accessToken: 'new-access' }),
+      );
+      expect(page.tradingBodies('GetMyeBaySelling')).toHaveLength(2);
+      expect(page.ebayRequest.post.mock.calls[1][2]?.headers?.['X-EBAY-API-IAF-TOKEN']).toBe(
+        'new-access',
+      );
+    },
+  );
+
+  it.each(TOKEN_REFUSED_CODES)(
+    'should answer 502 EBAY_AUTH_EXPIRED after one refresh and two calls when eBay refuses the token again (code %s)',
+    async (code) => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayRequest.post.mockResolvedValue({
+        data: tradingFailure(code, 'GetMyeBaySellingResponse'),
+      });
+      page.refreshSucceeds();
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(502);
+      expect(res.body.error.code).toBe('EBAY_AUTH_EXPIRED');
+      expect(page.ebayRequest.postForm).toHaveBeenCalledTimes(1);
+      expect(page.tokenStore.replace).toHaveBeenCalledWith(
+        ACCOUNT_ID,
+        'access-token',
+        expect.objectContaining({ accessToken: 'new-access' }),
+      );
+      expect(page.tradingBodies('GetMyeBaySelling')).toHaveLength(2);
+    },
+  );
+});
+
+describe('GET /accounts/:id/listings (scope)', () => {
+  it('should answer 409 EBAY_AUTH_REQUIRED, without calling eBay, when the account lacks the inventory read scope', async () => {
+    // Given
+    const page = new ListingsPage({ ...connectedAccount(), scopes: ['scope/a', WRITE_SCOPE] });
+
+    // When
+    const res = await page.get();
+
+    // Then
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('EBAY_AUTH_REQUIRED');
+    expect(page.ebayRequest.post).not.toHaveBeenCalled();
+  });
+});
+
+describe('Trading scopes of an account connected with EBAY_SCOPES', () => {
+  const account = { ...connectedAccount(), scopes: EBAY_SCOPES };
+
+  it('should still list the active listings', async () => {
+    // Given
+    const page = new ListingsPage(account);
+    page.ebayAnswers(1);
+
+    // When
+    const res = await page.get();
+
+    // Then
+    expect(res.status).toBe(200);
+  });
+
+  it('should still change the price of a listing', async () => {
+    // Given
+    const page = new ListingsPage(account);
+    page.ebayAnswersRevision({ reads: [getItemResponse(), getItemAtPrice('15.00')] });
+
+    // When
+    const res = await page.patchItem({ price: '15.00' });
+
+    // Then
+    expect(res.status).toBe(200);
+    expect(page.tradingBodies('ReviseInventoryStatus')).toHaveLength(1);
+  });
+});
+
 describe('GET /accounts/:id/listings (quota)', () => {
   it('should answer 429 EBAY_RATE_LIMIT when the Trading quota is exhausted', async () => {
     // Given
@@ -367,6 +462,70 @@ describe('GET /accounts/:id/listings (quota)', () => {
     // Then
     expect(res.status).toBe(429);
     expect(res.body.error.code).toBe('EBAY_RATE_LIMIT');
+  });
+});
+
+describe('GET /accounts/:id/listings/:itemId (refused token)', () => {
+  it.each(TOKEN_REFUSED_CODES)(
+    'should refresh once, replay the call once and answer 200 when eBay refuses the token (code %s)',
+    async (code) => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersItem(getItemResponse());
+      page.ebayRefusesTokenThenAnswers(code, 'GetItemResponse', getItemResponse());
+      page.refreshSucceeds();
+
+      // When
+      const res = await page.getItem();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.id).toBe(ITEM_ID);
+      expect(page.ebayRequest.postForm).toHaveBeenCalledTimes(1);
+      expect(page.tokenStore.replace).toHaveBeenCalledWith(
+        ACCOUNT_ID,
+        'access-token',
+        expect.objectContaining({ accessToken: 'new-access' }),
+      );
+      expect(page.tradingBodies('GetItem')).toHaveLength(2);
+    },
+  );
+
+  it.each(TOKEN_REFUSED_CODES)(
+    'should answer 502 EBAY_AUTH_EXPIRED after one refresh and two calls when eBay refuses the token again (code %s)',
+    async (code) => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersItem(tradingFailure(code));
+      page.refreshSucceeds();
+
+      // When
+      const res = await page.getItem();
+
+      // Then
+      expect(res.status).toBe(502);
+      expect(res.body.error.code).toBe('EBAY_AUTH_EXPIRED');
+      expect(page.ebayRequest.postForm).toHaveBeenCalledTimes(1);
+      expect(page.tokenStore.replace).toHaveBeenCalledWith(
+        ACCOUNT_ID,
+        'access-token',
+        expect.objectContaining({ accessToken: 'new-access' }),
+      );
+      expect(page.tradingBodies('GetItem')).toHaveLength(2);
+    },
+  );
+
+  it('should answer 409 EBAY_AUTH_REQUIRED, without calling eBay, when the account lacks the inventory read scope', async () => {
+    // Given
+    const page = new ListingsPage({ ...connectedAccount(), scopes: ['scope/a', WRITE_SCOPE] });
+
+    // When
+    const res = await page.getItem();
+
+    // Then
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('EBAY_AUTH_REQUIRED');
+    expect(page.ebayRequest.post).not.toHaveBeenCalled();
   });
 });
 
@@ -612,21 +771,92 @@ describe('PATCH /accounts/:id/listings/:itemId', () => {
   });
 
   describe('write replay rule', () => {
-    it('should refresh once and answer 502 EBAY_AUTH_EXPIRED after a single write when eBay answers 401', async () => {
+    it.each(TOKEN_REFUSED_CODES)(
+      'should refresh once and answer 502 EBAY_AUTH_EXPIRED after a single write when eBay refuses the token (code %s)',
+      async (code) => {
+        // Given
+        const page = new ListingsPage();
+        page.ebayAnswersRevision({
+          reads: [getItemResponse()],
+          revise: tradingFailure(code, 'ReviseInventoryStatusResponse'),
+        });
+        page.refreshSucceeds();
+
+        // When
+        const res = await page.patchItem();
+
+        // Then
+        expect(res.status).toBe(502);
+        expect(res.body.error.code).toBe('EBAY_AUTH_EXPIRED');
+        expect(page.tradingBodies('ReviseInventoryStatus')).toHaveLength(1);
+        expect(page.ebayRequest.postForm).toHaveBeenCalledTimes(1);
+        expect(page.tokenStore.replace).toHaveBeenCalledWith(
+          ACCOUNT_ID,
+          'access-token',
+          expect.objectContaining({ accessToken: 'new-access' }),
+        );
+      },
+    );
+  });
+
+  describe('scopes', () => {
+    it('should answer 409 EBAY_AUTH_REQUIRED, without any ReviseInventoryStatus call, when the account only has the read scope', async () => {
       // Given
-      const page = new ListingsPage();
-      page.ebayAnswersRevision({ reads: [getItemResponse()], revise: unauthorized() });
-      page.refreshSucceeds();
+      const page = new ListingsPage({ ...connectedAccount(), scopes: ['scope/a', READ_SCOPE] });
+      page.ebayAnswersRevision({ reads: [getItemResponse(), getItemAtPrice('15.00')] });
 
       // When
       const res = await page.patchItem();
 
       // Then
-      expect(res.status).toBe(502);
-      expect(res.body.error.code).toBe('EBAY_AUTH_EXPIRED');
-      expect(page.tradingBodies('ReviseInventoryStatus')).toHaveLength(1);
-      expect(page.ebayRequest.postForm).toHaveBeenCalledTimes(1);
+      expect(res.status).toBe(409);
+      expect(res.body.error.code).toBe('EBAY_AUTH_REQUIRED');
+      expect(page.tradingBodies('ReviseInventoryStatus')).toHaveLength(0);
     });
+
+    it('should answer 409 EBAY_AUTH_REQUIRED, without calling eBay, when the account lacks the read scope', async () => {
+      // Given
+      const page = new ListingsPage({ ...connectedAccount(), scopes: ['scope/a', WRITE_SCOPE] });
+
+      // When
+      const res = await page.patchItem();
+
+      // Then
+      expect(res.status).toBe(409);
+      expect(res.body.error.code).toBe('EBAY_AUTH_REQUIRED');
+      expect(page.ebayRequest.post).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('price upper bound', () => {
+    it.each(['1000000', '1000000.00'])('should accept the price %s', async (price) => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersRevision({ reads: [getItemResponse(), getItemAtPrice(price)] });
+
+      // When
+      const res = await page.patchItem({ price });
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(page.tradingBodies('ReviseInventoryStatus')).toHaveLength(1);
+    });
+
+    it.each(['1000000.01', '99999999'])(
+      'should answer 400 VALIDATION_ERROR for the price %s, without calling eBay',
+      async (price) => {
+        // Given
+        const page = new ListingsPage();
+
+        // When
+        const res = await page.patchItem({ price });
+
+        // Then
+        expect(res.status).toBe(400);
+        expect(res.body.error.code).toBe('VALIDATION_ERROR');
+        expect(page.ebayRequest.post).not.toHaveBeenCalled();
+      },
+    );
   });
 
   describe('account', () => {
