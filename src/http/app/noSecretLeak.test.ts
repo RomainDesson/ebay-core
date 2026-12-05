@@ -10,7 +10,7 @@ import {
   type EbayHttpRequest,
   redactEbayError,
 } from '../../ebay';
-import { FULFILLMENT_SCOPE } from '../../ebay/scopes';
+import { FULFILLMENT_SCOPE, INVENTORY_READ_SCOPE, INVENTORY_SCOPE } from '../../ebay/scopes';
 import { AppError, createLogSerializer, toLogSafe } from '../../errors';
 import { makeTestLogger } from '../../logging/testLogger';
 import { AccountService } from '../../services/accountService';
@@ -181,7 +181,7 @@ const STORED_ACCOUNT = {
   status: 'CONNECTED' as const,
   ebayUserId: 'ebay-user-1',
   marketplaceId: 'EBAY_FR',
-  scopes: ['scope-a', FULFILLMENT_SCOPE],
+  scopes: ['scope-a', FULFILLMENT_SCOPE, INVENTORY_READ_SCOPE, INVENTORY_SCOPE],
   createdAt: new Date('2026-12-03T10:00:00Z'),
   accessToken: ACCESS_TOKEN,
   refreshToken: REFRESH_TOKEN,
@@ -231,22 +231,33 @@ const TRADING_ITEM_XML = `<?xml version="1.0" encoding="UTF-8"?>
     <Title>Vintage lamp</Title>
     <Quantity>3</Quantity>
     <Seller><UserID>seller</UserID></Seller>
+    <PrivateNotes>${REFRESH_TOKEN}</PrivateNotes>
     <SellingStatus><CurrentPrice currencyID="EUR">12.50</CurrentPrice><QuantitySold>1</QuantitySold><ListingStatus>Active</ListingStatus></SellingStatus>
     <ListingDetails><ViewItemURL>https://www.ebay.fr/itm/110553212345</ViewItemURL></ListingDetails>
   </Item>
 </GetItemResponse>`;
 
+/** Trading write answers: the marker sits in a field the gateway does not map. */
+const tradingWriteXml = (call: string) => `<?xml version="1.0" encoding="UTF-8"?>
+<${call}Response xmlns="urn:ebay:apis:eBLBaseComponents"><Ack>Success</Ack><Build>${ACCESS_TOKEN}</Build></${call}Response>`;
+
+const SHIPPING_FULFILLMENT_URL = '/shipping_fulfillment';
+
 const tradingAnswer = (
   _url: string,
   _body: unknown,
   options?: { headers?: Record<string, unknown> },
-) =>
-  Promise.resolve({
-    data:
-      options?.headers?.['X-EBAY-API-CALL-NAME'] === 'GetItem'
-        ? TRADING_ITEM_XML
-        : TRADING_LISTINGS_XML,
-  });
+) => Promise.resolve({ data: tradingData(_url, options?.headers?.['X-EBAY-API-CALL-NAME']) });
+
+const tradingData = (url: string, call: unknown) => {
+  if (url.includes(SHIPPING_FULFILLMENT_URL)) {
+    return { fulfillmentId: 'F1', trackingNote: CERT_ID };
+  }
+  if (call === 'ReviseInventoryStatus' || call === 'EndFixedPriceItem') {
+    return tradingWriteXml(call);
+  }
+  return call === 'GetItem' ? TRADING_ITEM_XML : TRADING_LISTINGS_XML;
+};
 
 /** Sell Fulfillment getOrders answer: personal data of the buyer, and a marker in each field not mapped. */
 const EBAY_ORDERS = {
@@ -279,6 +290,13 @@ const EBAY_ORDERS = {
 /** getOrder answer: shipTo name and address are mapped, so the markers sit in phone and email only. */
 const EBAY_ORDER_DETAIL = {
   ...EBAY_ORDERS.orders[0],
+  lineItems: [
+    {
+      ...EBAY_ORDERS.orders[0].lineItems[0],
+      lineItemId: 'L1',
+      lineItemFulfillmentStatus: 'NOT_STARTED',
+    },
+  ],
   fulfillmentStartInstructions: [
     {
       shippingStep: {
@@ -400,6 +418,19 @@ const assertNoLeak = (res: Pick<Response, 'text' | 'headers'>) => {
   }
 };
 
+/** Valid body of each write route: the success answers must go through the write path. */
+const WRITE_BODIES: Record<string, object> = {
+  'POST /accounts': { label: 'x' },
+  'PATCH /accounts/:id': { label: 'x' },
+  'POST /accounts/:id/reauth': {},
+  'PATCH /accounts/:id/listings/:itemId': { price: '12.50', quantityAvailable: 3 },
+  'POST /accounts/:id/listings/:itemId/end': {},
+  'POST /accounts/:id/orders/:orderId/shipping': {
+    carrier: 'COLISSIMO',
+    trackingNumber: '6A12345678901',
+  },
+};
+
 type Verb = 'get' | 'post' | 'patch' | 'delete' | 'put';
 
 const callRoute = (app: Express, entry: RouteEntry, withKey: boolean) => {
@@ -410,7 +441,8 @@ const callRoute = (app: Express, entry: RouteEntry, withKey: boolean) => {
   const verb = (entry.method === 'USE' ? 'get' : entry.method.toLowerCase()) as Verb;
   const call = request(app)[verb](url);
   if (withKey) call.set('Authorization', `Bearer ${API_KEY}`);
-  return verb === 'post' || verb === 'patch' ? call.send({ label: 'x' }) : call;
+  const body = WRITE_BODIES[describeRoute(entry)];
+  return verb === 'post' || verb === 'patch' ? call.send(body ?? { label: 'x' }) : call;
 };
 
 const ROUTES = enumerateRoutes(makeStack().app);
@@ -508,6 +540,20 @@ describe('enumerateRoutes', () => {
   });
 });
 
+describe('write bodies', () => {
+  it('should hold a valid body for every POST and PATCH route of the real app', () => {
+    // Given
+    const writes = ROUTES.filter((route) => ['POST', 'PATCH'].includes(route.method));
+
+    // When
+    const missing = writes.map(describeRoute).filter((name) => !(name in WRITE_BODIES));
+
+    // Then
+    expect(writes).not.toHaveLength(0);
+    expect(missing).toEqual([]);
+  });
+});
+
 describe('assertNoLeak', () => {
   it.each(SECRETS)('should throw when %s is in the body', (secret) => {
     expect(() => assertNoLeak({ text: `{"token":"${secret}"}`, headers: {} })).toThrow();
@@ -551,6 +597,7 @@ describe('no secret in any response of any route', () => {
     // Then
     expect(res.status).not.toBe(401);
     expect(res.status).not.toBe(404);
+    if (describeRoute(route) in WRITE_BODIES) expect(res.status).toBe(200);
     assertNoLeak(res);
   });
 

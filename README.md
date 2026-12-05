@@ -90,7 +90,7 @@ curl http://localhost:3000/accounts -H "Authorization: Bearer $GATEWAY_API_KEY"
 
 Une annonce (`Listing`) : `id`, `title`, `price` (`{ amount, currency }`, montant en chaîne), `quantityAvailable` (quantité encore en vente : quantité mise en vente moins quantité vendue), `quantitySold` (quantité déjà vendue), `url`, `imageUrl` (ou `null`), `status` (`ACTIVE` ou `ENDED` ; la liste ne renvoie que des `ACTIVE`). Dans une commande, `items[].quantity` est la quantité **achetée** sur la ligne, et `items[].lineTotal` le total de la ligne.
 
-Erreurs au format `{ "error": { "code", "message", "details"? } }`.
+Erreurs au format `{ "error": { "code", "message", "details"? } }`. Si eBay refuse une écriture dans l'état actuel de la ressource (HTTP 409 chez eBay, ex. commande déjà expédiée entre la lecture et l'écriture), la gateway répond `409 EBAY_CONFLICT` : relire la ressource plutôt que relancer.
 
 ## Scripts
 

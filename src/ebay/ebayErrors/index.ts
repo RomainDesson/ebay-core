@@ -71,6 +71,12 @@ export function fromEbayError(error: unknown): AppError {
   if (isTokenRefused(error)) {
     return new AppError('EBAY_AUTH_EXPIRED', 'eBay authentication expired', { cause: error });
   }
+  // eBay refuses the request given the resource's current state (e.g. an order already shipped).
+  if (status === 409) {
+    return new AppError('EBAY_CONFLICT', 'eBay refused the change in the current state', {
+      cause: error,
+    });
+  }
   if (status === 429 || isTradingQuotaError(error)) {
     return new AppError('EBAY_RATE_LIMIT', 'eBay rate limit reached', { cause: error });
   }
