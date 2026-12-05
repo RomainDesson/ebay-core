@@ -1054,6 +1054,26 @@ describe('POST /accounts/:id/orders/:orderId/shipping', () => {
     });
   });
 
+  describe('eBay conflict', () => {
+    it('should answer 409 EBAY_CONFLICT after a single write, without buyer data, when eBay answers 409', async () => {
+      // Given
+      const page = new ShippingPage();
+      page.ebayAnswers([TO_SHIP]);
+      page.ebayRequest.post.mockRejectedValue(httpError(409, TO_SHIP));
+
+      // When
+      const res = await page.ship();
+
+      // Then
+      expect(res.status).toBe(409);
+      expect(res.body.error.code).toBe('EBAY_CONFLICT');
+      expect(page.ebayRequest.post).toHaveBeenCalledTimes(1);
+      for (const value of ['Marie Martin', '3 avenue Foch', ...PERSONAL]) {
+        expect(res.text).not.toContain(value);
+      }
+    });
+  });
+
   describe('scopes', () => {
     it('should answer 409 EBAY_AUTH_REQUIRED, without calling eBay, when the account lacks the fulfillment scope', async () => {
       // Given

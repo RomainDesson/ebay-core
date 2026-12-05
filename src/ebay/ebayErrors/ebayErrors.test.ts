@@ -56,6 +56,7 @@ describe('fromEbayError', () => {
   it.each([
     [401, 'EBAY_AUTH_EXPIRED'],
     [429, 'EBAY_RATE_LIMIT'],
+    [409, 'EBAY_CONFLICT'],
     [400, 'EBAY_API_ERROR'],
     [404, 'EBAY_API_ERROR'],
     [500, 'EBAY_API_ERROR'],
@@ -180,6 +181,7 @@ describe('fromEbayError with ebay-api errors', () => {
   it.each([
     [401, 'EBAY_AUTH_EXPIRED'],
     [429, 'EBAY_RATE_LIMIT'],
+    [409, 'EBAY_CONFLICT'],
     [400, 'EBAY_API_ERROR'],
     [500, 'EBAY_API_ERROR'],
   ])('should map a library error with an eBay %i response to %s', (ebayStatus, code) => {
