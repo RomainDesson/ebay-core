@@ -12,6 +12,7 @@ import {
 } from '../../ebay';
 import { FULFILLMENT_SCOPE } from '../../ebay/scopes';
 import { AppError, createLogSerializer, toLogSafe } from '../../errors';
+import { makeTestLogger } from '../../logging/testLogger';
 import { AccountService } from '../../services/accountService';
 import { ListingService } from '../../services/listingService';
 import { createOAuthStateSigner } from '../../services/oauthState';
@@ -369,6 +370,7 @@ const makeStack = (failure: Failure = 'none') => {
     stateSigner,
     marketplaceId: EBAY_CONFIG.marketplaceId,
   });
+  const testLogger = makeTestLogger();
   const app = createApp({
     services: {
       accountService,
@@ -377,8 +379,9 @@ const makeStack = (failure: Failure = 'none') => {
     },
     http: HTTP,
     logSerializer: createLogSerializer([redactEbayError]),
+    logger: testLogger.logger,
   });
-  return { app, accountStore, tokenStore, ebayRequest };
+  return { app, accountStore, tokenStore, ebayRequest, testLogger };
 };
 
 // ---------------------------------------------------------------------------
@@ -537,14 +540,6 @@ describe('the fake stores hold the markers', () => {
 });
 
 describe('no secret in any response of any route', () => {
-  beforeEach(() => {
-    jest.spyOn(console, 'error').mockImplementation(() => {});
-  });
-
-  afterEach(() => {
-    jest.restoreAllMocks();
-  });
-
   it.each(routeCases(ROUTES))('%s: success answer with the key', async (_name, route) => {
     // Given
     const { app } = makeStack();
@@ -662,21 +657,13 @@ describe('no secret in any response of any route', () => {
 });
 
 describe('no secret in the HTML callback page', () => {
-  beforeEach(() => {
-    jest.spyOn(console, 'error').mockImplementation(() => {});
-  });
-
-  afterEach(() => {
-    jest.restoreAllMocks();
-  });
-
   it.each<[string, Failure, number]>([
     ['success', 'none', 200],
     ['an AppError failure', 'app-error', 502],
     ['a raw Error failure', 'raw-error', 500],
   ])('should render %s without any secret', async (_label, failure, status) => {
     // Given
-    const { app } = makeStack(failure);
+    const { app, testLogger } = makeStack(failure);
 
     // When
     const res = await request(app).get(
@@ -687,40 +674,16 @@ describe('no secret in the HTML callback page', () => {
     expect(res.status).toBe(status);
     expect(res.type).toBe('text/html');
     assertNoLeak(res);
+    // The failing error embeds the marker in its own message: only the request line is checked.
+    const requestLines = testLogger.lines().filter((line) => line.msg === 'request');
+    expect(requestLines).toHaveLength(1);
+    expect(JSON.stringify(requestLines)).not.toContain(ACCESS_TOKEN);
   });
 });
 
 describe('no Authorization header in the logs', () => {
   const WRONG_BEARER = 'LEAKCHECK_WRONG_BEARER_44e0d1';
   const LOG_SECRETS = [API_KEY, WRONG_BEARER, ACCESS_TOKEN];
-  const CONSOLE_METHODS = ['log', 'info', 'warn', 'error', 'debug'] as const;
-
-  let writes: string[];
-
-  const everythingLogged = () =>
-    [
-      ...CONSOLE_METHODS.flatMap((method) => jest.mocked(console[method]).mock.calls.flat()).map(
-        (arg) => inspect(arg, { depth: Infinity }),
-      ),
-      ...writes,
-    ].join('\n');
-
-  beforeEach(() => {
-    writes = [];
-    for (const method of CONSOLE_METHODS) {
-      jest.spyOn(console, method).mockImplementation(() => {});
-    }
-    for (const stream of [process.stdout, process.stderr]) {
-      jest.spyOn(stream, 'write').mockImplementation((chunk: unknown) => {
-        writes.push(String(chunk));
-        return true;
-      });
-    }
-  });
-
-  afterEach(() => {
-    jest.restoreAllMocks();
-  });
 
   const failingError = () =>
     Object.assign(new Error('boom'), {
@@ -730,7 +693,7 @@ describe('no Authorization header in the logs', () => {
 
   it('should not log the key nor a wrong Bearer on 401, 200 and a logged 5xx', async () => {
     // Given
-    const { app, accountStore } = makeStack();
+    const { app, accountStore, testLogger } = makeStack();
     accountStore.list.mockRejectedValue(failingError());
 
     // When
@@ -742,8 +705,9 @@ describe('no Authorization header in the logs', () => {
 
     // Then
     expect(failed.status).toBe(500);
-    expect(console.error).toHaveBeenCalled();
-    for (const secret of LOG_SECRETS) expect(everythingLogged()).not.toContain(secret);
+    expect(testLogger.lines().filter((line) => line.level === 50)).not.toHaveLength(0);
+    expect(testLogger.lines().filter((line) => line.msg === 'request')).toHaveLength(5);
+    for (const secret of LOG_SECRETS) expect(testLogger.text()).not.toContain(secret);
   });
 
   it.each([

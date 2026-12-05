@@ -1,6 +1,7 @@
 import request from 'supertest';
 import type { AppConfig } from '../../config/env';
 import { AppError, toLogSafe } from '../../errors';
+import { makeTestLogger } from '../../logging/testLogger';
 import type { AccountServicePort, ListingServicePort, OrderServicePort } from '../routes/types';
 import { createApp, PUBLIC_ROUTES } from '.';
 
@@ -76,12 +77,12 @@ const makeApp = (
     services: { accountService, listingService, orderService },
     http,
     logSerializer: toLogSafe,
+    logger: makeTestLogger().logger,
   });
 
 describe('createApp', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    jest.spyOn(console, 'log').mockImplementation(() => {});
   });
 
   afterEach(() => {
@@ -362,7 +363,6 @@ describe('createApp', () => {
       ],
       ['an eBay failure', new AppError('EBAY_API_ERROR', 'eBay API request failed'), 502],
     ])('should answer %s in the unified error format', async (_label, failure, status) => {
-      jest.spyOn(console, 'error').mockImplementation(() => {});
       const accountService = makeAccountService();
       accountService.getSellerIdentity.mockRejectedValue(failure);
 
@@ -452,7 +452,6 @@ describe('createApp', () => {
       ['an unknown account', new AppError('NOT_FOUND', 'Account not found'), 404],
       ['a failed exchange', new AppError('EBAY_API_ERROR', 'eBay API error (status 400)'), 502],
     ])('should render %s as an HTML error page', async (_label, failure, status) => {
-      jest.spyOn(console, 'error').mockImplementation(() => {});
       const accountService = makeAccountService();
       accountService.completeAuthorization.mockRejectedValue(failure);
 
@@ -470,7 +469,6 @@ describe('createApp', () => {
       ['EBAY_ACCOUNT_MISMATCH', 'Account belongs to another eBay seller <b>x</b>'],
       ['EBAY_ACCOUNT_ALREADY_LINKED', 'Seller already linked to another account <b>x</b>'],
     ] as const)('should render %s as a 409 HTML page with escaped text', async (code, message) => {
-      jest.spyOn(console, 'error').mockImplementation(() => {});
       const accountService = makeAccountService();
       accountService.completeAuthorization.mockRejectedValue(new AppError(code, message));
 
@@ -486,7 +484,6 @@ describe('createApp', () => {
     });
 
     it('should render an unexpected error as a generic HTML 500 page', async () => {
-      jest.spyOn(console, 'error').mockImplementation(() => {});
       const accountService = makeAccountService();
       accountService.completeAuthorization.mockRejectedValue(new Error('<b>boom</b>'));
 
@@ -656,6 +653,7 @@ describe('createApp', () => {
         },
         http: { ...HTTP, apiKey: 'z'.repeat(32) },
         logSerializer: toLogSafe,
+        logger: makeTestLogger().logger,
       });
 
       expect((await request(app).get('/accounts').set(AUTH)).status).toBe(401);
@@ -879,9 +877,119 @@ describe('createApp', () => {
     });
   });
 
+  describe('request logging', () => {
+    const makeLoggedApp = (accountService: AccountServicePort = makeAccountService()) => {
+      const testLogger = makeTestLogger();
+      const app = createApp({
+        services: {
+          accountService,
+          listingService: makeListingService(),
+          orderService: makeOrderService(),
+        },
+        http: HTTP,
+        logSerializer: toLogSafe,
+        logger: testLogger.logger,
+      });
+      return { app, testLogger };
+    };
+
+    it('should log one request line without the key, the code, the state nor the body', async () => {
+      // Given
+      const { app, testLogger } = makeLoggedApp();
+
+      // When
+      const res = await request(app)
+        .post('/auth/ebay/callback?code=KNOWN_CODE_MARKER&state=KNOWN_STATE_MARKER')
+        .set(AUTH)
+        .send({ token: 'KNOWN_BODY_MARKER' });
+
+      // Then
+      expect(testLogger.lines()).toEqual([
+        expect.objectContaining({
+          msg: 'request',
+          method: 'POST',
+          path: '/auth/ebay/callback',
+          status: res.status,
+          durationMs: expect.any(Number),
+        }),
+      ]);
+      for (const marker of [
+        API_KEY,
+        'KNOWN_CODE_MARKER',
+        'KNOWN_STATE_MARKER',
+        'KNOWN_BODY_MARKER',
+      ]) {
+        expect(testLogger.text()).not.toContain(marker);
+      }
+    });
+
+    it('should not leak the key, the code and the state when the public callback is called', async () => {
+      // Given
+      const accountService = makeAccountService();
+      accountService.completeAuthorization.mockRejectedValue(
+        new AppError('EBAY_API_ERROR', 'eBay API error (status 400)'),
+      );
+      const { app, testLogger } = makeLoggedApp(accountService);
+
+      // When
+      const res = await request(app)
+        .get('/auth/ebay/callback?code=KNOWN_CODE_MARKER&state=KNOWN_STATE_MARKER')
+        .set(AUTH)
+        .set('Cookie', 'session=KNOWN_COOKIE_MARKER');
+
+      // Then
+      expect(res.status).toBe(502);
+      expect(testLogger.lines()).toContainEqual(
+        expect.objectContaining({
+          msg: 'request',
+          method: 'GET',
+          path: '/auth/ebay/callback',
+          status: 502,
+        }),
+      );
+      for (const marker of [
+        API_KEY,
+        'KNOWN_CODE_MARKER',
+        'KNOWN_STATE_MARKER',
+        'KNOWN_COOKIE_MARKER',
+      ]) {
+        expect(testLogger.text()).not.toContain(marker);
+      }
+    });
+
+    it('should log requests refused with 401 and answered with 404', async () => {
+      // Given
+      const { app, testLogger } = makeLoggedApp();
+
+      // When
+      await request(app).get('/accounts');
+      await request(app).get('/unknown-route').set(AUTH);
+
+      // Then
+      expect(testLogger.lines().map((line) => [line.path, line.status])).toEqual([
+        ['/accounts', 401],
+        ['/unknown-route', 404],
+      ]);
+    });
+
+    it('should not log a 4xx as an error', async () => {
+      // Given
+      const accountService = makeAccountService();
+      accountService.getSellerIdentity.mockRejectedValue(new AppError('NOT_FOUND', 'Not found'));
+      const { app, testLogger } = makeLoggedApp(accountService);
+
+      // When
+      await request(app).get(`/accounts/${ACCOUNT.id}/me`).set(AUTH);
+
+      // Then
+      expect(testLogger.lines().filter((line) => line.level === 50)).toEqual([]);
+    });
+  });
+
   describe('log serializer', () => {
     it('should log 5xx errors through the injected logSerializer', async () => {
-      const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+      // Given
+      const testLogger = makeTestLogger();
       const logSerializer = jest.fn(() => ({ serialized: 'SERIALIZED_MARKER' }));
       const failure = new AppError('EBAY_API_ERROR', 'eBay down');
       const accountService = makeAccountService();
@@ -894,14 +1002,22 @@ describe('createApp', () => {
         },
         http: HTTP,
         logSerializer,
+        logger: testLogger.logger,
       });
 
+      // When
       await request(app).get('/accounts').set(AUTH);
 
+      // Then
       expect(logSerializer).toHaveBeenCalledWith(failure);
-      expect(errorSpy).toHaveBeenCalledWith(expect.anything(), {
-        serialized: 'SERIALIZED_MARKER',
-      });
+      expect(testLogger.lines().filter((line) => line.level === 50)).toEqual([
+        expect.objectContaining({
+          msg: 'request failed',
+          method: 'GET',
+          path: '/accounts',
+          error: { serialized: 'SERIALIZED_MARKER' },
+        }),
+      ]);
     });
 
     it('should require a logSerializer', () => {

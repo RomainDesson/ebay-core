@@ -3,6 +3,7 @@ import request from 'supertest';
 import type { AppConfig, EbayConfig } from '../../config/env';
 import { createEbayClientFactory, createEbayGateway, type EbayHttpRequest } from '../../ebay';
 import { toLogSafe } from '../../errors';
+import { makeTestLogger } from '../../logging/testLogger';
 import { AccountService } from '../../services/accountService';
 import { ListingService } from '../../services/listingService';
 import { createOAuthStateSigner } from '../../services/oauthState';
@@ -149,6 +150,7 @@ const setup = (account: Account | null = connectedAccount()) => {
     },
     http: HTTP,
     logSerializer: toLogSafe,
+    logger: makeTestLogger().logger,
   });
   return { app, ebayRequest, tokenStore };
 };

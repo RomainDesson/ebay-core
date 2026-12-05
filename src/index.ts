@@ -8,6 +8,7 @@ import {
 } from './ebay';
 import { createLogSerializer } from './errors';
 import { createApp } from './http/app';
+import { createLogger } from './logging';
 import { AccountService } from './services/accountService';
 import { ListingService } from './services/listingService';
 import { createOAuthStateSigner } from './services/oauthState';
@@ -19,8 +20,12 @@ import { PrismaTokenStore } from './store/prismaTokenStore';
 
 const logSafe = createLogSerializer([redactEbayError, redactPrismaLog]);
 
+// Created before the config is read, so that a config failure is logged like everything else.
+const bootstrapLogger = createLogger({ level: 'info' });
+
 async function main(): Promise<void> {
-  const config = loadConfig();
+  const config = loadConfig({ warn: (message) => bootstrapLogger.warn(message) });
+  const logger = createLogger(config.log);
   const prisma = createPrismaClient(config.database.url);
   const cipher = createTokenCipher(config.tokenEncryption.key);
   const accountStore = new PrismaAccountStore(prisma, cipher);
@@ -42,19 +47,20 @@ async function main(): Promise<void> {
   const app = createApp({
     services: { accountService, listingService, orderService },
     http: config.http,
+    logger,
     logSerializer: logSafe,
   });
 
   app.listen(config.server.port, () => {
-    console.log(`Server listening on port ${config.server.port}`);
+    logger.info({ port: config.server.port }, 'server listening');
   });
 }
 
 main().catch((error: unknown) => {
   if (error instanceof ConfigError) {
-    console.error(error.message);
+    bootstrapLogger.error({ issues: error.issues }, 'Invalid configuration');
   } else {
-    console.error('Server failed to start:', logSafe(error));
+    bootstrapLogger.error({ error: logSafe(error) }, 'Server failed to start');
   }
   process.exit(1);
 });

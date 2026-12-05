@@ -1,10 +1,10 @@
-import { inspect } from 'node:util';
 import { AxiosError, AxiosHeaders, type InternalAxiosRequestConfig } from 'axios';
 import request from 'supertest';
 import type { AppConfig, EbayConfig } from '../../config/env';
 import { createEbayClientFactory, createEbayGateway, type EbayHttpRequest } from '../../ebay';
 import { FULFILLMENT_SCOPE } from '../../ebay/scopes';
 import { toLogSafe } from '../../errors';
+import { makeTestLogger } from '../../logging/testLogger';
 import { AccountService } from '../../services/accountService';
 import { ListingService } from '../../services/listingService';
 import { createOAuthStateSigner } from '../../services/oauthState';
@@ -192,6 +192,7 @@ const setup = (account: Account | null) => {
       request: ebayRequest,
     }),
   });
+  const testLogger = makeTestLogger();
   const app = createApp({
     services: {
       accountService: new AccountService({
@@ -211,8 +212,9 @@ const setup = (account: Account | null) => {
     },
     http: HTTP,
     logSerializer: toLogSafe,
+    logger: testLogger.logger,
   });
-  return { app, ebayRequest };
+  return { app, ebayRequest, testLogger };
 };
 
 /** Consumer-facing page of orders: GET /accounts/:id/orders. */
@@ -402,12 +404,14 @@ describe('GET /accounts/:id/orders', () => {
 /** Consumer-facing order detail: GET /accounts/:id/orders/:orderId. */
 class OrderDetailsPage {
   readonly ebayRequest: ReturnType<typeof setup>['ebayRequest'];
+  readonly testLogger: ReturnType<typeof setup>['testLogger'];
   private readonly app: ReturnType<typeof setup>['app'];
 
   constructor(account: Account | null = connectedAccount()) {
-    const { app, ebayRequest } = setup(account);
+    const { app, ebayRequest, testLogger } = setup(account);
     this.app = app;
     this.ebayRequest = ebayRequest;
+    this.testLogger = testLogger;
   }
 
   ebayAnswers(data: unknown) {
@@ -618,7 +622,6 @@ describe('GET /accounts/:id/orders/:orderId', () => {
   describe('unexpected failure', () => {
     it('should answer 500 INTERNAL_ERROR, not NOT_FOUND, when the HTTP layer fails without a response', async () => {
       // Given
-      const logged = jest.spyOn(console, 'error').mockImplementation(() => {});
       const page = new OrderDetailsPage();
       page.ebayRequest.get.mockRejectedValue(new Error('socket closed'));
 
@@ -628,14 +631,12 @@ describe('GET /accounts/:id/orders/:orderId', () => {
       // Then
       expect(res.status).toBe(500);
       expect(res.body.error.code).toBe('INTERNAL_ERROR');
-      logged.mockRestore();
     });
   });
 
   describe('eBay errors', () => {
     it('should answer 502 EBAY_API_ERROR for an eBay 5xx, and log neither the buyer name nor the address', async () => {
       // Given
-      const logged = jest.spyOn(console, 'error').mockImplementation(() => {});
       const page = new OrderDetailsPage();
       page.ebayRequest.get.mockRejectedValue(httpError(500, ebayOrderDetail()));
 
@@ -645,12 +646,11 @@ describe('GET /accounts/:id/orders/:orderId', () => {
       // Then
       expect(res.status).toBe(502);
       expect(res.body.error.code).toBe('EBAY_API_ERROR');
-      expect(logged).toHaveBeenCalled();
-      const output = inspect(logged.mock.calls, { depth: Infinity });
+      expect(page.testLogger.lines().filter((line) => line.level === 50)).toHaveLength(1);
+      const output = page.testLogger.text();
       for (const value of ['Marie Martin', '3 avenue Foch', 'Jean Dupont', '12 rue des Lilas']) {
         expect(output).not.toContain(value);
       }
-      logged.mockRestore();
     });
   });
 });

@@ -1,6 +1,7 @@
 import request from 'supertest';
 import type { AppConfig } from '../../config/env';
 import { toLogSafe } from '../../errors';
+import { makeTestLogger } from '../../logging/testLogger';
 import type { AccountServicePort, ListingServicePort, OrderServicePort } from '../routes/types';
 import { createApp } from '.';
 
@@ -44,6 +45,7 @@ const makeApp = (accountService: AccountServicePort) => {
     },
     http,
     logSerializer: toLogSafe,
+    logger: makeTestLogger().logger,
   });
 };
 

@@ -13,6 +13,7 @@ const HTTP_DIR = path.join(SRC_DIR, 'http');
 const EBAY_DIR = path.join(SRC_DIR, 'ebay');
 const ERRORS_DIR = path.join(SRC_DIR, 'errors');
 const VALIDATION_DIR = path.join(SRC_DIR, 'validation');
+const LOGGING_DIR = path.join(SRC_DIR, 'logging');
 
 /** Production .ts files under `dir` (tests and src/generated excluded). */
 const listSourceFiles = (dir: string): string[] =>
@@ -102,6 +103,18 @@ const forbiddenInEbay = (specifier: string, file: string): boolean =>
   targetsAny(file, specifier, HTTP_DIR, SERVICES_DIR, GENERATED_DIR) ||
   isPackage(specifier, '@prisma/client') ||
   isPackage(specifier, '@prisma/adapter-pg');
+
+const CONSOLE_CALL = /\bconsole\s*\./;
+
+/** pino is reserved to src/logging. */
+const isPinoOutsideLogging = (specifier: string, file: string): boolean =>
+  !isInside(file, LOGGING_DIR) && isPackage(specifier, 'pino');
+
+/** src/logging is a leaf: it imports nothing from the rest of src. */
+const forbiddenInLogging = (specifier: string, file: string): boolean => {
+  const target = resolveRelative(file, specifier);
+  return target !== undefined && !isInside(target, LOGGING_DIR);
+};
 
 /** src/http only reaches eBay and the database through the services. */
 const forbiddenInHttp = (specifier: string, file: string): boolean =>
@@ -215,6 +228,30 @@ describe('architecture', () => {
     expect(ebayImports).toContain('ebay-api');
 
     expect(forbiddenImports(files, isEbayLibOutsideEbay)).toEqual([]);
+  });
+
+  it('should import pino only from src/logging', () => {
+    const files = listSourceFiles(SRC_DIR);
+    // The scan sees the logging adapter's own pino import (and accepts it).
+    const loggingImports = files.filter((file) => isInside(file, LOGGING_DIR)).flatMap(importsOf);
+    expect(loggingImports).toContain('pino');
+
+    expect(forbiddenImports(files, isPinoOutsideLogging)).toEqual([]);
+  });
+
+  it('should import nothing internal from src/logging', () => {
+    const files = sourceFilesIn('logging');
+    expect(files.length).toBeGreaterThan(0);
+
+    expect(forbiddenImports(files, forbiddenInLogging)).toEqual([]);
+  });
+
+  it('should not call console.* outside tests (src/generated excluded)', () => {
+    const offenders = listSourceFiles(SRC_DIR)
+      .filter((file) => CONSOLE_CALL.test(readFileSync(file, 'utf8')))
+      .map((file) => path.relative(SRC_DIR, file));
+
+    expect(offenders).toEqual([]);
   });
 
   it('should not import src/http, src/services nor Prisma from src/ebay', () => {
@@ -380,6 +417,34 @@ describe('architecture', () => {
       expect(isEbayLibOutsideEbay('ebay-api', fileIn('ebay', 'ebayClient'))).toBe(false);
       expect(isEbayLibOutsideEbay('axios', fileIn('ebay', 'ebayErrors'))).toBe(false);
       expect(isEbayLibOutsideEbay('axios-like', fileIn('services'))).toBe(false);
+    });
+
+    it('should detect pino imported outside src/logging', () => {
+      for (const file of [fileIn('http'), fileIn('services', 'accountService'), fileIn()]) {
+        expect(isPinoOutsideLogging('pino', file)).toBe(true);
+        expect(isPinoOutsideLogging('pino/file', file)).toBe(true);
+      }
+      expect(isPinoOutsideLogging('pino', fileIn('logging'))).toBe(false);
+      expect(isPinoOutsideLogging('pino-like', fileIn('http'))).toBe(false);
+    });
+
+    it('should detect an internal import from src/logging', () => {
+      const file = fileIn('logging');
+
+      expect(forbiddenInLogging('../errors', file)).toBe(true);
+      expect(forbiddenInLogging('@/config/env', file)).toBe(true);
+      expect(forbiddenInLogging('.', file)).toBe(false);
+      expect(forbiddenInLogging('./index', file)).toBe(false);
+      expect(forbiddenInLogging('pino', file)).toBe(false);
+      expect(forbiddenInLogging('node:stream', file)).toBe(false);
+    });
+
+    it('should detect a console call', () => {
+      const pattern = CONSOLE_CALL;
+
+      expect(pattern.test("console.log('x')")).toBe(true);
+      expect(pattern.test('console . error(e)')).toBe(true);
+      expect(pattern.test('const consoleLike = 1')).toBe(false);
     });
 
     it('should detect src/http, src/services or Prisma imported from src/ebay', () => {

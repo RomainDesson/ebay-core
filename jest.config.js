@@ -15,7 +15,12 @@ module.exports = {
       },
     ],
   },
-  collectCoverageFrom: ['src/**/*.ts', '!src/**/*.test.ts', '!src/generated/**'],
+  collectCoverageFrom: [
+    'src/**/*.ts',
+    '!src/**/*.test.ts',
+    '!src/logging/testLogger.ts',
+    '!src/generated/**',
+  ],
   // CI fails below 100 % coverage.
   coverageThreshold: { global: { statements: 100, branches: 100, functions: 100, lines: 100 } },
   moduleNameMapper: {
