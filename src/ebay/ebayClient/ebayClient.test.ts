@@ -4,6 +4,7 @@ import { AppError } from '../../errors';
 import type { Account, AccountStore } from '../../store/accountStore';
 import { type AccountTokens, type TokenStore, UnreadableTokenError } from '../../store/tokenStore';
 import { type EbayApiClient, type EbayHttpRequest, fetchEbayUser } from '../ebayApi';
+import { EBAY_SCOPES, FULFILLMENT_SCOPE } from '../scopes';
 import { createEbayClientFactory } from '.';
 
 const config: EbayConfig = {
@@ -193,6 +194,21 @@ describe('createEbayClientFactory().forAccount', () => {
 
       // Then
       expect(client.OAuth2.getUserAccessToken()).toBe('old-access');
+    });
+
+    it('should call eBay for an account holding the unified EBAY_SCOPES when orders are required', async () => {
+      // Given
+      const { factory } = setup({ found: account({ scopes: EBAY_SCOPES }) });
+      const call = jest.fn().mockResolvedValue('done');
+
+      // When
+      const result = await factory.withAccount(ACCOUNT_ID, call, {
+        requiredScopes: [FULFILLMENT_SCOPE],
+      });
+
+      // Then
+      expect(call).toHaveBeenCalledTimes(1);
+      expect(result).toBe('done');
     });
 
     it('should not check any scope when none is required', async () => {

@@ -4,7 +4,6 @@ import {
   createEbayClientFactory,
   createEbayGateway,
   createEbayOAuthClient,
-  EBAY_SCOPES,
   redactEbayError,
 } from './ebay';
 import { createLogSerializer } from './errors';
@@ -36,7 +35,6 @@ async function main(): Promise<void> {
     ebay,
     stateSigner: createOAuthStateSigner(config.oauth.stateSecret),
     marketplaceId: config.ebay.marketplaceId,
-    scopes: EBAY_SCOPES,
   });
   const listingService = new ListingService({ ebay });
   const app = createApp({

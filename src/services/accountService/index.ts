@@ -19,9 +19,8 @@ export interface AccountServiceDependencies {
   /** Per-account eBay calls (tokens loaded and refreshed by the eBay layer). */
   ebay: Pick<EbayGateway, 'getSellerIdentity'>;
   stateSigner: OAuthStateSigner;
-  /** Marketplace and scopes given to new accounts (one eBay environment per instance). */
+  /** Marketplace given to new accounts (one eBay environment per instance). */
   marketplaceId: string;
-  scopes: string[];
 }
 
 /** What the eBay OAuth callback receives (query parameters, already narrowed to strings). */
@@ -71,8 +70,12 @@ export class AccountService {
 
   /** Creates a PENDING account and the eBay URL the seller must open to connect it. */
   async createAccount(label: unknown): Promise<{ account: AccountSummary; authUrl: string }> {
-    const { accountStore, marketplaceId, scopes } = this.deps;
-    const account = await accountStore.create({ label: parseLabel(label), marketplaceId, scopes });
+    const { accountStore, oauthClient, marketplaceId } = this.deps;
+    const account = await accountStore.create({
+      label: parseLabel(label),
+      marketplaceId,
+      scopes: oauthClient.scopes,
+    });
     return { account: toSummary(account), authUrl: this.authorizationUrl(account.id) };
   }
 
@@ -81,7 +84,7 @@ export class AccountService {
    * identity, then connects the account in one write. Nothing is stored if any step fails.
    */
   async completeAuthorization({ code, state, error }: AuthorizationCallback): Promise<Account> {
-    const { accountStore, oauthClient, stateSigner, scopes } = this.deps;
+    const { accountStore, oauthClient, stateSigner } = this.deps;
     if (error === 'access_denied') {
       throw new AppError(
         'EBAY_AUTH_REQUIRED',
@@ -97,7 +100,7 @@ export class AccountService {
     const account = await accountStore.get(accountId);
     if (!account) throw accountNotFound();
 
-    const tokens = await oauthClient.exchangeCode(code);
+    const { tokens, scopes } = await oauthClient.exchangeCode(code);
     const ebayUserId = await oauthClient.fetchUserId(tokens.accessToken);
     try {
       return await accountStore.connect(accountId, { tokens, ebayUserId, scopes });
@@ -161,10 +164,13 @@ export class AccountService {
    * with every scope.
    */
   async reauthorizeAccount(accountId: string): Promise<{ authUrl: string }> {
-    const { accountStore, scopes } = this.deps;
+    const { accountStore, oauthClient } = this.deps;
     const account = await accountStore.get(parseAccountId(accountId));
     if (!account) throw accountNotFound();
-    if (account.status === 'CONNECTED' && !(await accountStore.requestReauth(account.id, scopes))) {
+    if (
+      account.status === 'CONNECTED' &&
+      !(await accountStore.requestReauth(account.id, oauthClient.scopes))
+    ) {
       throw new AppError('ACCOUNT_ALREADY_CONNECTED', 'Account is already connected');
     }
     return { authUrl: this.authorizationUrl(account.id) };

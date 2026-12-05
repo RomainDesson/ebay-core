@@ -155,11 +155,13 @@ describe('createEbayOAuthClient', () => {
 
       await expect(
         createEbayOAuthClient(config, request).exchangeCode('code', NOW),
-      ).resolves.toEqual({
-        accessToken: 'acc',
-        accessTokenExpiresAt: new Date(NOW + 7200 * 1000),
-        refreshToken: 'ref',
-        refreshTokenExpiresAt: new Date(NOW + 1000 * 1000),
+      ).resolves.toMatchObject({
+        tokens: {
+          accessToken: 'acc',
+          accessTokenExpiresAt: new Date(NOW + 7200 * 1000),
+          refreshToken: 'ref',
+          refreshTokenExpiresAt: new Date(NOW + 1000 * 1000),
+        },
       });
     });
 
@@ -168,7 +170,7 @@ describe('createEbayOAuthClient', () => {
         data: { access_token: 'acc', refresh_token: 'ref', expires_in: 7200 },
       });
 
-      const tokens = await createEbayOAuthClient(config, request).exchangeCode('code', NOW);
+      const { tokens } = await createEbayOAuthClient(config, request).exchangeCode('code', NOW);
 
       expect(tokens.refreshTokenExpiresAt).toBeNull();
     });
@@ -179,10 +181,44 @@ describe('createEbayOAuthClient', () => {
         data: { access_token: 'acc', refresh_token: 'ref', expires_in: 10 },
       });
 
-      const tokens = await createEbayOAuthClient(config, request).exchangeCode('code');
+      const { tokens } = await createEbayOAuthClient(config, request).exchangeCode('code');
 
       expect(tokens.accessTokenExpiresAt).toEqual(new Date(NOW + 10_000));
     });
+
+    it('should return the scopes eBay granted when the response carries them', async () => {
+      // Given
+      request.postForm.mockResolvedValue({
+        data: { access_token: 'acc', refresh_token: 'ref', expires_in: 7200, scope: 'a b' },
+      });
+
+      // When
+      const { scopes } = await createEbayOAuthClient(config, request).exchangeCode('code', NOW);
+
+      // Then
+      expect(scopes).toEqual(['a', 'b']);
+    });
+
+    it.each([
+      ['absent', undefined],
+      ['empty', ''],
+    ])(
+      'should fall back to the requested scopes when the response scope is %s',
+      async (_label, scope) => {
+        // Given
+        request.postForm.mockResolvedValue({
+          data: { access_token: 'acc', refresh_token: 'ref', expires_in: 7200, scope },
+        });
+        const client = createEbayOAuthClient(config, request);
+
+        // When
+        const { scopes } = await client.exchangeCode('code', NOW);
+
+        // Then
+        expect(scopes).toEqual(client.scopes);
+        expect(scopes).toEqual(EBAY_SCOPES);
+      },
+    );
 
     it('should translate an eBay failure into an AppError', async () => {
       request.postForm.mockRejectedValue(httpError(400, { error: 'invalid_request' }));

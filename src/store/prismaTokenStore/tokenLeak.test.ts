@@ -111,7 +111,6 @@ describe('token leak through Prisma errors (OAuth callback)', () => {
       ebay: { getSellerIdentity: jest.fn() },
       stateSigner,
       marketplaceId: config.marketplaceId,
-      scopes: [],
     });
     const app = createApp({
       services: {

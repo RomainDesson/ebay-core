@@ -3,7 +3,6 @@ import { AxiosError, AxiosHeaders, type InternalAxiosRequestConfig } from 'axios
 import { EBayApiError } from 'ebay-api/lib/errors';
 import type { AppConfig } from './config/env';
 import type { EbayGateway } from './ebay';
-import { EBAY_SCOPES } from './ebay';
 import { Prisma } from './generated/prisma/client';
 import { StoreError } from './store/prismaErrors';
 
@@ -233,7 +232,7 @@ describe('src/index (server bootstrap)', () => {
       expect((deps.ebay as EbayGateway).listActiveListings).toEqual(expect.any(Function));
     });
 
-    it('should give AccountService the eBay gateway, the account store and the unified scopes', async () => {
+    it('should give AccountService the eBay gateway and the account store, without its own scopes', async () => {
       const { AccountService, accountStore } = startServer(validSetup);
       await flush();
 
@@ -242,8 +241,8 @@ describe('src/index (server bootstrap)', () => {
       expect(deps).toMatchObject({
         accountStore,
         marketplaceId: 'EBAY_FR',
-        scopes: EBAY_SCOPES,
       });
+      expect(deps).not.toHaveProperty('scopes');
       expect(deps).not.toHaveProperty('defaultAccountId');
       expect((deps.ebay as EbayGateway).getSellerIdentity).toEqual(expect.any(Function));
       expect(deps.oauthClient.authorizationUrl('st')).toContain('auth.sandbox.ebay.com');
