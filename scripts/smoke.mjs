@@ -25,6 +25,8 @@ if ((REMOTE_URL === undefined) !== (REMOTE_KEY === undefined)) {
 }
 
 let childOutput = '';
+let gatewayChild;
+let gatewayExitCode;
 
 const IMAGE = process.env.SMOKE_IMAGE;
 const CONTAINER = `ebay-core-smoke-image-${process.pid}`;
@@ -75,6 +77,7 @@ async function startGateway(databaseUrl) {
     DEBUG: '',
   };
   const child = spawnGateway(port, gatewayEnv, databaseUrl);
+  gatewayChild = child;
   child.stdout.on('data', (chunk) => {
     childOutput += chunk;
   });
@@ -82,8 +85,9 @@ async function startGateway(databaseUrl) {
     childOutput += chunk;
   });
   let exited = false;
-  child.on('exit', () => {
+  child.on('exit', (code) => {
     exited = true;
+    gatewayExitCode = code;
   });
   onCleanup(() => killGroup(child, () => exited));
 
@@ -175,6 +179,10 @@ async function checkGracefulStop() {
     const stop = spawnSync('docker', ['stop', '--time', '20', CONTAINER], { encoding: 'utf8' });
     if (stop.status !== 0) throw new Error('docker stop failed');
     const elapsed = Date.now() - start;
+    await sleep(500);
+    // `docker run` exits with the container's code: 143 = SIGTERM (128 + 15), 0 = clean exit.
+    if (gatewayExitCode !== 0 && gatewayExitCode !== 143)
+      throw new Error(`exit code ${gatewayExitCode} (137 would mean SIGKILL)`);
     if (elapsed > 10000)
       throw new Error(`stop took ${elapsed} ms (SIGKILL after the grace period?)`);
   });

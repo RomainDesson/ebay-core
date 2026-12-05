@@ -30,7 +30,17 @@ pg_dump --format=custom --file=ebay_core.dump "$DATABASE_URL"
 pg_restore --clean --if-exists --no-owner --dbname="$DATABASE_URL" ebay_core.dump
 ```
 
-Avec Docker Compose : `docker compose -f compose.example.yml exec postgres pg_dump -U ebay -Fc ebay_core > ebay_core.dump`. Après une restauration, redémarrer l'application (les migrations s'appliquent au démarrage), puis vérifier `GET /accounts`. Une sauvegarde plus ancienne contient des tokens périmés : un refresh token reste valable tant qu'il n'a pas été remplacé ; sinon le compte passe en `NEEDS_REAUTH` et se reconnecte via `POST /accounts/:id/reauth`. Tester la restauration sur une base jetable avant d'en avoir besoin.
+Avec Docker Compose (depuis le dossier du compose ; `--env-file` est requis, le compose lit `POSTGRES_PASSWORD`, et `-T` évite qu'un TTY altère le flux) :
+
+```bash
+C="docker compose --env-file .env.production -f compose.example.yml"
+$C exec -T postgres pg_dump -U ebay -d ebay_core --format=custom > ebay_core.dump
+
+# restauration : application arrêtée (`$C stop app`), puis redémarrée
+$C exec -T postgres pg_restore -U ebay -d ebay_core --clean --if-exists --no-owner < ebay_core.dump
+```
+
+Après une restauration, redémarrer l'application (les migrations s'appliquent au démarrage), puis vérifier `GET /accounts`. Une sauvegarde plus ancienne contient des tokens périmés : un refresh token reste valable tant qu'il n'a pas été remplacé ; sinon le compte passe en `NEEDS_REAUTH` et se reconnecte via `POST /accounts/:id/reauth`. Tester la restauration sur une base jetable avant d'en avoir besoin.
 
 ## Rotation des secrets
 
