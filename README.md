@@ -106,4 +106,4 @@ Erreurs au format `{ "error": { "code", "message", "details"? } }`.
 
 ## Déploiement
 
-Hébergement pas encore choisi (PLAN.md, phase 7). Derrière un proxy, régler `TRUST_PROXY` (défaut `0` : aucun proxy).
+Hébergement pas encore choisi (PLAN.md, phase 7). Derrière un proxy, régler `TRUST_PROXY` (défaut `0` : aucun proxy) avec le nombre de proxys ou une liste d'adresses ; `true` est refusé. Ne pas définir `DEBUG` : s'il active les logs d'`ebay-api` (`ebay:*`) avec `EBAY_SANDBOX=false`, le démarrage est refusé (avertissement en sandbox).
