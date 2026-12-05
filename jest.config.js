@@ -2,7 +2,7 @@
 module.exports = {
   // HTTP server tests (supertest) need Node, not jsdom.
   testEnvironment: 'node',
-  roots: ['<rootDir>/src'],
+  roots: ['<rootDir>/src', '<rootDir>/scripts'],
   testMatch: ['**/__tests__/**/*.ts', '**/*.test.ts'],
   // Integration tests need a database: `npm run test:integration`.
   testPathIgnorePatterns: ['/node_modules/', '\\.integration\\.test\\.ts$'],

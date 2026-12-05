@@ -3,10 +3,11 @@ const base = require('./jest.config');
 
 module.exports = {
   testEnvironment: base.testEnvironment,
-  roots: base.roots,
   transform: base.transform,
   moduleNameMapper: base.moduleNameMapper,
+  roots: ['<rootDir>/src'],
   testMatch: ['**/*.integration.test.ts'],
+  globalSetup: '<rootDir>/scripts/lib/integrationGlobalSetup.cjs',
   // One database, shared by every file: no parallel workers.
   maxWorkers: 1,
 };

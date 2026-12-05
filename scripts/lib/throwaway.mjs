@@ -47,12 +47,12 @@ export const freePort = () =>
 
 /**
  * URL of a throwaway Postgres: `existingUrl` when given (e.g. a CI service container), only if it
- * passes the disposable-database guard (name ending with _test or _ci, INTEGRATION_ALLOW_WIPE=1);
+ * passes the disposable-database guard (name ending with _test or _ci, ALLOW_DISPOSABLE_DB_WIPE=1);
  * otherwise a Docker container on a free port, stopped at cleanup.
  */
 export async function startDatabase(label, existingUrl) {
   if (existingUrl) {
-    assertDisposableDatabase(existingUrl, process.env.INTEGRATION_ALLOW_WIPE);
+    assertDisposableDatabase(existingUrl, process.env.ALLOW_DISPOSABLE_DB_WIPE);
     return existingUrl;
   }
   const port = await freePort();
