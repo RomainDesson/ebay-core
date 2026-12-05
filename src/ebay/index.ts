@@ -9,4 +9,3 @@ export {
   type SellerIdentity,
 } from './ebayGateway';
 export { createEbayOAuthClient, type EbayOAuthClient } from './ebayOAuth';
-export { EBAY_SCOPES } from './scopes';

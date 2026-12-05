@@ -148,7 +148,6 @@ const makeApp = async (accessTokenExpiresAt: Date | null) => {
     oauthClient: createEbayOAuthClient(config, ebayRequest),
     stateSigner,
     marketplaceId: config.marketplaceId,
-    scopes: [],
   });
   const app = createApp({
     services: { accountService, listingService: new ListingService({ ebay }) },

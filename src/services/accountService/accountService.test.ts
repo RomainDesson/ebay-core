@@ -13,6 +13,7 @@ import { AccountService } from '.';
 
 const ACCOUNT_ID = '11111111-2222-4333-8444-555555555555';
 const SCOPES = ['scope-a', 'scope-b'];
+const GRANTED = ['scope-a'];
 const NOW = 1_800_000_000_000;
 
 const account = (overrides: Partial<Account> = {}): Account => ({
@@ -71,7 +72,8 @@ const setup = () => {
   };
   const oauthClient: jest.Mocked<EbayOAuthClient> = {
     authorizationUrl: jest.fn((state: string) => `https://auth.example/authorize?state=${state}`),
-    exchangeCode: jest.fn().mockResolvedValue(tokens),
+    scopes: SCOPES,
+    exchangeCode: jest.fn().mockResolvedValue({ tokens, scopes: GRANTED }),
     fetchUserId: jest.fn().mockResolvedValue('ebay-user-1'),
   };
   const ebay: jest.Mocked<Pick<EbayGateway, 'getSellerIdentity'>> = {
@@ -83,7 +85,6 @@ const setup = () => {
     ebay,
     stateSigner: signer,
     marketplaceId: 'EBAY_FR',
-    scopes: SCOPES,
   });
   return { service, accountStore, oauthClient, ebay };
 };
@@ -453,7 +454,7 @@ describe('AccountService', () => {
       expect(accountStore.connect).toHaveBeenCalledWith(ACCOUNT_ID, {
         tokens,
         ebayUserId: 'ebay-user-1',
-        scopes: SCOPES,
+        scopes: GRANTED,
       });
       expect(connected).toMatchObject({ label: 'Shop', status: 'CONNECTED' });
     });
@@ -570,7 +571,7 @@ describe('AccountService', () => {
       expect(accountStore.connect).toHaveBeenCalledWith(ACCOUNT_ID, {
         tokens,
         ebayUserId: 'ebay-user-1',
-        scopes: SCOPES,
+        scopes: GRANTED,
       });
       expect(connected.status).toBe('CONNECTED');
     });

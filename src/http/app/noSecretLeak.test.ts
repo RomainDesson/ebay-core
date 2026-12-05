@@ -284,7 +284,6 @@ const makeStack = (failure: Failure = 'none') => {
     oauthClient: createEbayOAuthClient(EBAY_CONFIG, ebayRequest),
     stateSigner,
     marketplaceId: EBAY_CONFIG.marketplaceId,
-    scopes: ['scope-a'],
   });
   const app = createApp({
     services: { accountService, listingService: new ListingService({ ebay }) },

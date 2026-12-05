@@ -356,6 +356,7 @@ describe('createApp', () => {
           delete: jest.fn().mockResolvedValue(true),
         };
         const oauthClient: jest.Mocked<EbayOAuthClient> = {
+          scopes: [],
           authorizationUrl: jest.fn((state: string) => `https://auth.example/?state=${state}`),
           exchangeCode: jest.fn(),
           fetchUserId: jest.fn(),
@@ -366,7 +367,6 @@ describe('createApp', () => {
           ebay: { getSellerIdentity: jest.fn() },
           stateSigner: createOAuthStateSigner('test-oauth-state-secret-0123456789abcdef'),
           marketplaceId: 'EBAY_FR',
-          scopes: [],
         });
         const agent = request(makeApp(HTTP, accountService));
         const id = ACCOUNT.id;

@@ -118,7 +118,6 @@ describe('OAuth state replay', () => {
       ebay: { getSellerIdentity: jest.fn() },
       stateSigner,
       marketplaceId: 'EBAY_FR',
-      scopes: [],
     });
     const app = createApp({
       services: { accountService, listingService: { listListings: jest.fn() } },

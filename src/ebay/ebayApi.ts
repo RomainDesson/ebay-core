@@ -53,6 +53,8 @@ export interface TokenResponse {
   expiresIn: number;
   refreshToken?: string;
   refreshTokenExpiresIn?: number;
+  /** Scopes granted, when eBay gives them (space-separated in the response). */
+  scopes?: string[];
 }
 
 const isFilledString = (value: unknown): value is string =>
@@ -70,6 +72,7 @@ export function parseTokenResponse(data: unknown): TokenResponse {
       typeof token.refresh_token_expires_in === 'number'
         ? token.refresh_token_expires_in
         : undefined,
+    scopes: isFilledString(token.scope) ? token.scope.split(' ') : undefined,
   };
 }
 

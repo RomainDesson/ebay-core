@@ -10,12 +10,20 @@ import {
 import { fromEbayError } from '../ebayErrors';
 import { EBAY_SCOPES } from '../scopes';
 
+/** Tokens of a connection; `scopes` = granted by eBay, else those requested. */
+export interface AuthorizationGrant {
+  tokens: AccountTokens;
+  scopes: string[];
+}
+
 /** OAuth calls needed to connect a seller account (authorization code grant). */
 export interface EbayOAuthClient {
+  /** Scopes asked by `authorizationUrl`: the single source for `Account.scopes`. */
+  scopes: string[];
   /** URL of the eBay consent page, carrying our signed `state`. */
   authorizationUrl(state: string): string;
-  /** Exchanges an authorization code for the account tokens. */
-  exchangeCode(code: string, now?: number): Promise<AccountTokens>;
+  /** Exchanges an authorization code for the account tokens and the scopes eBay granted. */
+  exchangeCode(code: string, now?: number): Promise<AuthorizationGrant>;
   /** eBay user id of the seller owning the access token (commerce.identity getUser). */
   fetchUserId(accessToken: string): Promise<string>;
 }
@@ -28,6 +36,8 @@ export function createEbayOAuthClient(
   const appClient = createEbayApi(config, { request });
 
   return {
+    scopes: EBAY_SCOPES,
+
     authorizationUrl(state) {
       const url = new URL(appClient.OAuth2.generateAuthUrl(config.ruName, EBAY_SCOPES, state));
       // Always show the eBay login, so the seller picks the account to connect.
@@ -45,7 +55,7 @@ export function createEbayOAuthClient(
       const token = parseTokenResponse(data);
       if (!token.refreshToken) throw invalidResponse('no refresh token');
 
-      return {
+      const tokens: AccountTokens = {
         accessToken: token.accessToken,
         accessTokenExpiresAt: new Date(now + token.expiresIn * 1000),
         refreshToken: token.refreshToken,
@@ -54,6 +64,7 @@ export function createEbayOAuthClient(
             ? null
             : new Date(now + token.refreshTokenExpiresIn * 1000),
       };
+      return { tokens, scopes: token.scopes ?? EBAY_SCOPES };
     },
 
     async fetchUserId(accessToken) {
