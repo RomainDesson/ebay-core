@@ -354,17 +354,168 @@ describe('loadConfig', () => {
   });
 });
 
+describe('DEBUG guard', () => {
+  const ENABLING = [
+    'ebay:*',
+    'ebay:request',
+    'ebay:oauth2',
+    'ebay:xml:*',
+    'foo,ebay:*',
+    'foo ebay:request',
+    '*',
+    'e*',
+    'eb*',
+    '*bay:*',
+    '*,-express:*',
+    '*,-ebay:request',
+  ];
+  const NOT_ENABLING = [
+    undefined,
+    '',
+    'express:*',
+    '-ebay:*',
+    'foo',
+    'EBAY:*',
+    '*,-ebay:*',
+    'ebay:*,-ebay:*',
+    'e*,-ebay:*',
+    'ebay:foo',
+    'ebayx:*',
+    'ebay:*,-ebay:request,-ebay:error,-ebay:oauth2,-ebay:authNAuth,-ebay:xml:request',
+  ];
+
+  describe('in production', () => {
+    it.each(ENABLING)('should refuse DEBUG=%s without echoing it', (debug) => {
+      // Given
+      const env = validEnv({ EBAY_SANDBOX: 'false', DEBUG: debug });
+
+      // When
+      const error = captureConfigError(env);
+
+      // Then
+      const issue = error.issues.find((line) => line.startsWith('DEBUG'));
+      expect(issue).toBeDefined();
+      expect(issue).not.toContain(debug);
+      expect(error.message).not.toContain(debug);
+    });
+
+    it('should report the DEBUG issue together with the other issues', () => {
+      // Given
+      const env = validEnv({ EBAY_SANDBOX: 'false', DEBUG: 'ebay:*', EBAY_CERT_ID: undefined });
+
+      // When
+      const error = captureConfigError(env);
+
+      // Then
+      expect(error.issues.some((line) => line.startsWith('DEBUG'))).toBe(true);
+      expect(error.issues.some((line) => line.startsWith('EBAY_CERT_ID'))).toBe(true);
+    });
+
+    it.each(NOT_ENABLING)('should accept DEBUG=%j', (debug) => {
+      // Given
+      const env = validEnv({ EBAY_SANDBOX: 'false', DEBUG: debug });
+
+      // When
+      const config = parseConfig(env);
+
+      // Then
+      expect(config.ebay.sandbox).toBe(false);
+    });
+  });
+
+  describe('in sandbox', () => {
+    it.each(ENABLING)('should warn once about DEBUG=%s without echoing it', (debug) => {
+      // Given
+      const warn = jest.fn();
+
+      // When
+      parseConfig(validEnv({ EBAY_SANDBOX: 'true', DEBUG: debug }), { warn });
+
+      // Then
+      expect(warn).toHaveBeenCalledTimes(1);
+      const message = warn.mock.calls[0][0] as string;
+      expect(message).toContain('DEBUG');
+      expect(message).toMatch(/sandbox/i);
+      expect(message).not.toContain(debug);
+    });
+
+    it.each(NOT_ENABLING)('should not warn for DEBUG=%j', (debug) => {
+      // Given
+      const warn = jest.fn();
+
+      // When
+      parseConfig(validEnv({ EBAY_SANDBOX: 'true', DEBUG: debug }), { warn });
+
+      // Then
+      expect(warn).not.toHaveBeenCalled();
+    });
+
+    it('should not require a warn option', () => {
+      // Given
+      const env = validEnv({ EBAY_SANDBOX: 'true', DEBUG: 'ebay:*' });
+
+      // When / Then
+      expect(() => parseConfig(env)).not.toThrow();
+    });
+  });
+
+  describe('loadConfig', () => {
+    const originalEnv = process.env;
+
+    beforeEach(() => {
+      jest.clearAllMocks();
+      jest.mocked(dotenv.config).mockReturnValue({ parsed: {} });
+      process.env = {};
+    });
+
+    afterEach(() => {
+      process.env = originalEnv;
+      jest.restoreAllMocks();
+    });
+
+    it('should warn through console.warn in sandbox', () => {
+      // Given
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+      Object.assign(process.env, validEnv({ EBAY_SANDBOX: 'true', DEBUG: 'ebay:*' }));
+
+      // When
+      loadConfig();
+
+      // Then
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0][0]).toContain('DEBUG');
+    });
+  });
+});
+
 describe('parseConfig TRUST_PROXY and CORS_ORIGINS', () => {
   const parse = (extra: Record<string, string>) => parseConfig(validEnv(extra));
 
   it.each([
     ['0', 0],
-    ['true', true],
+    ['2', 2],
     ['false', false],
     ['loopback', 'loopback'],
+    ['10.0.0.0/8,127.0.0.1', '10.0.0.0/8,127.0.0.1'],
   ])('should parse TRUST_PROXY=%s', (value, expected) => {
     expect(parse({ TRUST_PROXY: value }).http.trustProxy).toBe(expected);
   });
+
+  it.each(['true', ' true '])(
+    'should refuse TRUST_PROXY=%j and say what to use instead',
+    (value) => {
+      // Given
+      const env = validEnv({ TRUST_PROXY: value });
+
+      // When
+      const error = captureConfigError(env);
+
+      // Then
+      const issue = error.issues.find((line) => line.startsWith('TRUST_PROXY'));
+      expect(issue).toMatch(/number/i);
+      expect(issue).toMatch(/address/i);
+    },
+  );
 
   it('should reject an empty TRUST_PROXY', () => {
     expect(() => parse({ TRUST_PROXY: ' ' })).toThrow(/TRUST_PROXY/);

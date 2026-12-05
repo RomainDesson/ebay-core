@@ -42,7 +42,11 @@ const trustProxy = z
     if (trimmed === 'false') return false;
     return trimmed;
   })
-  .refine((value) => value !== '', { error: 'must not be empty' });
+  .refine((value) => value !== '', { error: 'must not be empty' })
+  .refine((value) => value !== true, {
+    error:
+      'must not be "true" (any client could spoof X-Forwarded-For); use the number of proxies in front of the app (e.g. 1) or a list of proxy addresses',
+  });
 
 /** Comma-separated list of exact origins; empty by default (CORS closed). Never `*`. */
 const corsOrigins = z
@@ -130,14 +134,57 @@ export class ConfigError extends Error {
   }
 }
 
+/** Debug namespaces used by ebay-api 9.6 (they log request details). */
+const EBAY_API_DEBUG_NAMESPACES = [
+  'ebay:authNAuth',
+  'ebay:error',
+  'ebay:oauth2',
+  'ebay:request',
+  'ebay:xml:request',
+];
+
+/** Same matching as the `debug` lib: `*` matches any run of characters, other characters are literal. */
+const toDebugRegExp = (pattern: string): RegExp =>
+  new RegExp(`^${pattern.split('*').map(escapeRegExp).join('.*')}$`);
+
+const escapeRegExp = (text: string): string => text.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
+
+/** True when DEBUG (the `debug` lib syntax: comma/space-separated, `-` excludes) enables an ebay-api namespace. */
+const enablesEbayLogs = (debug: string | undefined): boolean => {
+  const patterns = (debug ?? '').split(/[\s,]+/).filter((pattern) => pattern !== '');
+  const included = patterns.filter((pattern) => !pattern.startsWith('-')).map(toDebugRegExp);
+  const excluded = patterns
+    .filter((pattern) => pattern.startsWith('-'))
+    .map((pattern) => toDebugRegExp(pattern.slice(1)));
+  return EBAY_API_DEBUG_NAMESPACES.some(
+    (name) => included.some((re) => re.test(name)) && !excluded.some((re) => re.test(name)),
+  );
+};
+
+export type ParseConfigOptions = { warn?: (message: string) => void };
+
 /** Validates the given environment. Never reads process.env. */
-export function parseConfig(env: Record<string, string | undefined>): AppConfig {
+export function parseConfig(
+  env: Record<string, string | undefined>,
+  { warn = () => {} }: ParseConfigOptions = {},
+): AppConfig {
   const result = envSchema.safeParse(env);
-  if (!result.success) {
-    throw new ConfigError(
-      result.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`),
-    );
+  const issues = result.success
+    ? []
+    : result.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`);
+
+  // The value of DEBUG is never echoed in these messages.
+  if (enablesEbayLogs(env.DEBUG)) {
+    if (env.EBAY_SANDBOX === 'false') {
+      issues.push('DEBUG: must not enable the ebay-api logs in production, unset it');
+    } else {
+      warn(
+        'DEBUG enables the ebay-api logs: tolerated in sandbox only, never set it in production',
+      );
+    }
   }
+
+  if (!result.success || issues.length > 0) throw new ConfigError(issues);
 
   const vars = result.data;
   return {
@@ -169,5 +216,5 @@ export function parseConfig(env: Record<string, string | undefined>): AppConfig 
 /** Loads .env (if any) then validates process.env. The only place reading process.env. */
 export function loadConfig(): AppConfig {
   dotenv.config();
-  return parseConfig(process.env);
+  return parseConfig(process.env, { warn: (message) => console.warn(message) });
 }
