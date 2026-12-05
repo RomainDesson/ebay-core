@@ -12,13 +12,14 @@ Gateway Node/Express auto-hébergée (hébergement à choisir) qui gère l'OAuth
 | `npm run start:prod` | Production : `prisma migrate deploy` puis `node dist/index.js` (échec des migrations → pas de serveur, code non nul). `prisma` est une dépendance de prod (`npm ci --omit=dev` marche) |
 | `npm test` | Jest |
 | `npm run test:coverage` | Jest + coverage (objectif 100 %) |
+| `npm run test:smoke` | `scripts/smoke.mjs` : démarre `dist/` via `start:prod` sur un Postgres jetable (Docker, ou `SMOKE_DATABASE_URL`) et interroge l'API en HTTP réel ; avec `SMOKE_URL` + `SMOKE_API_KEY`, vérifications en lecture seule d'une gateway déployée. N'affiche ni clé ni URL de base, ne tue que son propre groupe de processus (lancer `build` avant) |
 | `npm run typecheck` | `tsc --noEmit`, tests compris |
 | `npm run lint` / `npm run format` | Biome (vérification / correction) |
 | `npm run db:up` / `npm run db:down` | Postgres local (Docker Compose, `docker-compose.yml`) |
 | `npm run db:migrate` | Dev seulement (jamais en production), `prisma migrate dev` : applique les migrations (et en crée une si `prisma/schema.prisma` a changé) |
 | `npm run db:studio` | Prisma Studio (exploration de la base locale) |
 
-La CI (`.github/workflows/ci.yml`, sur chaque PR et chaque push sur `main`) rejoue `typecheck`, `lint`, `build`, `test:coverage` (seuil 100 % dans `jest.config.js`) et `npm audit --omit=dev --audit-level=high`, sans secret ni base : elle doit être verte avant tout merge.
+La CI (`.github/workflows/ci.yml`, sur chaque PR et chaque push sur `main`) rejoue `typecheck`, `lint`, `build`, `test:coverage` (seuil 100 % dans `jest.config.js`) et `npm audit --omit=dev --audit-level=high`, sans secret ni base (un second job, `smoke`, lance `test:smoke` sur un service Postgres jetable) : elle doit être verte avant tout merge.
 
 TypeScript 7 n'a pas d'API JS : Jest transpile avec `@swc/jest` **sans vérifier les types**. Lancer `npm run typecheck` en plus des tests.
 
