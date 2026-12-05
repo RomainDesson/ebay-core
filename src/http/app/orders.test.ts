@@ -4,6 +4,7 @@ import request from 'supertest';
 import type { AppConfig, EbayConfig } from '../../config/env';
 import { createEbayClientFactory, createEbayGateway, type EbayHttpRequest } from '../../ebay';
 import { FULFILLMENT_SCOPE } from '../../ebay/scopes';
+import { toLogSafe } from '../../errors';
 import { AccountService } from '../../services/accountService';
 import { ListingService } from '../../services/listingService';
 import { createOAuthStateSigner } from '../../services/oauthState';
@@ -94,6 +95,7 @@ const order = (n: number) => ({
 });
 
 const ORDER_ID = '27-12345-67890';
+const LEGACY_ORDER_ID = '1234567890-1234567890';
 
 // Detail answer: the shipTo block carries personal data, phone and email included.
 const ebayOrderDetail = () => ({
@@ -208,6 +210,7 @@ const setup = (account: Account | null) => {
       orderService: new OrderService({ ebay }),
     },
     http: HTTP,
+    logSerializer: toLogSafe,
   });
   return { app, ebayRequest };
 };
@@ -434,10 +437,43 @@ describe('GET /accounts/:id/orders/:orderId', () => {
       );
     });
 
-    it('should answer null for every shipTo field eBay does not send', async () => {
+    it.each([
+      ['no fulfillmentStartInstructions', { fulfillmentStartInstructions: undefined }],
+      ['a shipping step without shipTo', { fulfillmentStartInstructions: [{ shippingStep: {} }] }],
+    ])('should answer shipTo null when eBay sends %s', async (_label, override) => {
       // Given
       const page = new OrderDetailsPage();
-      page.ebayAnswers({ ...ebayOrderDetail(), fulfillmentStartInstructions: undefined });
+      page.ebayAnswers({ ...ebayOrderDetail(), ...override });
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.shipTo).toBeNull();
+    });
+
+    it('should answer null only for the shipTo fields eBay does not send', async () => {
+      // Given
+      const page = new OrderDetailsPage();
+      page.ebayAnswers({
+        ...ebayOrderDetail(),
+        fulfillmentStartInstructions: [
+          {
+            shippingStep: {
+              shipTo: {
+                fullName: 'Marie Martin',
+                contactAddress: {
+                  addressLine1: '3 avenue Foch',
+                  city: 'Lyon',
+                  postalCode: '69006',
+                  countryCode: 'FR',
+                },
+              },
+            },
+          },
+        ],
+      });
 
       // When
       const res = await page.get();
@@ -445,15 +481,47 @@ describe('GET /accounts/:id/orders/:orderId', () => {
       // Then
       expect(res.status).toBe(200);
       expect(res.body.shipTo).toEqual({
-        fullName: null,
-        addressLine1: null,
+        fullName: 'Marie Martin',
+        addressLine1: '3 avenue Foch',
         addressLine2: null,
-        city: null,
-        postalCode: null,
+        city: 'Lyon',
+        postalCode: '69006',
         stateOrProvince: null,
-        countryCode: null,
+        countryCode: 'FR',
       });
     });
+
+    it.each([
+      ['no contactAddress', { fullName: 'Marie Martin' }, { fullName: 'Marie Martin' }],
+      ['an empty shipTo', {}, {}],
+      ['no fullName', { contactAddress: { city: 'Lyon' } }, { city: 'Lyon' }],
+    ])(
+      'should answer a shipTo object with null fields when eBay sends %s',
+      async (_label, shipTo, expected) => {
+        // Given
+        const page = new OrderDetailsPage();
+        page.ebayAnswers({
+          ...ebayOrderDetail(),
+          fulfillmentStartInstructions: [{ shippingStep: { shipTo } }],
+        });
+
+        // When
+        const res = await page.get();
+
+        // Then
+        expect(res.status).toBe(200);
+        expect(res.body.shipTo).toEqual({
+          fullName: null,
+          addressLine1: null,
+          addressLine2: null,
+          city: null,
+          postalCode: null,
+          stateOrProvince: null,
+          countryCode: null,
+          ...expected,
+        });
+      },
+    );
 
     it('should not expose the buyer phone, email nor registration address', async () => {
       // Given
@@ -472,7 +540,7 @@ describe('GET /accounts/:id/orders/:orderId', () => {
   });
 
   describe('orderId', () => {
-    it.each(['abc', '1234', '27-12345-6789x'])(
+    it.each(['abc', '1234', '27-12345-6789x', '12345678-1', '1234567890-', '1234567890-12x'])(
       'should answer 404 NOT_FOUND for the malformed id %s, without calling eBay',
       async (orderId) => {
         // Given
@@ -487,6 +555,22 @@ describe('GET /accounts/:id/orders/:orderId', () => {
         expect(page.ebayRequest.get).not.toHaveBeenCalled();
       },
     );
+
+    it('should accept the legacy order id itemId-transactionId and ask eBay for it', async () => {
+      // Given
+      const page = new OrderDetailsPage();
+      page.ebayAnswers({ ...ebayOrderDetail(), orderId: LEGACY_ORDER_ID });
+
+      // When
+      const res = await page.get(LEGACY_ORDER_ID);
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.id).toBe(LEGACY_ORDER_ID);
+      expect(page.ebayRequest.get.mock.calls[0][0]).toBe(
+        `https://api.sandbox.ebay.com/sell/fulfillment/v1/order/${LEGACY_ORDER_ID}`,
+      );
+    });
 
     it('should answer 404 NOT_FOUND when eBay does not know the order', async () => {
       // Given

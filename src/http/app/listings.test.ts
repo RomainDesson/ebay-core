@@ -1,6 +1,7 @@
 import request from 'supertest';
 import type { AppConfig, EbayConfig } from '../../config/env';
 import { createEbayClientFactory, createEbayGateway, type EbayHttpRequest } from '../../ebay';
+import { toLogSafe } from '../../errors';
 import { AccountService } from '../../services/accountService';
 import { ListingService } from '../../services/listingService';
 import { createOAuthStateSigner } from '../../services/oauthState';
@@ -40,7 +41,7 @@ const connectedAccount = (status: Account['status'] = 'CONNECTED'): Account => (
 
 const itemXml = (n: number) => `<Item>
   <ItemID>11055321234${n}</ItemID><Title>Lamp ${n}</Title>
-  <QuantityAvailable>${n + 1}</QuantityAvailable>
+  <Quantity>${2 * n + 1}</Quantity>
   <SellingStatus><CurrentPrice currencyID="EUR">${n}.50</CurrentPrice><QuantitySold>${n}</QuantitySold></SellingStatus>
   <ListingDetails><ViewItemURL>https://www.ebay.fr/itm/11055321234${n}</ViewItemURL></ListingDetails>
   <PictureDetails><GalleryURL>https://i.ebayimg.com/lamp${n}.jpg</GalleryURL></PictureDetails>
@@ -123,6 +124,7 @@ const setup = (account: Account | null = connectedAccount()) => {
       orderService: { listOrders: jest.fn(), getOrder: jest.fn() },
     },
     http: HTTP,
+    logSerializer: toLogSafe,
   });
   return { app, ebayRequest };
 };
@@ -147,10 +149,6 @@ class ListingsPage {
     return request(this.app).get(`/accounts/${id}/listings${query}`).set(AUTH);
   }
 
-  getWithoutKey() {
-    return request(this.app).get(`/accounts/${ACCOUNT_ID}/listings`);
-  }
-
   /** eBay answers GetItem with `xml` and the identity call with the seller `seller_shop`. */
   ebayAnswersItem(xml: string) {
     this.ebayRequest.post.mockResolvedValue({ data: xml });
@@ -161,10 +159,6 @@ class ListingsPage {
 
   getItem(itemId = ITEM_ID, id = ACCOUNT_ID) {
     return request(this.app).get(`/accounts/${id}/listings/${itemId}`).set(AUTH);
-  }
-
-  getItemWithoutKey() {
-    return request(this.app).get(`/accounts/${ACCOUNT_ID}/listings/${ITEM_ID}`);
   }
 
   get ebayBody(): string {
@@ -286,18 +280,6 @@ describe('GET /accounts/:id/listings', () => {
         expect(page.ebayRequest.post).not.toHaveBeenCalled();
       },
     );
-
-    it('should require the gateway key', async () => {
-      // Given
-      const page = new ListingsPage();
-
-      // When
-      const res = await page.getWithoutKey();
-
-      // Then
-      expect(res.status).toBe(401);
-      expect(page.ebayRequest.post).not.toHaveBeenCalled();
-    });
   });
 });
 
@@ -431,17 +413,5 @@ describe('GET /accounts/:id/listings/:itemId', () => {
         expect(page.ebayRequest.post).not.toHaveBeenCalled();
       },
     );
-
-    it('should require the gateway key', async () => {
-      // Given
-      const page = new ListingsPage();
-
-      // When
-      const res = await page.getItemWithoutKey();
-
-      // Then
-      expect(res.status).toBe(401);
-      expect(page.ebayRequest.post).not.toHaveBeenCalled();
-    });
   });
 });

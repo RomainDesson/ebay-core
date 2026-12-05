@@ -272,7 +272,9 @@ describe('src/index (server bootstrap)', () => {
       const gateway = AccountService.mock.calls[0][0].ebay as EbayGateway;
       accountStore.get = jest.fn().mockResolvedValue(null);
 
-      await expect(gateway.forAccount(ACCOUNT_ID)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      await expect(gateway.getSellerIdentity(ACCOUNT_ID)).rejects.toMatchObject({
+        code: 'NOT_FOUND',
+      });
       expect(accountStore.get).toHaveBeenCalledWith(ACCOUNT_ID);
       expect(tokenStore.get).not.toHaveBeenCalled();
     });

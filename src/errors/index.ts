@@ -36,11 +36,11 @@ export function toAppError(error: unknown): AppError {
   return new AppError('INTERNAL_ERROR', 'Internal server error', { cause: error });
 }
 
-/** Source-specific log redaction (e.g. HTTP client errors); `undefined` = not handled. */
 /** `instanceof Error` fails for errors created in another realm (vm, Jest); check the tag too. */
 const isError = (value: unknown): value is Error =>
   value instanceof Error || Object.prototype.toString.call(value) === '[object Error]';
 
+/** Source-specific log redaction (e.g. HTTP client errors); `undefined` = not handled. */
 export type LogRedactor = (error: unknown) => Record<string, unknown> | undefined;
 
 /**

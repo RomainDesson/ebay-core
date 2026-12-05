@@ -212,7 +212,7 @@ const TRADING_LISTINGS_XML = `<?xml version="1.0" encoding="UTF-8"?>
       <Item>
         <ItemID>110553212345</ItemID>
         <Title>Vintage lamp</Title>
-        <QuantityAvailable>2</QuantityAvailable>
+        <Quantity>3</Quantity>
         <SellingStatus><CurrentPrice currencyID="EUR">12.50</CurrentPrice><QuantitySold>1</QuantitySold></SellingStatus>
         <ListingDetails><ViewItemURL>https://www.ebay.fr/itm/110553212345</ViewItemURL></ListingDetails>
       </Item>

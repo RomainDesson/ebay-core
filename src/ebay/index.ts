@@ -1,5 +1,5 @@
 // The only layer talking to eBay (ebay-api, axios). Raw eBay types never leave it.
-export type { EbayApiClient, EbayHttpRequest } from './ebayApi';
+export type { EbayHttpRequest } from './ebayApi';
 export { createEbayClientFactory, type EbayClientFactory } from './ebayClient';
 export { redactEbayError } from './ebayErrors';
 export {

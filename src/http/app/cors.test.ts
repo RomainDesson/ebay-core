@@ -1,5 +1,6 @@
 import request from 'supertest';
 import type { AppConfig } from '../../config/env';
+import { toLogSafe } from '../../errors';
 import type { AccountServicePort, ListingServicePort, OrderServicePort } from '../routes/types';
 import { createApp } from '.';
 
@@ -41,6 +42,7 @@ const makeApp = (accountService: AccountServicePort) => {
       orderService: makeOrderService(),
     },
     http,
+    logSerializer: toLogSafe,
   });
 };
 

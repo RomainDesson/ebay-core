@@ -102,8 +102,9 @@ export class AccountService {
 
     const { tokens, scopes } = await oauthClient.exchangeCode(code);
     const ebayUserId = await oauthClient.fetchUserId(tokens.accessToken);
+    let connected: Account | null;
     try {
-      return await accountStore.connect(accountId, { tokens, ebayUserId, scopes });
+      connected = await accountStore.connect(accountId, { tokens, ebayUserId, scopes });
     } catch (connectError) {
       if (connectError instanceof AccountNotConnectableError) {
         throw new AppError('ACCOUNT_ALREADY_CONNECTED', 'Account is already connected');
@@ -123,6 +124,9 @@ export class AccountService {
       }
       throw connectError;
     }
+    // Deleted while the seller was on eBay.
+    if (!connected) throw accountNotFound();
+    return connected;
   }
 
   /** One page of accounts, in store order; VALIDATION_ERROR for invalid `page` / `pageSize`. */

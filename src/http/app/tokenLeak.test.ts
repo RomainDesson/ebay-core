@@ -3,12 +3,13 @@ import request from 'supertest';
 import type { EbayConfig } from '../../config/env';
 import { createTokenCipher } from '../../crypto/tokenCipher';
 import { createEbayOAuthClient, type EbayHttpRequest } from '../../ebay';
+import { toLogSafe } from '../../errors';
 import { Prisma } from '../../generated/prisma/client';
-import { createApp } from '../../http/app';
 import { AccountService } from '../../services/accountService';
 import { createOAuthStateSigner } from '../../services/oauthState';
-import { PrismaAccountStore } from '../prismaAccountStore';
-import type { PrismaTokenStore } from '.';
+import { PrismaAccountStore } from '../../store/prismaAccountStore';
+import type { PrismaTokenStore } from '../../store/prismaTokenStore';
+import { createApp } from '.';
 
 const API_KEY = 'test-gateway-api-key-0123456789abcdef';
 const ACCOUNT_ID = '00000000-0000-4000-8000-000000000001';
@@ -124,6 +125,7 @@ describe('token leak through Prisma errors (OAuth callback)', () => {
         trustProxy: 0,
         corsOrigins: [],
       },
+      logSerializer: toLogSafe,
     });
     return request(app).get(`/auth/ebay/callback?code=abc&state=${stateSigner.sign(ACCOUNT_ID)}`);
   };

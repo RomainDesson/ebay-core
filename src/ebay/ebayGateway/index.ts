@@ -29,7 +29,7 @@ export interface SellerIdentity {
 }
 
 /** eBay operations per account, returning gateway types (never raw eBay JSON). */
-export interface EbayGateway extends EbayClientFactory {
+export interface EbayGateway {
   getSellerIdentity(accountId: string): Promise<SellerIdentity>;
   listActiveListings(
     accountId: string,
@@ -54,9 +54,6 @@ const usernameOf = (user: EbayUser): string => {
 
 export function createEbayGateway({ clients }: EbayGatewayDependencies): EbayGateway {
   return {
-    forAccount: clients.forAccount,
-    withAccount: clients.withAccount,
-
     async getSellerIdentity(accountId) {
       const user = await clients.withAccount(accountId, fetchEbayUser);
       return {

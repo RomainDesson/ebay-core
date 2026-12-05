@@ -153,7 +153,7 @@ export class PrismaAccountStore implements AccountStore {
   async connect(
     accountId: string,
     { tokens, ebayUserId, scopes }: { tokens: AccountTokens; ebayUserId: string; scopes: string[] },
-  ): Promise<Account> {
+  ): Promise<Account | null> {
     const token = toTokenRow(this.cipher, accountId, tokens);
     try {
       const row = await this.prisma.account.update({
@@ -179,7 +179,9 @@ export class PrismaAccountStore implements AccountStore {
       // P2025: no account with this id in a connectable status (or with this seller).
       // P2002: unique ebayUserId, the seller is linked to another account.
       if (code === 'P2025' || code === 'P2002') {
-        throw await this.refusedConnectionError(accountId, ebayUserId, code);
+        const refused = await this.refusedConnectionError(accountId, ebayUserId, code);
+        if (refused === null) return null;
+        throw refused;
       }
       throw toStoreError('connect account', error);
     }
@@ -190,7 +192,7 @@ export class PrismaAccountStore implements AccountStore {
     accountId: string,
     ebayUserId: string,
     code: 'P2025' | 'P2002',
-  ): Promise<Error> {
+  ): Promise<Error | null> {
     try {
       if (code === 'P2002') {
         const linked = await this.prisma.account.findUniqueOrThrow({
@@ -203,7 +205,9 @@ export class PrismaAccountStore implements AccountStore {
         where: { id: accountId },
         select: { status: true, ebayUserId: true },
       });
-      return row?.status === 'NEEDS_REAUTH'
+      // Deleted during the callback: absent, like rename.
+      if (row === null) return null;
+      return row.status === 'NEEDS_REAUTH'
         ? new EbayAccountMismatchError(accountId)
         : new AccountNotConnectableError(accountId);
     } catch (error) {

@@ -557,6 +557,22 @@ describe('AccountService', () => {
       expect(error.message).not.toContain('acc');
     });
 
+    it('should reject with NOT_FOUND when the account was deleted during the callback', async () => {
+      // Given
+      const { service, accountStore } = setup();
+      accountStore.connect.mockResolvedValue(null);
+
+      // When
+      const error = await rejectionOf(
+        service.completeAuthorization({ code: 'c', state: validState() }),
+      );
+
+      // Then
+      expect(error).toBeInstanceOf(AppError);
+      expect(error.code).toBe('NOT_FOUND');
+      expect(error.message).toBe('Account not found');
+    });
+
     it('should reconnect a NEEDS_REAUTH account with the new tokens', async () => {
       const { service, accountStore } = setup();
       accountStore.get.mockResolvedValue(

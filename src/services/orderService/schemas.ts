@@ -10,5 +10,8 @@ export const listOrdersQuerySchema = paginationSchema.extend({
     .optional(),
 });
 
-/** eBay order ids look like 27-12345-67890; anything else is NOT_FOUND without calling eBay. */
-export const orderIdSchema = z.string().regex(/^\d{2}-\d{5}-\d{5}$/);
+/**
+ * eBay order ids: 27-12345-67890, or the legacy itemId-transactionId (1234567890-1234567890);
+ * anything else is NOT_FOUND without calling eBay.
+ */
+export const orderIdSchema = z.string().regex(/^(\d{2}-\d{5}-\d{5}|\d{9,19}-\d{1,19})$/);

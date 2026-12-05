@@ -86,12 +86,13 @@ export interface AccountStore {
    * account always has its tokens and its `ebayUserId`. Allowed from PENDING, or from NEEDS_REAUTH
    * with the same seller (or none known), checked in that same write. Otherwise rejects with
    * EbayAccountMismatchError (NEEDS_REAUTH, other seller) or AccountNotConnectableError; with
-   * EbayAccountAlreadyLinkedError if the seller is linked to another account.
+   * EbayAccountAlreadyLinkedError if the seller is linked to another account. Null if the account
+   * no longer exists (deleted during the OAuth callback).
    */
   connect(
     accountId: string,
     connection: { tokens: AccountTokens; ebayUserId: string; scopes: string[] },
-  ): Promise<Account>;
+  ): Promise<Account | null>;
   /**
    * Moves a CONNECTED account lacking one of `requiredScopes` to NEEDS_REAUTH, in one atomic
    * write. False if nothing changed (not CONNECTED, or already has every scope).
