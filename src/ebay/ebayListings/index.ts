@@ -56,6 +56,8 @@ const STRING_VALUES = { parseOptions: { parseTagValue: false, parseAttributeValu
 const QUOTA_ERROR_CODES = new Set(['518', '218050']);
 /** GetItem: the item does not exist (or cannot be accessed). */
 const ITEM_NOT_FOUND_CODE = '17';
+/** EndFixedPriceItem: the listing is already closed. */
+const LISTING_CLOSED_CODE = '1047';
 
 const listingNotFound = () => new AppError('NOT_FOUND', 'Listing not found');
 
@@ -237,10 +239,16 @@ export async function endFixedPriceItem(
   itemId: string,
   reason: EndReason,
 ): Promise<void> {
-  await callTrading(client, () =>
-    client.trading.EndFixedPriceItem(
-      { ItemID: itemId, EndingReason: ENDING_REASONS[reason] },
-      STRING_VALUES,
-    ),
-  );
+  await callTrading(client, async () => {
+    try {
+      await client.trading.EndFixedPriceItem(
+        { ItemID: itemId, EndingReason: ENDING_REASONS[reason] },
+        STRING_VALUES,
+      );
+    } catch (error) {
+      // Ended between our read and this write: the goal is reached, the caller reads it again.
+      if (tradingErrorCodes(error)[0] === LISTING_CLOSED_CODE) return;
+      throw error;
+    }
+  });
 }

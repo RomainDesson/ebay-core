@@ -114,5 +114,14 @@ export function accountsRouter(
     }),
   );
 
+  // Ships the whole order with a tracking number: { carrier, trackingNumber, shippedAt? }.
+  // 200, not 201: statuses are only set by the error handler (architecture.test.ts).
+  router.post(
+    '/accounts/:id/orders/:orderId/shipping',
+    asyncHandler(async (req, res) => {
+      res.json(await orderService.shipOrder(req.params.id, req.params.orderId, req.body));
+    }),
+  );
+
   return router;
 }

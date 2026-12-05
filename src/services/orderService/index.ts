@@ -2,10 +2,10 @@ import type { EbayGateway, Order, OrderDetails } from '../../ebay';
 import { AppError } from '../../errors';
 import { parseAccountId, parseWith } from '../../validation';
 import type { Page } from '../pagination';
-import { listOrdersQuerySchema, orderIdSchema } from './schemas';
+import { listOrdersQuerySchema, orderIdSchema, shipOrderSchema } from './schemas';
 
 export interface OrderServiceDependencies {
-  ebay: Pick<EbayGateway, 'listOrders' | 'getOrder'>;
+  ebay: Pick<EbayGateway, 'listOrders' | 'getOrder' | 'shipOrder'>;
 }
 
 /** Order use cases, per account; eBay is called on each request (no cache). */
@@ -38,5 +38,22 @@ export class OrderService {
       throw new AppError('NOT_FOUND', 'Order not found');
     }
     return this.deps.ebay.getOrder(accountId, orderId);
+  }
+
+  /** Ships the whole order with a tracking number (shippedAt: now by default); bad input first. */
+  async shipOrder(accountId: string, orderId: string, body: unknown): Promise<Order> {
+    parseAccountId(accountId);
+    if (!orderIdSchema.safeParse(orderId).success) {
+      throw new AppError('NOT_FOUND', 'Order not found');
+    }
+    const { shippedAt, ...shipment } = parseWith(
+      shipOrderSchema,
+      body,
+      'Invalid body: carrier (letters, digits, _ and -), trackingNumber (letters and digits), shippedAt? (ISO 8601 UTC, not in the future), and nothing else',
+    );
+    return this.deps.ebay.shipOrder(accountId, orderId, {
+      ...shipment,
+      shippedAt: shippedAt ?? new Date().toISOString(),
+    });
   }
 }

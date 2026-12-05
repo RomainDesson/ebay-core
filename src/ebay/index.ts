@@ -10,5 +10,6 @@ export {
   type OrderDetails,
   type OrderQuery,
   type SellerIdentity,
+  type Shipment,
 } from './ebayGateway';
 export { createEbayOAuthClient, type EbayOAuthClient } from './ebayOAuth';

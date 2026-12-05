@@ -40,6 +40,15 @@ export interface OrderDetails extends Order {
   shipTo: ShipTo | null;
 }
 
+/** A shipment of a whole order, already validated (orderService schemas). */
+export interface Shipment {
+  /** eBay shippingCarrierCode. */
+  carrier: string;
+  trackingNumber: string;
+  /** ISO 8601, UTC. */
+  shippedAt: string;
+}
+
 /** Filters already validated (orderService schemas): `since` is an ISO 8601 date in the past. */
 export interface OrderQuery {
   status?: 'to_ship' | 'shipped';
@@ -63,6 +72,9 @@ interface EbayOrder {
   buyer?: { username?: string };
   pricingSummary?: { total?: EbayAmount };
   lineItems?: {
+    lineItemId?: string;
+    /** NOT_STARTED, IN_PROGRESS or FULFILLED. */
+    lineItemFulfillmentStatus?: string;
     legacyItemId?: string;
     title?: string;
     sku?: string;
@@ -219,6 +231,16 @@ export async function fetchOrder(
   orderId: string,
   sellerUsername: () => Promise<string>,
 ): Promise<OrderDetails> {
+  const data = await readOrder(client, orderId, sellerUsername);
+  return { ...toOrder(data), shipTo: shipToOf(data) };
+}
+
+/** Raw order of the seller; NOT_FOUND when unknown or another seller's. */
+const readOrder = async (
+  client: EbayApiClient,
+  orderId: string,
+  sellerUsername: () => Promise<string>,
+): Promise<EbayOrderDetails> => {
   let data: EbayOrderDetails;
   try {
     data = await client.sell.fulfillment.getOrder(orderId);
@@ -228,5 +250,61 @@ export async function fetchOrder(
     throw error;
   }
   if (!isSoldBy(data, await sellerUsername())) throw orderNotFound();
-  return { ...toOrder(data), shipTo: shipToOf(data) };
+  return data;
+};
+
+/** One order of the seller without its shipping address (same checks as fetchOrder). */
+export async function fetchOrderSummary(
+  client: EbayApiClient,
+  orderId: string,
+  sellerUsername: () => Promise<string>,
+): Promise<Order> {
+  return toOrder(await readOrder(client, orderId, sellerUsername));
+}
+
+/** A line of an order still to ship. */
+export interface LineToShip {
+  lineItemId: string;
+  quantity: number;
+}
+
+/**
+ * The lines of an order of the seller not yet shipped: the whole order ships at once.
+ * ORDER_NOT_SHIPPABLE when it is already shipped or cancelled.
+ */
+export async function fetchLinesToShip(
+  client: EbayApiClient,
+  orderId: string,
+  sellerUsername: () => Promise<string>,
+): Promise<LineToShip[]> {
+  const order = await readOrder(client, orderId, sellerUsername);
+  const status = statusOf(order);
+  if (status === 'SHIPPED' || status === 'CANCELLED') {
+    throw new AppError('ORDER_NOT_SHIPPABLE', `The order is ${status.toLowerCase()}`);
+  }
+  return lineItemsOf(order)
+    .filter((item) => item.lineItemFulfillmentStatus !== 'FULFILLED')
+    .map((item) => ({
+      lineItemId: required(item.lineItemId, 'line item id'),
+      quantity: quantityOf(item.quantity),
+    }));
+}
+
+/**
+ * Declares the shipment of `lines` with a tracking number (Fulfillment
+ * createShippingFulfillment). Not idempotent at eBay: a second call creates a second shipment.
+ */
+export async function createShippingFulfillment(
+  client: EbayApiClient,
+  orderId: string,
+  lines: LineToShip[],
+  { carrier, trackingNumber, shippedAt }: Shipment,
+): Promise<void> {
+  // Errors go up raw: withAccount translates them, and never replays a write.
+  await client.sell.fulfillment.createShippingFulfillment(orderId, {
+    lineItems: lines,
+    shippedDate: shippedAt,
+    shippingCarrierCode: carrier,
+    trackingNumber,
+  });
 }
