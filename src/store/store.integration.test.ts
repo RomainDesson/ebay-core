@@ -1,7 +1,11 @@
 import { type ChildProcess, spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { mkdtempSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createTokenCipher } from '../crypto/tokenCipher';
+import { EBAY_SCOPES } from '../ebay/scopes';
 import type { PrismaClient } from '../generated/prisma/client';
 import {
   type Account,
@@ -35,29 +39,36 @@ class GatewayProcess {
     private readonly child: ChildProcess,
     readonly baseUrl: string,
     readonly apiKey: string,
+    private readonly fakeEbayLog: string,
   ) {}
 
   static async start(key: Buffer): Promise<GatewayProcess> {
     const port = await freePort();
     const apiKey = randomBytes(24).toString('base64');
-    const child = spawn(process.execPath, ['--import', 'tsx', 'src/index.ts'], {
-      env: {
-        ...process.env,
-        PORT: String(port),
-        DATABASE_URL: databaseUrl,
-        GATEWAY_API_KEY: apiKey,
-        TOKEN_ENCRYPTION_KEY: key.toString('base64'),
-        OAUTH_STATE_SECRET: randomBytes(24).toString('base64'),
-        EBAY_SANDBOX: 'true',
-        EBAY_APP_ID: 'test-app',
-        EBAY_CERT_ID: 'test-cert',
-        EBAY_DEV_ID: 'test-dev',
-        EBAY_RUNAME: 'test-runame',
-        DEBUG: '',
+    const fakeEbayLog = join(mkdtempSync(join(tmpdir(), 'fake-ebay-')), 'calls.log');
+    const child = spawn(
+      process.execPath,
+      ['--require', './scripts/lib/fakeEbay.cjs', '--import', 'tsx', 'src/index.ts'],
+      {
+        env: {
+          ...process.env,
+          PORT: String(port),
+          DATABASE_URL: databaseUrl,
+          GATEWAY_API_KEY: apiKey,
+          TOKEN_ENCRYPTION_KEY: key.toString('base64'),
+          OAUTH_STATE_SECRET: randomBytes(24).toString('base64'),
+          EBAY_SANDBOX: 'true',
+          EBAY_APP_ID: 'test-app',
+          EBAY_CERT_ID: 'test-cert',
+          EBAY_DEV_ID: 'test-dev',
+          EBAY_RUNAME: 'test-runame',
+          DEBUG: '',
+          FAKE_EBAY_LOG: fakeEbayLog,
+        },
+        stdio: 'ignore',
       },
-      stdio: 'ignore',
-    });
-    const gateway = new GatewayProcess(child, `http://127.0.0.1:${port}`, apiKey);
+    );
+    const gateway = new GatewayProcess(child, `http://127.0.0.1:${port}`, apiKey, fakeEbayLog);
     for (let i = 0; i < 60; i += 1) {
       if (child.exitCode !== null) throw new Error('The gateway exited before answering');
       try {
@@ -67,7 +78,7 @@ class GatewayProcess {
       }
       await new Promise((resolve) => setTimeout(resolve, 500));
     }
-    gateway.stop();
+    await gateway.stop().catch(() => undefined);
     throw new Error('The gateway did not answer /health in time');
   }
 
@@ -78,12 +89,33 @@ class GatewayProcess {
     return ((await response.json()) as { items: { id: string; status: string }[] }).items;
   }
 
-  /** Ends the process and waits for it to be gone. */
-  async stop(): Promise<void> {
-    if (this.child.exitCode !== null) return;
-    const exited = new Promise((resolve) => this.child.once('exit', resolve));
+  /** Lists the orders of an account: the gateway reads its tokens, then calls the fake eBay. */
+  async listOrders(accountId: string): Promise<number> {
+    const response = await fetch(`${this.baseUrl}/accounts/${accountId}/orders`, {
+      headers: { Authorization: `Bearer ${this.apiKey}` },
+    });
+    return response.status;
+  }
+
+  /** Authorization headers the fake eBay received, one per call. */
+  eBayCalls(): string[] {
+    return readFileSync(this.fakeEbayLog, 'utf8').split('\n').filter(Boolean);
+  }
+
+  /** SIGTERM, then SIGKILL after the grace period; fails unless it ended by SIGTERM or exit 0. */
+  async stop(graceMs = 10000): Promise<void> {
+    if (this.child.exitCode !== null || this.child.signalCode !== null) return;
+    const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) =>
+      this.child.once('exit', (code, signal) => resolve({ code, signal })),
+    );
     this.child.kill('SIGTERM');
-    await exited;
+    const timer = setTimeout(() => this.child.kill('SIGKILL'), graceMs);
+    const { code, signal } = await exited;
+    clearTimeout(timer);
+    // Killed by SIGTERM is exit status 143 for a shell; exit 0 is a clean exit.
+    if (code !== 0 && signal !== 'SIGTERM') {
+      throw new Error(`The gateway did not stop on SIGTERM (code ${code}, signal ${signal})`);
+    }
   }
 }
 
@@ -113,12 +145,16 @@ class Stores {
     return this.accounts.create({ label, marketplaceId: 'EBAY_FR', scopes: SCOPES });
   }
 
-  async createConnected(label: string, ebayUserId: string): Promise<Account> {
+  async createConnected(
+    label: string,
+    ebayUserId: string,
+    scopes: string[] = SCOPES,
+  ): Promise<Account> {
     const account = await this.createAccount(label);
     await this.accounts.connect(account.id, {
       tokens: tokensOf(label),
       ebayUserId,
-      scopes: SCOPES,
+      scopes,
     });
     return account;
   }
@@ -450,19 +486,24 @@ describe('store on Postgres', () => {
       }
     });
 
-    it('should serve both connected accounts again from a new gateway process', async () => {
+    it('should serve both accounts and use their tokens again from a new gateway process', async () => {
       // Given
-      const one = await stores.createConnected('one', 'seller-1');
+      const one = await stores.createConnected('one', 'seller-1', [...EBAY_SCOPES]);
       const two = await stores.createConnected('two', 'seller-2');
       const first = await GatewayProcess.start(key);
-      const before = await first.listAccounts();
-      await first.stop();
+      let before: { id: string; status: string }[];
+      try {
+        before = await first.listAccounts();
+      } finally {
+        await first.stop();
+      }
 
       // When
       const second = await GatewayProcess.start(key);
 
       try {
         const after = await second.listAccounts();
+        const ordersStatus = await second.listOrders(one.id);
 
         // Then
         const expected = [
@@ -472,6 +513,9 @@ describe('store on Postgres', () => {
         expect(before).toEqual(expect.arrayContaining(expected));
         expect(after).toEqual(expect.arrayContaining(expected));
         expect(after).toHaveLength(2);
+        // The refresh token was decrypted for the call, and the stored access token was sent.
+        expect(ordersStatus).toBe(200);
+        expect(second.eBayCalls()).toEqual(['Bearer access-one']);
       } finally {
         await second.stop();
       }
