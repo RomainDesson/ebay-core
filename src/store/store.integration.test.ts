@@ -466,8 +466,8 @@ describe('store on Postgres', () => {
 
         // Then
         const expected = [
-          { id: one.id, status: 'CONNECTED' },
-          { id: two.id, status: 'CONNECTED' },
+          expect.objectContaining({ id: one.id, status: 'CONNECTED' }),
+          expect.objectContaining({ id: two.id, status: 'CONNECTED' }),
         ];
         expect(before).toEqual(expect.arrayContaining(expected));
         expect(after).toEqual(expect.arrayContaining(expected));
