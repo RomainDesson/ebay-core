@@ -8,8 +8,9 @@ export interface Listing {
   title: string;
   /** Decimal string as eBay gives it ("12.50"), never a float. */
   price: { amount: string; currency: string };
-  /** Quantity still available. */
-  quantity: number;
+  /** Quantity still available for sale: listed quantity minus quantity sold. */
+  quantityAvailable: number;
+  /** Quantity already sold on this listing. */
   quantitySold: number;
   url: string;
   imageUrl: string | null;
@@ -112,7 +113,7 @@ const LISTING_STATUSES: ReadonlyMap<string | undefined, Listing['status']> = new
 /** Missing required fields reject the whole answer: a Listing never holds placeholders. */
 const toListing = (
   item: TradingItem,
-  quantity: number,
+  quantityAvailable: number,
   quantitySold: number,
   status: Listing['status'],
 ): Listing => ({
@@ -122,7 +123,7 @@ const toListing = (
     amount: required(item.SellingStatus?.CurrentPrice?.value, 'price'),
     currency: required(item.SellingStatus?.CurrentPrice?.currencyID, 'currency'),
   },
-  quantity,
+  quantityAvailable,
   quantitySold,
   url: required(item.ListingDetails?.ViewItemURL, 'url'),
   imageUrl: item.PictureDetails?.GalleryURL ?? null,
@@ -132,9 +133,9 @@ const toListing = (
 /** One rule for the list and the detail: still available = listed quantity - quantity sold. */
 const toListingWith = (item: TradingItem, status: Listing['status']): Listing => {
   const quantitySold = count(item.SellingStatus?.QuantitySold ?? '0', 'quantity sold');
-  const quantity = count(item.Quantity, 'quantity') - quantitySold;
-  if (quantity < 0) throw invalidResponse('listing quantity sold above quantity');
-  return toListing(item, quantity, quantitySold, status);
+  const quantityAvailable = count(item.Quantity, 'quantity') - quantitySold;
+  if (quantityAvailable < 0) throw invalidResponse('listing quantity sold above quantity');
+  return toListing(item, quantityAvailable, quantitySold, status);
 };
 
 /** `total` is required as soon as eBay sends an ActiveList (absent: no active listing). */

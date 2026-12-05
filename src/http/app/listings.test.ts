@@ -59,7 +59,7 @@ const listing = (n: number) => ({
   id: `11055321234${n}`,
   title: `Lamp ${n}`,
   price: { amount: `${n}.50`, currency: 'EUR' },
-  quantity: n + 1,
+  quantityAvailable: n + 1,
   quantitySold: n,
   url: `https://www.ebay.fr/itm/11055321234${n}`,
   imageUrl: `https://i.ebayimg.com/lamp${n}.jpg`,
@@ -250,6 +250,7 @@ describe('GET /accounts/:id/listings', () => {
         pageSize: 25,
         total: 3,
       });
+      expect(res.body.items[0]).not.toHaveProperty('quantity');
     });
 
     it('should return an empty page when the seller has no active listing', async () => {
@@ -545,7 +546,7 @@ describe('GET /accounts/:id/listings/:itemId', () => {
         id: ITEM_ID,
         title: 'Vintage lamp',
         price: { amount: '12.50', currency: 'EUR' },
-        quantity: 2,
+        quantityAvailable: 2,
         quantitySold: 1,
         url: `https://www.ebay.fr/itm/${ITEM_ID}`,
         imageUrl: 'https://i.ebayimg.com/lamp.jpg',
@@ -661,7 +662,7 @@ describe('PATCH /accounts/:id/listings/:itemId', () => {
         id: ITEM_ID,
         title: 'Vintage lamp',
         price: { amount: '15.00', currency: 'EUR' },
-        quantity: 2,
+        quantityAvailable: 2,
         quantitySold: 1,
         url: `https://www.ebay.fr/itm/${ITEM_ID}`,
         imageUrl: 'https://i.ebayimg.com/lamp.jpg',

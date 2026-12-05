@@ -439,7 +439,7 @@ describe('createEbayGateway', () => {
         const { items } = await gateway.listActiveListings(ACCOUNT_ID, PAGINATION);
 
         // Then
-        expect(items[0]).toMatchObject({ quantity: 3, quantitySold: 2 });
+        expect(items[0]).toMatchObject({ quantityAvailable: 3, quantitySold: 2 });
       });
 
       it.each([
@@ -772,7 +772,7 @@ describe('createEbayGateway', () => {
         const found = await gateway.getListing(ACCOUNT_ID, ITEM_ID);
 
         // Then
-        expect(found).toMatchObject({ quantity: 3, quantitySold: 2 });
+        expect(found).toMatchObject({ quantityAvailable: 3, quantitySold: 2 });
       });
 
       it('should reject a QuantitySold above Quantity with EBAY_API_ERROR, never a negative quantity', async () => {
@@ -796,7 +796,7 @@ describe('createEbayGateway', () => {
         const found = await gateway.getListing(ACCOUNT_ID, ITEM_ID);
 
         // Then
-        expect(found).toMatchObject({ quantity: 3, quantitySold: 0, imageUrl: null });
+        expect(found).toMatchObject({ quantityAvailable: 3, quantitySold: 0, imageUrl: null });
       });
 
       it.each(['Ended', 'Completed'])('should map the eBay status %s to ENDED', async (status) => {
