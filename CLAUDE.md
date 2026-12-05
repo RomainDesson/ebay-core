@@ -88,6 +88,10 @@ Voir [.env.example](.env.example). Validées au démarrage par `src/config/env` 
 - **OAuth** : corps de requête construits avec `URLSearchParams`, jamais par concaténation.
 - Tests HTTP : `supertest` sur `createApp(...)` avec des ports de services mockés. Pour faire tourner la vraie couche `ebay/`, injecter une fausse couche HTTP `ebay-api` (`EbayHttpRequest` : `get`, `postForm`… en `jest.fn`) dans `createEbayClientFactory` / `createEbayOAuthClient` ; les erreurs simulées sont de vraies `AxiosError`. Ne jamais lire le vrai `.env` ni toucher une vraie base depuis les tests.
 
+## Image Docker
+
+`Dockerfile` multi-étapes (build : `tsconfig.json` copié AVANT `npm ci`, sinon le générateur Prisma écrit des imports en `.ts` ; final : `dist/`, dépendances de prod, `prisma/`, utilisateur `node`, `tini` en PID 1, `HEALTHCHECK` sur `/health`, `CMD` = `prisma migrate deploy` puis `exec node dist/index.js`, équivalent de `start:prod`). `.dockerignore` exclut `.env*`, `tokens.json`, `.git`, `.claude`. `compose.example.yml` : app + Postgres, `.env.production` non commité, une seule instance. Le job CI `docker` construit l'image (sans la publier), vérifie qu'aucun fichier local ni secret n'y est, et joue `SMOKE_IMAGE=… npm run test:smoke` sur un Postgres jetable.
+
 ## Fichiers locaux sensibles
 
 `.env` est ignoré par Git mais nécessaire en local : ne pas le supprimer, l'afficher ni le commiter. `tokens.json` (ancien stockage mono-compte, plus lu par le code) reste ignoré : ne jamais l'afficher ni le commiter. Le dépôt GitHub est public.

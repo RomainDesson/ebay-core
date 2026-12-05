@@ -1,10 +1,10 @@
 // Smoke test of the built gateway (`npm run build` first). Never prints the API key nor URLs.
 //
-// Local mode (default): starts `npm run start:prod` on a free port against a throwaway Postgres
+// Local mode (default): starts `npm run start:prod` (or the Docker image SMOKE_IMAGE) on a free port against a throwaway Postgres
 // (SMOKE_DATABASE_URL if given, e.g. a CI service container, otherwise a Docker container on a
 // free port), runs every check, then stops only the processes it started.
 // Remote mode (SMOKE_URL + SMOKE_API_KEY): read-only checks against an already deployed gateway.
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
   cleanupOnSignals,
@@ -26,27 +26,54 @@ if ((REMOTE_URL === undefined) !== (REMOTE_KEY === undefined)) {
 
 let childOutput = '';
 
+const IMAGE = process.env.SMOKE_IMAGE;
+
+/** Starts `npm run start:prod`, or the Docker image `SMOKE_IMAGE` (published on a free port). */
+function spawnGateway(port, gatewayEnv, databaseUrl) {
+  if (IMAGE === undefined) {
+    // Own process group: killing it stops npm, prisma and node, and nothing else.
+    return spawn('npm', ['run', 'start:prod'], {
+      detached: true,
+      env: { ...process.env, ...gatewayEnv, PORT: String(port), DATABASE_URL: databaseUrl },
+    });
+  }
+  const name = `ebay-core-smoke-image-${process.pid}`;
+  onCleanup(() => spawnSync('docker', ['stop', name], { stdio: 'ignore' }));
+  // `-e NAME` without a value takes it from our environment: no secret in the process list.
+  const env = {
+    ...process.env,
+    ...gatewayEnv,
+    PORT: '3000',
+    // The database listens on the host; the container reaches it through host.docker.internal.
+    DATABASE_URL: databaseUrl.replace('127.0.0.1', 'host.docker.internal'),
+  };
+  const passed = [...Object.keys(gatewayEnv), 'PORT', 'DATABASE_URL'].flatMap((key) => ['-e', key]);
+  return spawn(
+    'docker',
+    ['run', '--rm', '--name', name, '--add-host', 'host.docker.internal:host-gateway'].concat(
+      ['-p', `127.0.0.1:${port}:3000`],
+      passed,
+      [IMAGE],
+    ),
+    { detached: true, env },
+  );
+}
+
 async function startGateway(databaseUrl) {
   const port = await freePort();
   const apiKey = secret();
-  const child = spawn('npm', ['run', 'start:prod'], {
-    // Own process group: killing it stops npm, prisma and node, and nothing else.
-    detached: true,
-    env: {
-      ...process.env,
-      PORT: String(port),
-      DATABASE_URL: databaseUrl,
-      GATEWAY_API_KEY: apiKey,
-      TOKEN_ENCRYPTION_KEY: secret(),
-      OAUTH_STATE_SECRET: secret(),
-      EBAY_SANDBOX: 'true',
-      EBAY_APP_ID: 'smoke-app',
-      EBAY_CERT_ID: 'smoke-cert',
-      EBAY_DEV_ID: 'smoke-dev',
-      EBAY_RUNAME: 'smoke-runame',
-      DEBUG: '',
-    },
-  });
+  const gatewayEnv = {
+    GATEWAY_API_KEY: apiKey,
+    TOKEN_ENCRYPTION_KEY: secret(),
+    OAUTH_STATE_SECRET: secret(),
+    EBAY_SANDBOX: 'true',
+    EBAY_APP_ID: 'smoke-app',
+    EBAY_CERT_ID: 'smoke-cert',
+    EBAY_DEV_ID: 'smoke-dev',
+    EBAY_RUNAME: 'smoke-runame',
+    DEBUG: '',
+  };
+  const child = spawnGateway(port, gatewayEnv, databaseUrl);
   child.stdout.on('data', (chunk) => {
     childOutput += chunk;
   });

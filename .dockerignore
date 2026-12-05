@@ -1,0 +1,21 @@
+# Secrets and local files: never part of the build context
+.env
+.env.*
+!.env.example
+tokens.json
+
+node_modules
+dist
+coverage
+src/generated
+
+.git
+.github
+.claude
+tickets
+*.log
+.DS_Store
+Dockerfile
+.dockerignore
+docker-compose.yml
+compose.example.yml

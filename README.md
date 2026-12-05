@@ -108,6 +108,17 @@ Erreurs au format `{ "error": { "code", "message", "details"? } }`.
 | `npm run db:migrate` | Développement seulement : applique les migrations et en crée de nouvelles (`prisma migrate dev`) |
 | `npm run db:studio` | Explore la base locale |
 
+## Image Docker
+
+L'image de production (`Dockerfile`, build en plusieurs étapes, utilisateur non root, `HEALTHCHECK` sur `/health`) se configure uniquement par variables d'environnement ([.env.example](.env.example)) ; au démarrage elle applique les migrations (`prisma migrate deploy`) puis lance le serveur.
+
+```bash
+docker build -t ebay-core .
+docker run --rm -p 3000:3000 --env-file .env.production ebay-core   # DATABASE_URL doit être joignable depuis le conteneur
+```
+
+`compose.example.yml` lance l'application et Postgres (volume pour la base) : copier `.env.example` en `.env.production`, y ajouter `POSTGRES_PASSWORD` et `DATABASE_URL=postgresql://ebay:<mot de passe>@postgres:5432/ebay_core`, puis `docker compose --env-file .env.production -f compose.example.yml up -d --build`. **Une seule instance** de l'application : les limites de débit et le verrou de refresh sont en mémoire. `.env.production` n'est jamais commité ni copié dans l'image (`.dockerignore`). `SMOKE_IMAGE=<image> npm run test:smoke` joue le test de fumée contre l'image.
+
 ## Déploiement
 
 Hébergement pas encore choisi (PLAN.md, phase 7). Les logs sont du JSON sur stdout, une ligne par requête (sans en-têtes, query string ni corps) ; niveau réglable par `LOG_LEVEL` (défaut `info`). Derrière un proxy, régler `TRUST_PROXY` (défaut `0` : aucun proxy) avec le nombre de proxys ou une liste d'adresses ; `true` est refusé. Ne pas définir `DEBUG` : s'il active les logs d'`ebay-api` (`ebay:*`) avec `EBAY_SANDBOX=false`, le démarrage est refusé (avertissement en sandbox).
