@@ -1,3 +1,4 @@
+import { AppError } from '../../errors';
 import { type EbayUser, fetchEbayUser, invalidResponse } from '../ebayApi';
 import type { EbayClientFactory } from '../ebayClient';
 import {
@@ -5,6 +6,7 @@ import {
   fetchListing,
   type Listing,
   type ListingPagination,
+  reviseListingPrice,
 } from '../ebayListings';
 import {
   fetchOrder,
@@ -37,6 +39,11 @@ export interface EbayGateway {
   ): Promise<{ items: Listing[]; total: number }>;
   /** A listing of the account's seller; NOT_FOUND when unknown or another seller's. */
   getListing(accountId: string, itemId: string): Promise<Listing>;
+  /**
+   * Changes a listing of the account's seller, then reads it again. Ownership is checked first
+   * (NOT_FOUND), an ended listing is LISTING_ENDED; the write itself is never replayed.
+   */
+  reviseListing(accountId: string, itemId: string, revision: { price: string }): Promise<Listing>;
   /** Orders of the account's seller, one page; EBAY_AUTH_REQUIRED without sell.fulfillment. */
   listOrders(accountId: string, query: OrderQuery): Promise<{ items: Order[]; total: number }>;
   /** An order of the account's seller, with its shipping address; NOT_FOUND when unknown. */
@@ -53,6 +60,11 @@ const usernameOf = (user: EbayUser): string => {
 };
 
 export function createEbayGateway({ clients }: EbayGatewayDependencies): EbayGateway {
+  const getListing = (accountId: string, itemId: string) =>
+    clients.withAccount(accountId, (client) =>
+      fetchListing(client, itemId, async () => usernameOf(await fetchEbayUser(client))),
+    );
+
   return {
     async getSellerIdentity(accountId) {
       const user = await clients.withAccount(accountId, fetchEbayUser);
@@ -69,10 +81,17 @@ export function createEbayGateway({ clients }: EbayGatewayDependencies): EbayGat
       return clients.withAccount(accountId, (client) => fetchActiveListings(client, pagination));
     },
 
-    async getListing(accountId, itemId) {
-      return clients.withAccount(accountId, (client) =>
-        fetchListing(client, itemId, async () => usernameOf(await fetchEbayUser(client))),
-      );
+    getListing,
+
+    async reviseListing(accountId, itemId, { price }) {
+      const listing = await getListing(accountId, itemId);
+      if (listing.status === 'ENDED') {
+        throw new AppError('LISTING_ENDED', 'The listing has ended and cannot be changed');
+      }
+      await clients.withAccount(accountId, (client) => reviseListingPrice(client, itemId, price), {
+        write: true,
+      });
+      return getListing(accountId, itemId);
     },
 
     async listOrders(accountId, query) {

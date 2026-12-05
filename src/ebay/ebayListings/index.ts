@@ -192,3 +192,18 @@ export async function fetchListing(
   if (!status) throw invalidResponse('listing status unknown');
   return toListingWith(item, status);
 }
+
+/** Changes the price of one listing (Trading ReviseInventoryStatus); the rest is left as is. */
+export async function reviseListingPrice(
+  client: EbayApiClient,
+  itemId: string,
+  price: string,
+): Promise<void> {
+  // No currency: eBay keeps the listing's own.
+  await callTrading(client, () =>
+    client.trading.ReviseInventoryStatus(
+      { InventoryStatus: { ItemID: itemId, StartPrice: price } },
+      STRING_VALUES,
+    ),
+  );
+}

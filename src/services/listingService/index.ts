@@ -2,10 +2,10 @@ import type { EbayGateway, Listing } from '../../ebay';
 import { AppError } from '../../errors';
 import { parseAccountId, parseWith } from '../../validation';
 import type { Page } from '../pagination';
-import { itemIdSchema, listListingsQuerySchema } from './schemas';
+import { itemIdSchema, listListingsQuerySchema, updateListingSchema } from './schemas';
 
 export interface ListingServiceDependencies {
-  ebay: Pick<EbayGateway, 'listActiveListings' | 'getListing'>;
+  ebay: Pick<EbayGateway, 'listActiveListings' | 'getListing' | 'reviseListing'>;
 }
 
 /** Listing use cases, per account; eBay is called on each request (no cache). */
@@ -31,5 +31,22 @@ export class ListingService {
       throw new AppError('NOT_FOUND', 'Listing not found');
     }
     return this.deps.ebay.getListing(accountId, itemId);
+  }
+
+  /**
+   * Changes the price of a listing of the seller and returns it read again. NOT_FOUND for a
+   * malformed id, VALIDATION_ERROR for an invalid body; no eBay call then.
+   */
+  async updateListing(accountId: string, itemId: string, body: unknown): Promise<Listing> {
+    parseAccountId(accountId);
+    if (!itemIdSchema.safeParse(itemId).success) {
+      throw new AppError('NOT_FOUND', 'Listing not found');
+    }
+    const revision = parseWith(
+      updateListingSchema,
+      body,
+      'Invalid body: price must be a decimal string above 0 with at most 2 decimals, and nothing else',
+    );
+    return this.deps.ebay.reviseListing(accountId, itemId, revision);
   }
 }

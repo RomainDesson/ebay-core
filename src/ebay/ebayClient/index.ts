@@ -26,6 +26,8 @@ export interface EbayClientDependencies {
 export interface ForAccountOptions {
   /** Scopes the call needs: missing ones → EBAY_AUTH_REQUIRED, before any token is read. */
   requiredScopes?: string[];
+  /** The call writes to eBay: never replayed (a 401 forces a refresh, then EBAY_AUTH_EXPIRED). */
+  write?: boolean;
 }
 
 /** Single entry point to eBay for one seller account (REST routes, later MCP tools). */
@@ -189,6 +191,8 @@ export function createEbayClientFactory({
         if (translated.code !== 'EBAY_AUTH_EXPIRED') throw translated;
         // One forced refresh, one replay: a second 401 is final.
         const fresh = await refreshOnce(account, tokens.accessToken);
+        // A write may have reached eBay: the client decides whether to send it again.
+        if (options?.write) throw translated;
         try {
           return await call(clientFor(account, fresh));
         } catch (retryError) {
