@@ -64,6 +64,15 @@ const tradingResponse = (itemCount: number, total = itemCount) => {
   }<PaginationResult><TotalNumberOfEntries>${total}</TotalNumberOfEntries></PaginationResult></ActiveList></GetMyeBaySellingResponse>`;
 };
 
+const ITEM_ID = '110553212345';
+
+/** Trading GetItem answer for a listing of `seller`. */
+const getItemResponse = ({ seller = 'seller_shop', status = 'Active' } = {}) =>
+  `<?xml version="1.0" encoding="UTF-8"?><GetItemResponse xmlns="urn:ebay:apis:eBLBaseComponents"><Ack>Success</Ack><Item><ItemID>${ITEM_ID}</ItemID><Title>Vintage lamp</Title><Quantity>3</Quantity><Seller><UserID>${seller}</UserID></Seller><SellingStatus><CurrentPrice currencyID="EUR">12.50</CurrentPrice><QuantitySold>1</QuantitySold><ListingStatus>${status}</ListingStatus></SellingStatus><ListingDetails><ViewItemURL>https://www.ebay.fr/itm/${ITEM_ID}</ViewItemURL></ListingDetails><PictureDetails><GalleryURL>https://i.ebayimg.com/lamp.jpg</GalleryURL></PictureDetails></Item></GetItemResponse>`;
+
+const tradingFailure = (code: string, root = 'GetItemResponse') =>
+  `<?xml version="1.0" encoding="UTF-8"?><${root} xmlns="urn:ebay:apis:eBLBaseComponents"><Ack>Failure</Ack><Errors><ShortMessage>secret-ebay-message</ShortMessage><ErrorCode>${code}</ErrorCode></Errors></${root}>`;
+
 /** Real listing service and eBay layer in the real app; only the stores and the HTTP layer are fake. */
 const setup = (account: Account | null = connectedAccount()) => {
   const fakeHttp = {
@@ -139,6 +148,22 @@ class ListingsPage {
 
   getWithoutKey() {
     return request(this.app).get(`/accounts/${ACCOUNT_ID}/listings`);
+  }
+
+  /** eBay answers GetItem with `xml` and the identity call with the seller `seller_shop`. */
+  ebayAnswersItem(xml: string) {
+    this.ebayRequest.post.mockResolvedValue({ data: xml });
+    this.ebayRequest.get.mockResolvedValue({
+      data: { userId: 'ebay-user-1', username: 'seller_shop' },
+    });
+  }
+
+  getItem(itemId = ITEM_ID, id = ACCOUNT_ID) {
+    return request(this.app).get(`/accounts/${id}/listings/${itemId}`).set(AUTH);
+  }
+
+  getItemWithoutKey() {
+    return request(this.app).get(`/accounts/${ACCOUNT_ID}/listings/${ITEM_ID}`);
   }
 
   get ebayBody(): string {
@@ -267,6 +292,151 @@ describe('GET /accounts/:id/listings', () => {
 
       // When
       const res = await page.getWithoutKey();
+
+      // Then
+      expect(res.status).toBe(401);
+      expect(page.ebayRequest.post).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe('GET /accounts/:id/listings (quota)', () => {
+  it('should answer 429 EBAY_RATE_LIMIT when the Trading quota is exhausted', async () => {
+    // Given
+    const page = new ListingsPage();
+    page.ebayRequest.post.mockResolvedValue({
+      data: tradingFailure('218050', 'GetMyeBaySellingResponse'),
+    });
+
+    // When
+    const res = await page.get();
+
+    // Then
+    expect(res.status).toBe(429);
+    expect(res.body.error.code).toBe('EBAY_RATE_LIMIT');
+  });
+});
+
+describe('GET /accounts/:id/listings/:itemId', () => {
+  describe('listing of the seller', () => {
+    it('should return the active listing in the Listing format', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersItem(getItemResponse());
+
+      // When
+      const res = await page.getItem();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({
+        id: ITEM_ID,
+        title: 'Vintage lamp',
+        price: { amount: '12.50', currency: 'EUR' },
+        quantity: 2,
+        quantitySold: 1,
+        url: `https://www.ebay.fr/itm/${ITEM_ID}`,
+        imageUrl: 'https://i.ebayimg.com/lamp.jpg',
+        status: 'ACTIVE',
+      });
+    });
+
+    it('should return an ended listing with the status ENDED', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersItem(getItemResponse({ status: 'Ended' }));
+
+      // When
+      const res = await page.getItem();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.status).toBe('ENDED');
+    });
+  });
+
+  describe('not found', () => {
+    it('should answer 404 NOT_FOUND, with nothing from the listing, when it belongs to another seller', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersItem(getItemResponse({ seller: 'other_seller' }));
+
+      // When
+      const res = await page.getItem();
+
+      // Then
+      expect(res.status).toBe(404);
+      expect(res.body.error.code).toBe('NOT_FOUND');
+      expect(res.text).not.toContain('Vintage lamp');
+      expect(res.text).not.toContain('other_seller');
+      expect(page.ebayRequest.post).toHaveBeenCalledTimes(1);
+    });
+
+    it('should answer 404 NOT_FOUND when eBay does not know the item (Ack Failure, code 17)', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersItem(tradingFailure('17'));
+
+      // When
+      const res = await page.getItem();
+
+      // Then
+      expect(res.status).toBe(404);
+      expect(res.body.error.code).toBe('NOT_FOUND');
+      expect(res.text).not.toContain('secret-ebay');
+      expect(page.ebayRequest.post).toHaveBeenCalledTimes(1);
+    });
+
+    it('should answer 404 NOT_FOUND for a non-numeric item id, without calling eBay', async () => {
+      // Given
+      const page = new ListingsPage();
+
+      // When
+      const res = await page.getItem('abc');
+
+      // Then
+      expect(res.status).toBe(404);
+      expect(res.body.error.code).toBe('NOT_FOUND');
+      expect(page.ebayRequest.post).not.toHaveBeenCalled();
+    });
+
+    it('should answer 404 NOT_FOUND for an unknown account, without calling eBay', async () => {
+      // Given
+      const page = new ListingsPage(null);
+
+      // When
+      const res = await page.getItem();
+
+      // Then
+      expect(res.status).toBe(404);
+      expect(res.body.error.code).toBe('NOT_FOUND');
+      expect(page.ebayRequest.post).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('account', () => {
+    it.each(['PENDING', 'NEEDS_REAUTH'] as const)(
+      'should answer 409 EBAY_AUTH_REQUIRED for a %s account, without calling eBay',
+      async (status) => {
+        // Given
+        const page = new ListingsPage(connectedAccount(status));
+
+        // When
+        const res = await page.getItem();
+
+        // Then
+        expect(res.status).toBe(409);
+        expect(res.body.error.code).toBe('EBAY_AUTH_REQUIRED');
+        expect(page.ebayRequest.post).not.toHaveBeenCalled();
+      },
+    );
+
+    it('should require the gateway key', async () => {
+      // Given
+      const page = new ListingsPage();
+
+      // When
+      const res = await page.getItemWithoutKey();
 
       // Then
       expect(res.status).toBe(401);

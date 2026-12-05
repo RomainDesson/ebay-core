@@ -5,3 +5,6 @@ import { paginationSchema } from '../pagination';
 export const listListingsQuerySchema = paginationSchema.extend({
   status: z.literal('active').default('active'),
 });
+
+/** eBay item ids are digits only; anything else is NOT_FOUND without calling eBay. */
+export const itemIdSchema = z.string().regex(/^\d+$/);

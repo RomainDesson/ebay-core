@@ -26,6 +26,7 @@ const STATE_SECRET = 'LEAKCHECK_STATE_SECRET_c43e18aa_0123456789';
 const SECRETS = [ACCESS_TOKEN, REFRESH_TOKEN, API_KEY, CERT_ID, STATE_SECRET];
 
 const UUID = '11111111-2222-4333-8444-555555555555';
+const ITEM_ID = '110553212345';
 const HTTP: AppConfig['http'] = {
   apiKey: API_KEY,
   rateLimit: { windowMs: 60_000, max: 10_000, publicMax: 10_000 },
@@ -127,14 +128,14 @@ const enumerateRoutes = (app: Express): RouteEntry[] => {
 
 const describeRoute = ({ method, path }: RouteEntry) => `${method} ${path}`;
 
-/** URL to call for an entry (`:param` replaced by a UUID); throws when there is none. */
+/** URL to call for an entry (`:param` replaced by a UUID, `:itemId` by a numeric id); throws when there is none. */
 const urlFor = (entry: RouteEntry): string => {
   if (entry.unsupported) {
     throw new Error(
       `Cannot build a URL for "${describeRoute(entry)}" (${entry.unsupported}): the leak test cannot reach it`,
     );
   }
-  return entry.path.replace(PARAM, UUID);
+  return entry.path.replace(':itemId', ITEM_ID).replace(PARAM, UUID);
 };
 
 // ---------------------------------------------------------------------------
@@ -217,6 +218,32 @@ const TRADING_LISTINGS_XML = `<?xml version="1.0" encoding="UTF-8"?>
   </ActiveList>
 </GetMyeBaySellingResponse>`;
 
+/** Trading GetItem answer: a listing of the seller named in the identity below. */
+const TRADING_ITEM_XML = `<?xml version="1.0" encoding="UTF-8"?>
+<GetItemResponse xmlns="urn:ebay:apis:eBLBaseComponents">
+  <Ack>Success</Ack>
+  <Item>
+    <ItemID>110553212345</ItemID>
+    <Title>Vintage lamp</Title>
+    <Quantity>3</Quantity>
+    <Seller><UserID>seller</UserID></Seller>
+    <SellingStatus><CurrentPrice currencyID="EUR">12.50</CurrentPrice><QuantitySold>1</QuantitySold><ListingStatus>Active</ListingStatus></SellingStatus>
+    <ListingDetails><ViewItemURL>https://www.ebay.fr/itm/110553212345</ViewItemURL></ListingDetails>
+  </Item>
+</GetItemResponse>`;
+
+const tradingAnswer = (
+  _url: string,
+  _body: unknown,
+  options?: { headers?: Record<string, unknown> },
+) =>
+  Promise.resolve({
+    data:
+      options?.headers?.['X-EBAY-API-CALL-NAME'] === 'GetItem'
+        ? TRADING_ITEM_XML
+        : TRADING_LISTINGS_XML,
+  });
+
 const makeEbayRequest = (failure: Failure) => {
   const fail = () =>
     Promise.reject(failure === 'raw-error' ? rawErrorWithSecrets() : axiosErrorWithSecrets());
@@ -231,7 +258,7 @@ const makeEbayRequest = (failure: Failure) => {
       registrationMarketplaceId: 'EBAY_FR',
       email: ACCESS_TOKEN,
     }),
-    post: answer(TRADING_LISTINGS_XML),
+    post: failure === 'none' ? jest.fn().mockImplementation(tradingAnswer) : answer(null),
     postForm: answer({
       access_token: ACCESS_TOKEN,
       refresh_token: REFRESH_TOKEN,

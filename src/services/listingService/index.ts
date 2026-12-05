@@ -1,10 +1,11 @@
 import type { EbayGateway, Listing } from '../../ebay';
+import { AppError } from '../../errors';
 import { parseAccountId, parseWith } from '../../validation';
 import type { Page } from '../pagination';
-import { listListingsQuerySchema } from './schemas';
+import { itemIdSchema, listListingsQuerySchema } from './schemas';
 
 export interface ListingServiceDependencies {
-  ebay: Pick<EbayGateway, 'listActiveListings'>;
+  ebay: Pick<EbayGateway, 'listActiveListings' | 'getListing'>;
 }
 
 /** Listing use cases, per account; eBay is called on each request (no cache). */
@@ -21,5 +22,14 @@ export class ListingService {
     );
     const { items, total } = await this.deps.ebay.listActiveListings(accountId, { page, pageSize });
     return { items, page, pageSize, total };
+  }
+
+  /** NOT_FOUND for a malformed account or item id, without calling eBay. */
+  async getListing(accountId: string, itemId: string): Promise<Listing> {
+    parseAccountId(accountId);
+    if (!itemIdSchema.safeParse(itemId).success) {
+      throw new AppError('NOT_FOUND', 'Listing not found');
+    }
+    return this.deps.ebay.getListing(accountId, itemId);
   }
 }

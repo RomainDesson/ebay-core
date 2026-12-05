@@ -121,7 +121,10 @@ describe('OAuth state replay', () => {
       scopes: [],
     });
     const app = createApp({
-      services: { accountService, listingService: { listListings: jest.fn() } },
+      services: {
+        accountService,
+        listingService: { listListings: jest.fn(), getListing: jest.fn() },
+      },
       http: {
         apiKey: 'test-gateway-api-key-0123456789abcdef',
         rateLimit: { windowMs: 60_000, max: 1000, publicMax: 1000 },
