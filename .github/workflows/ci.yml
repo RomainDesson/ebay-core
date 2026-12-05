@@ -11,7 +11,8 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # A push on main is never cancelled: its run publishes the image.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   verify:
@@ -114,8 +115,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-      - name: Build the production image (not published)
-        run: docker build -t ebay-core:ci .
+      - name: Build the production image
+        run: docker build --label org.opencontainers.image.source=https://github.com/${{ github.repository }} -t ebay-core:ci .
       - name: No secret nor local file in the image
         run: |
           docker run --rm --entrypoint sh ebay-core:ci -c 'test ! -e .env && test ! -e tokens.json && test ! -e .git && test ! -e .claude'
@@ -131,9 +132,68 @@ jobs:
           docker exec -i bk pg_restore -U ebay -d ebay_core --clean --if-exists --no-owner < ebay_core.dump
           test "$(docker exec bk psql -U ebay -d ebay_core -Atc 'select v from t')" = 42
           docker rm -f bk
+      - name: VPS compose, backup and restore scripts (deploy/vps)
+        working-directory: deploy/vps
+        env:
+          EBAY_CORE_IMAGE: ebay-core
+          EBAY_CORE_TAG: ci
+          EBAY_CORE_DATA_DIR: ${{ runner.temp }}/vps-data
+        run: |
+          mkdir -p "$EBAY_CORE_DATA_DIR/postgres" "$EBAY_CORE_DATA_DIR/backups"
+          # Throwaway values of the job, not secrets.
+          printf '%s\n' EBAY_SANDBOX=true EBAY_APP_ID=ci EBAY_CERT_ID=ci EBAY_DEV_ID=ci EBAY_RUNAME=ci \
+            GATEWAY_API_KEY=ci-gateway-api-key-0123456789abcdef \
+            TOKEN_ENCRYPTION_KEY=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= \
+            OAUTH_STATE_SECRET=ci-oauth-state-secret-0123456789abcdef POSTGRES_PASSWORD=ci0123456789 > .env.production
+          C="docker compose --env-file .env.production"
+          $C up -d --wait
+          test "$(curl -s 127.0.0.1:3000/health)" = '{"status":"ok"}'
+          test "$(curl -s -o /dev/null -w '%{http_code}' 127.0.0.1:3000/accounts)" = 401
+          curl -sf -X POST -H 'Authorization: Bearer ci-gateway-api-key-0123456789abcdef' \
+            -H 'content-type: application/json' -d '{"label":"ci"}' 127.0.0.1:3000/accounts > /dev/null
+          for i in 1 2 3; do BACKUP_KEEP=2 ./backup.sh; sleep 1; done
+          test "$(ls "$EBAY_CORE_DATA_DIR"/backups/ebay_core-*.dump | wc -l)" = 2
+          ./restore-check.sh | tee restore.log
+          grep -q 'accounts: 1,' restore.log
+          $C down
       - name: Smoke test against the container
         run: node scripts/smoke.mjs
         env:
           SMOKE_IMAGE: ebay-core:ci
           SMOKE_DATABASE_URL: postgresql://smoke:smoke@127.0.0.1:5432/smoke_ci
           ALLOW_DISPOSABLE_DB_WIPE: '1'
+      - name: Save the tested image for publication
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: docker save ebay-core:ci | gzip > ebay-core-image.tar.gz
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          name: ebay-core-image
+          path: ebay-core-image.tar.gz
+          retention-days: 1
+
+  # Publishes the image tested by `docker` to GHCR, on a push on main only, once every job is green.
+  publish:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [verify, smoke, integration, docker]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ebay-core-image
+      - name: Push to ghcr.io, tagged with the commit SHA and main
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
+          gunzip -c ebay-core-image.tar.gz | docker load
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for tag in "$GITHUB_SHA" main; do
+            docker tag ebay-core:ci "$IMAGE:$tag"
+            docker push "$IMAGE:$tag"
+          done
+          docker logout ghcr.io
