@@ -7,6 +7,7 @@ export {
   type EbayGateway,
   type Listing,
   type Order,
+  type OrderDetails,
   type OrderQuery,
   type SellerIdentity,
 } from './ebayGateway';

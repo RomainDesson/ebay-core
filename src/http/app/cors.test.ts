@@ -22,7 +22,10 @@ const makeListingService = (): jest.Mocked<ListingServicePort> => ({
   getListing: jest.fn(),
 });
 
-const makeOrderService = (): jest.Mocked<OrderServicePort> => ({ listOrders: jest.fn() });
+const makeOrderService = (): jest.Mocked<OrderServicePort> => ({
+  listOrders: jest.fn(),
+  getOrder: jest.fn(),
+});
 
 const makeApp = (accountService: AccountServicePort) => {
   const http: AppConfig['http'] = {

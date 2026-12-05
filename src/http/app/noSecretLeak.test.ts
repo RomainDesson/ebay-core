@@ -29,6 +29,7 @@ const SECRETS = [ACCESS_TOKEN, REFRESH_TOKEN, API_KEY, CERT_ID, STATE_SECRET];
 
 const UUID = '11111111-2222-4333-8444-555555555555';
 const ITEM_ID = '110553212345';
+const ORDER_ID = '27-12345-67890';
 const HTTP: AppConfig['http'] = {
   apiKey: API_KEY,
   rateLimit: { windowMs: 60_000, max: 10_000, publicMax: 10_000 },
@@ -137,7 +138,7 @@ const urlFor = (entry: RouteEntry): string => {
       `Cannot build a URL for "${describeRoute(entry)}" (${entry.unsupported}): the leak test cannot reach it`,
     );
   }
-  return entry.path.replace(':itemId', ITEM_ID).replace(PARAM, UUID);
+  return entry.path.replace(':itemId', ITEM_ID).replace(':orderId', ORDER_ID).replace(PARAM, UUID);
 };
 
 // ---------------------------------------------------------------------------
@@ -273,16 +274,35 @@ const EBAY_ORDERS = {
   ],
 };
 
+/** getOrder answer: shipTo name and address are mapped, so the markers sit in phone and email only. */
+const EBAY_ORDER_DETAIL = {
+  ...EBAY_ORDERS.orders[0],
+  fulfillmentStartInstructions: [
+    {
+      shippingStep: {
+        shipTo: {
+          fullName: 'Marie Martin',
+          primaryPhone: { phoneNumber: CERT_ID },
+          email: REFRESH_TOKEN,
+          contactAddress: { addressLine1: '3 avenue Foch', city: 'Lyon' },
+        },
+      },
+    },
+  ],
+};
+
 const getAnswer = (url: string) =>
-  url.includes('/sell/fulfillment/')
-    ? EBAY_ORDERS
-    : {
-        userId: 'ebay-user-1',
-        username: 'seller',
-        accountType: 'INDIVIDUAL',
-        registrationMarketplaceId: 'EBAY_FR',
-        email: ACCESS_TOKEN,
-      };
+  url.includes('/sell/fulfillment/v1/order/')
+    ? EBAY_ORDER_DETAIL
+    : url.includes('/sell/fulfillment/')
+      ? EBAY_ORDERS
+      : {
+          userId: 'ebay-user-1',
+          username: 'seller',
+          accountType: 'INDIVIDUAL',
+          registrationMarketplaceId: 'EBAY_FR',
+          email: ACCESS_TOKEN,
+        };
 
 const makeEbayRequest = (failure: Failure) => {
   const fail = () =>
@@ -535,6 +555,23 @@ describe('no secret in any response of any route', () => {
     // Then
     expect(res.status).not.toBe(401);
     expect(res.status).not.toBe(404);
+    assertNoLeak(res);
+  });
+
+  it('should answer GET /accounts/:id/orders/:orderId with a real 200 and the shipTo', async () => {
+    // Given
+    const { app } = makeStack();
+
+    // When
+    const res = await callRoute(
+      app,
+      { method: 'GET', path: '/accounts/:id/orders/:orderId' },
+      true,
+    );
+
+    // Then
+    expect(res.status).toBe(200);
+    expect(res.body.shipTo.fullName).toBe('Marie Martin');
     assertNoLeak(res);
   });
 

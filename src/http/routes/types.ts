@@ -19,4 +19,4 @@ export type AccountServicePort = Pick<
 export type ListingServicePort = Pick<ListingService, 'listListings' | 'getListing'>;
 
 /** Order use cases exposed over HTTP. */
-export type OrderServicePort = Pick<OrderService, 'listOrders'>;
+export type OrderServicePort = Pick<OrderService, 'listOrders' | 'getOrder'>;

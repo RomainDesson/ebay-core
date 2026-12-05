@@ -67,6 +67,7 @@ const makeListingService = (): jest.Mocked<ListingServicePort> => ({
 
 const makeOrderService = (): jest.Mocked<OrderServicePort> => ({
   listOrders: jest.fn(),
+  getOrder: jest.fn(),
 });
 
 const makeApp = (

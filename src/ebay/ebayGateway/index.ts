@@ -6,11 +6,17 @@ import {
   type Listing,
   type ListingPagination,
 } from '../ebayListings';
-import { fetchOrders, type Order, type OrderQuery } from '../ebayOrders';
+import {
+  fetchOrder,
+  fetchOrders,
+  type Order,
+  type OrderDetails,
+  type OrderQuery,
+} from '../ebayOrders';
 import { FULFILLMENT_SCOPE } from '../scopes';
 
 export type { Listing } from '../ebayListings';
-export type { Order, OrderQuery } from '../ebayOrders';
+export type { Order, OrderDetails, OrderQuery } from '../ebayOrders';
 
 /** Identity of the seller behind an account, in the gateway's own format. */
 export interface SellerIdentity {
@@ -33,6 +39,8 @@ export interface EbayGateway extends EbayClientFactory {
   getListing(accountId: string, itemId: string): Promise<Listing>;
   /** Orders of the account's seller, one page; EBAY_AUTH_REQUIRED without sell.fulfillment. */
   listOrders(accountId: string, query: OrderQuery): Promise<{ items: Order[]; total: number }>;
+  /** An order of the account's seller, with its shipping address; NOT_FOUND when unknown. */
+  getOrder(accountId: string, orderId: string): Promise<OrderDetails>;
 }
 
 export interface EbayGatewayDependencies {
@@ -72,6 +80,12 @@ export function createEbayGateway({ clients }: EbayGatewayDependencies): EbayGat
 
     async listOrders(accountId, query) {
       return clients.withAccount(accountId, (client) => fetchOrders(client, query), {
+        requiredScopes: [FULFILLMENT_SCOPE],
+      });
+    },
+
+    async getOrder(accountId, orderId) {
+      return clients.withAccount(accountId, (client) => fetchOrder(client, orderId), {
         requiredScopes: [FULFILLMENT_SCOPE],
       });
     },

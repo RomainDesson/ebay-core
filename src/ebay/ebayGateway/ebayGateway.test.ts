@@ -915,14 +915,14 @@ describe('createEbayGateway', () => {
                   title: 'Vintage lamp',
                   sku: 'LAMP-1',
                   quantity: 2,
-                  price: { amount: '10.50', currency: 'EUR' },
+                  lineTotal: { amount: '10.50', currency: 'EUR' },
                 },
                 {
                   listingId: '110553212346',
                   title: 'Lamp shade',
                   sku: null,
                   quantity: 1,
-                  price: { amount: '4.00', currency: 'EUR' },
+                  lineTotal: { amount: '4.00', currency: 'EUR' },
                 },
               ],
             },
@@ -1007,16 +1007,19 @@ describe('createEbayGateway', () => {
         expect(error.code).toBe('EBAY_API_ERROR');
       });
 
-      it('should accept an order without line items', async () => {
+      it.each([
+        ['absent', undefined],
+        ['empty', []],
+      ])('should answer EBAY_API_ERROR when the line items are %s', async (_label, lineItems) => {
         // Given
         const { gateway, request } = ordersSetup();
-        ebayAnswers(request, [ebayOrder({ lineItems: undefined })], 1);
+        ebayAnswers(request, [ebayOrder({ lineItems })], 1);
 
         // When
-        const page = await gateway.listOrders(ACCOUNT_ID, QUERY);
+        const error = await rejectionOf(gateway.listOrders(ACCOUNT_ID, QUERY));
 
         // Then
-        expect(page.items[0].items).toEqual([]);
+        expect(error.code).toBe('EBAY_API_ERROR');
       });
 
       it('should answer EBAY_API_ERROR when an order has no id', async () => {

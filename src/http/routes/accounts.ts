@@ -90,5 +90,13 @@ export function accountsRouter(
     }),
   );
 
+  // One order of the seller, with the shipping address (only the detail exposes it).
+  router.get(
+    '/accounts/:id/orders/:orderId',
+    asyncHandler(async (req, res) => {
+      res.json(await orderService.getOrder(req.params.id, req.params.orderId));
+    }),
+  );
+
   return router;
 }

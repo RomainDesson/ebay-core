@@ -120,7 +120,7 @@ const setup = (account: Account | null = connectedAccount()) => {
         marketplaceId: 'EBAY_FR',
       }),
       listingService: new ListingService({ ebay }),
-      orderService: { listOrders: jest.fn() },
+      orderService: { listOrders: jest.fn(), getOrder: jest.fn() },
     },
     http: HTTP,
   });

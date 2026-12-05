@@ -1,10 +1,11 @@
-import type { EbayGateway, Order } from '../../ebay';
+import type { EbayGateway, Order, OrderDetails } from '../../ebay';
+import { AppError } from '../../errors';
 import { parseAccountId, parseWith } from '../../validation';
 import type { Page } from '../pagination';
-import { listOrdersQuerySchema } from './schemas';
+import { listOrdersQuerySchema, orderIdSchema } from './schemas';
 
 export interface OrderServiceDependencies {
-  ebay: Pick<EbayGateway, 'listOrders'>;
+  ebay: Pick<EbayGateway, 'listOrders' | 'getOrder'>;
 }
 
 /** Order use cases, per account; eBay is called on each request (no cache). */
@@ -28,5 +29,14 @@ export class OrderService {
       pageSize,
     });
     return { items, page, pageSize, total };
+  }
+
+  /** NOT_FOUND for a malformed account or order id, without calling eBay. */
+  async getOrder(accountId: string, orderId: string): Promise<OrderDetails> {
+    parseAccountId(accountId);
+    if (!orderIdSchema.safeParse(orderId).success) {
+      throw new AppError('NOT_FOUND', 'Order not found');
+    }
+    return this.deps.ebay.getOrder(accountId, orderId);
   }
 }
