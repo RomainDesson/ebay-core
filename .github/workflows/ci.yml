@@ -90,3 +90,39 @@ jobs:
         env:
           INTEGRATION_DATABASE_URL: postgresql://integration:integration@127.0.0.1:5432/integration_ci
           INTEGRATION_ALLOW_WIPE: '1'
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: smoke
+          # Throwaway database of the job, not a secret.
+          POSTGRES_PASSWORD: smoke
+          POSTGRES_DB: smoke_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U smoke -d smoke_ci"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Build the production image (not published)
+        run: docker build -t ebay-core:ci .
+      - name: No secret nor local file in the image
+        run: |
+          docker run --rm --entrypoint sh ebay-core:ci -c 'test ! -e .env && test ! -e tokens.json && test ! -e .git && test ! -e .claude'
+          if docker history --no-trunc ebay-core:ci | grep -Ei 'GATEWAY_API_KEY|TOKEN_ENCRYPTION_KEY|OAUTH_STATE_SECRET|CERT_ID'; then exit 1; fi
+      - name: Smoke test against the container
+        run: node scripts/smoke.mjs
+        env:
+          SMOKE_IMAGE: ebay-core:ci
+          SMOKE_DATABASE_URL: postgresql://smoke:smoke@127.0.0.1:5432/smoke_ci
+          INTEGRATION_ALLOW_WIPE: '1'
