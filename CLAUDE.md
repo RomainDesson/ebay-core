@@ -67,7 +67,7 @@ Règles d'import (celles qui sont vérifiables le sont dans `src/architecture.te
 
 ## Variables d'environnement
 
-Voir [.env.example](.env.example). Validées au démarrage par `src/config/env` : une variable manquante ou invalide arrête le serveur (`exit 1`) avec la liste des problèmes.
+Voir [.env.example](.env.example). Validées au démarrage par `src/config/env` : une variable manquante ou invalide arrête le serveur (`exit 1`) avec la liste des problèmes. Garde-fous : `TRUST_PROXY=true` est refusé (nombre de proxys ou liste d'adresses) ; un `DEBUG` qui active les logs d'`ebay-api` (`ebay:*`, `*`) est refusé quand `EBAY_SANDBOX=false`, et donne un avertissement (`parseConfig(env, { warn })`) en sandbox. Ces messages n'affichent jamais la valeur de `DEBUG`.
 
 ## Conventions
 

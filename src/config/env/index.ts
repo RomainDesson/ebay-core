@@ -42,7 +42,11 @@ const trustProxy = z
     if (trimmed === 'false') return false;
     return trimmed;
   })
-  .refine((value) => value !== '', { error: 'must not be empty' });
+  .refine((value) => value !== '', { error: 'must not be empty' })
+  .refine((value) => value !== true, {
+    error:
+      'must not be "true" (any client could spoof X-Forwarded-For); use the number of proxies in front of the app (e.g. 1) or a list of proxy addresses',
+  });
 
 /** Comma-separated list of exact origins; empty by default (CORS closed). Never `*`. */
 const corsOrigins = z
@@ -130,14 +134,41 @@ export class ConfigError extends Error {
   }
 }
 
-/** Validates the given environment. Never reads process.env. */
-export function parseConfig(env: Record<string, string | undefined>): AppConfig {
-  const result = envSchema.safeParse(env);
-  if (!result.success) {
-    throw new ConfigError(
-      result.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`),
+/** True when DEBUG (the `debug` lib syntax) turns on the ebay-api logs (`ebay:*`), which dump request details. */
+const enablesEbayLogs = (debug: string | undefined): boolean =>
+  (debug ?? '')
+    .split(/[\s,]+/)
+    .some(
+      (pattern) =>
+        pattern !== '' &&
+        !pattern.startsWith('-') &&
+        (pattern === '*' || pattern.toLowerCase().includes('ebay')),
     );
+
+export type ParseConfigOptions = { warn?: (message: string) => void };
+
+/** Validates the given environment. Never reads process.env. */
+export function parseConfig(
+  env: Record<string, string | undefined>,
+  { warn = () => {} }: ParseConfigOptions = {},
+): AppConfig {
+  const result = envSchema.safeParse(env);
+  const issues = result.success
+    ? []
+    : result.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`);
+
+  // The value of DEBUG is never echoed in these messages.
+  if (enablesEbayLogs(env.DEBUG)) {
+    if (env.EBAY_SANDBOX === 'false') {
+      issues.push('DEBUG: must not enable the ebay-api logs in production, unset it');
+    } else {
+      warn(
+        'DEBUG enables the ebay-api logs: tolerated in sandbox only, never set it in production',
+      );
+    }
   }
+
+  if (!result.success || issues.length > 0) throw new ConfigError(issues);
 
   const vars = result.data;
   return {
@@ -169,5 +200,5 @@ export function parseConfig(env: Record<string, string | undefined>): AppConfig 
 /** Loads .env (if any) then validates process.env. The only place reading process.env. */
 export function loadConfig(): AppConfig {
   dotenv.config();
-  return parseConfig(process.env);
+  return parseConfig(process.env, { warn: (message) => console.warn(message) });
 }
