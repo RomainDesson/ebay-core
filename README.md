@@ -93,12 +93,13 @@ Erreurs au format `{ "error": { "code", "message", "details"? } }`.
 | `npm run dev` | Serveur en watch (tsx) |
 | `npm run build` | Compile TypeScript → `dist/` |
 | `npm start` | Lance `dist/index.js` (lancer `build` avant) |
+| `npm run start:prod` | Production : `prisma migrate deploy` puis `dist/index.js` ; si les migrations échouent, le serveur ne démarre pas (code de sortie non nul) |
 | `npm test` | Tests Jest (swc + supertest), sans vérification de types |
 | `npm run test:coverage` | Tests + rapport de coverage (objectif 100 %) |
 | `npm run typecheck` | Vérification des types (`tsc --noEmit`) |
 | `npm run lint` / `npm run format` | Biome (lint + format) |
 | `npm run db:up` / `npm run db:down` | Démarre / arrête le Postgres local |
-| `npm run db:migrate` | Applique les migrations Prisma |
+| `npm run db:migrate` | Développement seulement : applique les migrations et en crée de nouvelles (`prisma migrate dev`) |
 | `npm run db:studio` | Explore la base locale |
 
 ## Déploiement
