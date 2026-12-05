@@ -1,4 +1,3 @@
-import { inspect } from 'node:util';
 import { AxiosError, AxiosHeaders, type InternalAxiosRequestConfig } from 'axios';
 import request from 'supertest';
 import type { EbayConfig } from '../../config/env';
@@ -10,6 +9,7 @@ import {
   redactEbayError,
 } from '../../ebay';
 import { createLogSerializer } from '../../errors';
+import { makeTestLogger } from '../../logging/testLogger';
 import { AccountService } from '../../services/accountService';
 import { ListingService } from '../../services/listingService';
 import { createOAuthStateSigner } from '../../services/oauthState';
@@ -135,9 +135,11 @@ const fakeRequest = () => {
 };
 
 let ebayRequest: ReturnType<typeof fakeRequest>;
+let testLogger: ReturnType<typeof makeTestLogger>;
 
 /** Real services and eBay layer (tokens read on each call) mounted in the real app. */
 const makeApp = async (accessTokenExpiresAt: Date | null) => {
+  testLogger = makeTestLogger();
   const tokenStore = makeTokenStore(accessTokenExpiresAt);
   const accountStore = makeAccountStore();
   const ebay = createEbayGateway({
@@ -163,6 +165,7 @@ const makeApp = async (accessTokenExpiresAt: Date | null) => {
       corsOrigins: [],
     },
     logSerializer: createLogSerializer([redactEbayError]),
+    logger: testLogger.logger,
   });
   // Every request carries the gateway key, which must not reach the logs either.
   const agent = request.agent(app);
@@ -174,18 +177,13 @@ const makeApp = async (accessTokenExpiresAt: Date | null) => {
 const VALID = new Date(Date.now() + 60 * 60 * 1000);
 const EXPIRED = new Date(Date.now() - 1000);
 
-const CONSOLE_METHODS = ['log', 'info', 'warn', 'error', 'debug'] as const;
-
-const loggedText = () =>
-  CONSOLE_METHODS.flatMap((method) => jest.mocked(console[method]).mock.calls.flat())
-    .map((arg) => inspect(arg, { depth: Infinity }))
-    .join('\n');
+const loggedText = () => testLogger.text();
 
 const errorLogText = () =>
-  jest
-    .mocked(console.error)
-    .mock.calls.flat()
-    .map((arg) => inspect(arg, { depth: Infinity }))
+  testLogger
+    .lines()
+    .filter((line) => line.level === 50)
+    .map((line) => JSON.stringify(line))
     .join('\n');
 
 const expectNoSecrets = (text: string) => {
@@ -198,16 +196,9 @@ describe('no secrets in logs (createApp + real services and eBay layer)', () => 
 
   beforeEach(() => {
     jest.clearAllMocks();
-    for (const method of CONSOLE_METHODS) {
-      jest.spyOn(console, method).mockImplementation(() => {});
-    }
     ebayRequest = fakeRequest();
     getSpy = ebayRequest.get;
     postSpy = ebayRequest.postForm;
-  });
-
-  afterEach(() => {
-    jest.restoreAllMocks();
   });
 
   it('GET /accounts/:id/me with a refresh failing on eBay 503: logs code and status, no secrets', async () => {

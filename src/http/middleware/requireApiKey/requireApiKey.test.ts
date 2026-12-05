@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import express, { type Express } from 'express';
 import request from 'supertest';
+import { makeTestLogger } from '../../../logging/testLogger';
+import type { HttpLogger } from '../../logger';
 import { createErrorHandler } from '../errorHandler';
 import { type PublicRoute, requireApiKey } from '.';
 
@@ -12,7 +14,10 @@ const PUBLIC: readonly PublicRoute[] = [
 ];
 
 /** Small app protected by the middleware, with a few public and protected routes. */
-const makeApp = (publicRoutes: readonly PublicRoute[] = PUBLIC): Express => {
+const makeApp = (
+  publicRoutes: readonly PublicRoute[] = PUBLIC,
+  logger: HttpLogger = makeTestLogger().logger,
+): Express => {
   const app = express();
   app.use(requireApiKey({ apiKey: API_KEY, publicRoutes }));
   app.get('/health', (_req, res) => {
@@ -28,7 +33,7 @@ const makeApp = (publicRoutes: readonly PublicRoute[] = PUBLIC): Express => {
     res.json({ secret: true });
   });
   // Same wiring as createApp: the 401 is rendered by the central error handler.
-  app.use(createErrorHandler());
+  app.use(createErrorHandler(logger));
   return app;
 };
 
@@ -44,18 +49,6 @@ const UNAUTHORIZED_CASES: [string, Record<string, string>][] = [
 ];
 
 describe('requireApiKey', () => {
-  let consoleSpies: jest.SpyInstance[];
-
-  beforeEach(() => {
-    consoleSpies = (['log', 'warn', 'error', 'info'] as const).map((method) =>
-      jest.spyOn(console, method).mockImplementation(() => {}),
-    );
-  });
-
-  afterEach(() => {
-    jest.restoreAllMocks();
-  });
-
   describe('protected routes', () => {
     it.each(UNAUTHORIZED_CASES)('should return 401 with %s', async (_label, headers) => {
       const res = await request(makeApp()).get('/private').set(headers);
@@ -177,15 +170,17 @@ describe('requireApiKey', () => {
   });
 
   it('should never log anything', async () => {
-    const app = makeApp();
+    // Given
+    const { logger, text } = makeTestLogger();
+    const app = makeApp(PUBLIC, logger);
 
+    // When
     await request(app).get('/private');
     await request(app).get('/private').set('Authorization', 'Bearer wrong');
     await request(app).get('/private').set('Authorization', `Bearer ${API_KEY}`);
     await request(app).get('/health');
 
-    for (const spy of consoleSpies) {
-      expect(spy).not.toHaveBeenCalled();
-    }
+    // Then
+    expect(text()).toBe('');
   });
 });

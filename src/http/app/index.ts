@@ -1,6 +1,8 @@
 import express, { type Express } from 'express';
 import type { HttpConfig } from '../../config/env';
+import type { HttpLogger } from '../logger';
 import { createErrorHandler, notFoundHandler } from '../middleware/errorHandler';
+import { requestLogger } from '../middleware/requestLogger';
 import { type PublicRoute, requireApiKey } from '../middleware/requireApiKey';
 import { createCors, createRateLimiters, helmet } from '../middleware/security';
 import { accountsRouter } from '../routes/accounts';
@@ -15,6 +17,7 @@ export interface AppDependencies {
     orderService: OrderServicePort;
   };
   http: HttpConfig;
+  logger: HttpLogger;
   /** Serializer used to log errors >= 500, with each source's redactors (required: no default). */
   logSerializer: (error: unknown) => unknown;
 }
@@ -34,7 +37,7 @@ export const PUBLIC_ROUTES: readonly PublicRoute[] = [
 const JSON_BODY_LIMIT = '100kb';
 
 /** Builds the Express app without listening, so it can be tested with supertest. */
-export function createApp({ services, http, logSerializer }: AppDependencies): Express {
+export function createApp({ services, http, logger, logSerializer }: AppDependencies): Express {
   const { accountService, listingService, orderService } = services;
   const app = express();
 
@@ -43,6 +46,8 @@ export function createApp({ services, http, logSerializer }: AppDependencies): E
   app.set('trust proxy', http.trustProxy);
 
   const limiters = createRateLimiters(http.rateLimit);
+  // First, so that rejected requests (401, 429) are logged too.
+  app.use(requestLogger(logger));
   app.use(helmet());
   app.use(createCors(http.corsOrigins));
   app.use(requireApiKey({ apiKey: http.apiKey, publicRoutes: PUBLIC_ROUTES }));
@@ -57,7 +62,7 @@ export function createApp({ services, http, logSerializer }: AppDependencies): E
   app.use(accountsRouter(accountService, listingService, orderService));
 
   app.use(notFoundHandler);
-  app.use(createErrorHandler(logSerializer));
+  app.use(createErrorHandler(logger, logSerializer));
 
   return app;
 }

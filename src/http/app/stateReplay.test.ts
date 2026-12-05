@@ -5,6 +5,7 @@ import { createTokenCipher } from '../../crypto/tokenCipher';
 import { createEbayOAuthClient, type EbayHttpRequest } from '../../ebay';
 import { toLogSafe } from '../../errors';
 import { Prisma } from '../../generated/prisma/client';
+import { makeTestLogger } from '../../logging/testLogger';
 import { AccountService } from '../../services/accountService';
 import { createOAuthStateSigner } from '../../services/oauthState';
 import { PrismaAccountStore } from '../../store/prismaAccountStore';
@@ -94,12 +95,7 @@ const createStatefulPrisma = () => {
 };
 
 describe('OAuth state replay', () => {
-  afterEach(() => {
-    jest.restoreAllMocks();
-  });
-
   it('should refuse a second callback with the same state and keep tokens and ebayUserId', async () => {
-    jest.spyOn(console, 'error').mockImplementation(() => {});
     const ebayRequest = fakeRequest();
     ebayRequest.postForm
       .mockResolvedValueOnce({
@@ -133,6 +129,7 @@ describe('OAuth state replay', () => {
         corsOrigins: [],
       },
       logSerializer: toLogSafe,
+      logger: makeTestLogger().logger,
     });
     const state = stateSigner.sign(ACCOUNT_ID);
 

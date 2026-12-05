@@ -77,6 +77,11 @@ const envSchema = z.object({
   RATE_LIMIT_PUBLIC_MAX: positiveInteger(20),
   TRUST_PROXY: trustProxy,
   CORS_ORIGINS: corsOrigins,
+  LOG_LEVEL: z
+    .enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'], {
+      error: 'must be one of fatal, error, warn, info, debug, trace, silent',
+    })
+    .default('info'),
   // Never echo the value in error messages: only its length requirement.
   GATEWAY_API_KEY: z
     .string({ error: 'required, must not be empty' })
@@ -118,6 +123,7 @@ export interface AppConfig {
   http: HttpConfig;
   ebay: EbayConfig;
   database: { url: string };
+  log: { level: string };
   /** 32-byte AES-256-GCM key encrypting the refresh tokens; never given to the HTTP layer. */
   tokenEncryption: { key: Buffer };
   /** HMAC-SHA256 secret signing the OAuth `state`; never given to the HTTP layer. */
@@ -200,6 +206,7 @@ export function parseConfig(
       corsOrigins: vars.CORS_ORIGINS,
     },
     database: { url: vars.DATABASE_URL },
+    log: { level: vars.LOG_LEVEL },
     tokenEncryption: { key: vars.TOKEN_ENCRYPTION_KEY },
     oauth: { stateSecret: vars.OAUTH_STATE_SECRET },
     ebay: {
@@ -214,7 +221,7 @@ export function parseConfig(
 }
 
 /** Loads .env (if any) then validates process.env. The only place reading process.env. */
-export function loadConfig(): AppConfig {
+export function loadConfig(options: ParseConfigOptions = {}): AppConfig {
   dotenv.config();
-  return parseConfig(process.env, { warn: (message) => console.warn(message) });
+  return parseConfig(process.env, options);
 }

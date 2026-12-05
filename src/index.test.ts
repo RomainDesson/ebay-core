@@ -11,6 +11,7 @@ jest.mock('./config/env', () => ({
   loadConfig: jest.fn(),
 }));
 jest.mock('./http/app', () => ({ createApp: jest.fn() }));
+jest.mock('./logging', () => ({ createLogger: jest.fn() }));
 jest.mock('./services/accountService', () => ({
   ...jest.requireActual('./services/accountService'),
   AccountService: jest.fn(),
@@ -39,6 +40,7 @@ const config: AppConfig = {
     corsOrigins: [],
   },
   database: { url: 'postgresql://ebay:secret@localhost:5432/ebay_core' },
+  log: { level: 'debug' },
   tokenEncryption: { key: Buffer.alloc(32, 7) },
   oauth: { stateSecret: 'test-oauth-state-secret-0123456789abcdef' },
   ebay: {
@@ -52,9 +54,14 @@ const config: AppConfig = {
 };
 
 type EnvModule = typeof import('./config/env');
+type FakeLogger = { info: jest.Mock; warn: jest.Mock; error: jest.Mock };
+const fakeLogger = (): FakeLogger => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn() });
 interface Mocks {
   env: EnvModule;
   createApp: jest.Mock;
+  createLogger: jest.Mock;
+  bootstrapLogger: FakeLogger;
+  logger: FakeLogger;
   AccountService: jest.Mock;
   ListingService: jest.Mock;
   OrderService: jest.Mock;
@@ -85,6 +92,7 @@ const startServer = (setup: (mocks: Mocks) => void): Mocks => {
   jest.isolateModules(() => {
     const env = require('./config/env') as EnvModule;
     const { createApp } = require('./http/app') as { createApp: jest.Mock };
+    const { createLogger } = require('./logging') as { createLogger: jest.Mock };
     const { AccountService } = require('./services/accountService') as {
       AccountService: jest.Mock;
     };
@@ -113,6 +121,9 @@ const startServer = (setup: (mocks: Mocks) => void): Mocks => {
     const accountStore: Record<string, jest.Mock> = {
       markNeedsReauth: jest.fn(),
     };
+    const bootstrapLogger = fakeLogger();
+    const logger = fakeLogger();
+    createLogger.mockReturnValueOnce(bootstrapLogger).mockReturnValueOnce(logger);
     createApp.mockReturnValue({ listen });
     createPrismaClient.mockReturnValue(prisma);
     createTokenCipher.mockReturnValue(cipher);
@@ -121,6 +132,9 @@ const startServer = (setup: (mocks: Mocks) => void): Mocks => {
     mocks = {
       env,
       createApp,
+      createLogger,
+      bootstrapLogger,
+      logger,
       AccountService,
       ListingService,
       OrderService,
@@ -179,8 +193,12 @@ const rawPrismaError = () =>
   );
 
 const serialize = (value: unknown) => inspect(value, { depth: Infinity });
-const loggedErrors = (errorSpy: jest.SpyInstance) =>
-  errorSpy.mock.calls.flat().map(serialize).join('\n');
+/** Everything either logger received at error level (and warn), as text. */
+const loggedErrors = ({ bootstrapLogger, logger }: Mocks) =>
+  [...bootstrapLogger.error.mock.calls, ...logger.error.mock.calls]
+    .flat()
+    .map(serialize)
+    .join('\n');
 
 const validSetup = (mocks: Mocks) => {
   jest.mocked(mocks.env.loadConfig).mockReturnValue(config);
@@ -194,14 +212,10 @@ const failingStartup = (failure: unknown) => (mocks: Mocks) => {
 };
 
 describe('src/index (server bootstrap)', () => {
-  let logSpy: jest.SpyInstance;
-  let errorSpy: jest.SpyInstance;
   let exitSpy: jest.SpyInstance;
 
   beforeEach(() => {
     jest.clearAllMocks();
-    logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
-    errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
     // Does not throw: an async bootstrap would turn a throw into an unhandled rejection.
     exitSpy = jest.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
   });
@@ -289,7 +303,7 @@ describe('src/index (server bootstrap)', () => {
     });
 
     it('should create the app with the service, the http config and a log serializer', async () => {
-      const { createApp, AccountService, ListingService, OrderService, listen } =
+      const { createApp, AccountService, ListingService, OrderService, listen, logger, ...mocks } =
         startServer(validSetup);
       await flush();
 
@@ -301,10 +315,38 @@ describe('src/index (server bootstrap)', () => {
         },
         http: config.http,
         logSerializer: expect.any(Function),
+        logger,
       });
       expect(listen).toHaveBeenCalledWith(4321, expect.any(Function));
       expect(exitSpy).not.toHaveBeenCalled();
-      expect(errorSpy).not.toHaveBeenCalled();
+      expect(mocks.bootstrapLogger.error).not.toHaveBeenCalled();
+      expect(logger.error).not.toHaveBeenCalled();
+    });
+
+    it('should create a bootstrap logger first, then the real one from config.log', async () => {
+      const { createLogger, bootstrapLogger, logger, env } = startServer(validSetup);
+      await flush();
+
+      expect(createLogger).toHaveBeenCalledTimes(2);
+      expect(createLogger).toHaveBeenNthCalledWith(1, { level: 'info' });
+      expect(createLogger).toHaveBeenNthCalledWith(2, config.log);
+      expect(jest.mocked(env.loadConfig).mock.invocationCallOrder[0]).toBeGreaterThan(
+        createLogger.mock.invocationCallOrder[0],
+      );
+      expect(bootstrapLogger.info).not.toHaveBeenCalled();
+      expect(logger.error).not.toHaveBeenCalled();
+    });
+
+    it('should route the config warnings to the bootstrap logger', async () => {
+      const { env, bootstrapLogger } = startServer(validSetup);
+      await flush();
+      const { warn } = jest.mocked(env.loadConfig).mock.calls[0][0] as {
+        warn: (message: string) => void;
+      };
+
+      warn('DEBUG is enabled');
+
+      expect(bootstrapLogger.warn).toHaveBeenCalledWith('DEBUG is enabled');
     });
 
     it('should give the app a log serializer that redacts axios errors', async () => {
@@ -351,40 +393,49 @@ describe('src/index (server bootstrap)', () => {
       });
     });
 
-    it('should log the port once listening', async () => {
-      const { listen } = startServer(validSetup);
+    it('should log the port once listening, through the real logger', async () => {
+      const { listen, logger } = startServer(validSetup);
       await flush();
       const onListening = listen.mock.calls[0][1] as () => void;
 
       onListening();
 
-      expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('4321'));
+      expect(logger.info).toHaveBeenCalledWith({ port: 4321 }, 'server listening');
     });
 
     it('should never log the gateway API key at startup', async () => {
-      const { listen } = startServer(validSetup);
+      const { listen, logger, bootstrapLogger } = startServer(validSetup);
       await flush();
       const onListening = listen.mock.calls[0][1] as () => void;
 
       onListening();
 
-      expect(logSpy).toHaveBeenCalled();
-      for (const args of [...logSpy.mock.calls, ...errorSpy.mock.calls]) {
-        expect(JSON.stringify(args)).not.toContain(config.http.apiKey);
+      expect(logger.info).toHaveBeenCalled();
+      for (const fake of [logger, bootstrapLogger]) {
+        for (const args of [
+          ...fake.info.mock.calls,
+          ...fake.warn.mock.calls,
+          ...fake.error.mock.calls,
+        ]) {
+          expect(JSON.stringify(args)).not.toContain(config.http.apiKey);
+        }
       }
     });
   });
 
   describe('with an invalid config', () => {
-    it('should print the ConfigError message and exit with code 1', async () => {
-      const { createApp, listen, createPrismaClient } = startServer((mocks) => {
+    it('should log the ConfigError issues through the bootstrap logger and exit with code 1', async () => {
+      const mocks = startServer((mocks) => {
         jest.mocked(mocks.env.loadConfig).mockImplementation(() => {
           throw new mocks.env.ConfigError(['EBAY_APP_ID: required']);
         });
       });
       await flush();
 
-      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('EBAY_APP_ID'));
+      const { createApp, listen, createPrismaClient, bootstrapLogger, logger } = mocks;
+      expect(bootstrapLogger.error).toHaveBeenCalledTimes(1);
+      expect(loggedErrors(mocks)).toContain('EBAY_APP_ID');
+      expect(logger.error).not.toHaveBeenCalled();
       expect(exitSpy).toHaveBeenCalledWith(1);
       expect(createPrismaClient).not.toHaveBeenCalled();
       expect(createApp).not.toHaveBeenCalled();
@@ -394,13 +445,11 @@ describe('src/index (server bootstrap)', () => {
 
   describe('when the database is unreachable', () => {
     it('should log the error and exit with code 1 without starting the server', async () => {
-      const { createApp, listen } = startServer(
-        failingStartup(new Error('connect ECONNREFUSED 127.0.0.1:5432')),
-      );
+      const mocks = startServer(failingStartup(new Error('connect ECONNREFUSED 127.0.0.1:5432')));
       await flush();
 
-      expect(errorSpy).toHaveBeenCalled();
-      expect(loggedErrors(errorSpy)).toContain('ECONNREFUSED');
+      const { createApp, listen } = mocks;
+      expect(loggedErrors(mocks)).toContain('ECONNREFUSED');
       expect(exitSpy).toHaveBeenCalledWith(1);
       expect(createApp).not.toHaveBeenCalled();
       expect(listen).not.toHaveBeenCalled();
@@ -410,18 +459,18 @@ describe('src/index (server bootstrap)', () => {
       const failure = new StoreError('list accounts', {
         name: 'PrismaClientInitializationError',
       });
-      startServer(failingStartup(failure));
+      const mocks = startServer(failingStartup(failure));
       await flush();
 
-      expect(loggedErrors(errorSpy)).toContain(failure.message);
+      expect(loggedErrors(mocks)).toContain(failure.message);
       expect(exitSpy).toHaveBeenCalledWith(1);
     });
 
     it('should never log the message of a raw Prisma error, only its name and code', async () => {
-      startServer(failingStartup(rawPrismaError()));
+      const mocks = startServer(failingStartup(rawPrismaError()));
       await flush();
 
-      const output = loggedErrors(errorSpy);
+      const output = loggedErrors(mocks);
       expect(output).not.toContain(PRISMA_SECRET);
       expect(output).toContain('PrismaClientKnownRequestError');
       expect(output).toContain('P1001');
@@ -431,10 +480,10 @@ describe('src/index (server bootstrap)', () => {
 
   describe('when the startup fails otherwise', () => {
     it('should log a startup failure through the redacting serializer', async () => {
-      startServer(failingStartup(secretAxiosError()));
+      const mocks = startServer(failingStartup(secretAxiosError()));
       await flush();
 
-      const output = loggedErrors(errorSpy);
+      const output = loggedErrors(mocks);
       for (const secret of SECRETS) expect(output).not.toContain(secret);
       expect(output).toContain('503');
       expect(exitSpy).toHaveBeenCalledWith(1);
@@ -444,23 +493,24 @@ describe('src/index (server bootstrap)', () => {
       const failure = Object.assign(new Error('disk error'), {
         password: 'SECRET_PASSWORD_MARKER',
       });
-      startServer(failingStartup(failure));
+      const mocks = startServer(failingStartup(failure));
       await flush();
 
-      const output = loggedErrors(errorSpy);
+      const output = loggedErrors(mocks);
       expect(output).toContain('disk error');
       expect(output).not.toContain('SECRET_PASSWORD_MARKER');
     });
 
     it('should log the error and exit with code 1 when loadConfig throws a non-config error', async () => {
-      const { createApp } = startServer((mocks) => {
+      const mocks = startServer((mocks) => {
         jest.mocked(mocks.env.loadConfig).mockImplementation(() => {
           throw new Error('boom');
         });
       });
       await flush();
 
-      expect(errorSpy).toHaveBeenCalled();
+      const { createApp } = mocks;
+      expect(loggedErrors(mocks)).toContain('boom');
       expect(exitSpy).toHaveBeenCalledWith(1);
       expect(createApp).not.toHaveBeenCalled();
     });

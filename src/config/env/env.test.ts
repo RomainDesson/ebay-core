@@ -76,6 +76,7 @@ describe('parseConfig', () => {
         sandbox: true,
         marketplaceId: 'EBAY_DE',
       },
+      log: { level: 'info' },
     });
   });
 
@@ -473,17 +474,29 @@ describe('DEBUG guard', () => {
       jest.restoreAllMocks();
     });
 
-    it('should warn through console.warn in sandbox', () => {
+    it('should warn through the injected callback in sandbox', () => {
       // Given
-      const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const warn = jest.fn();
+      Object.assign(process.env, validEnv({ EBAY_SANDBOX: 'true', DEBUG: 'ebay:*' }));
+
+      // When
+      loadConfig({ warn });
+
+      // Then
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0][0]).toContain('DEBUG');
+    });
+
+    it('should not warn anywhere without a callback', () => {
+      // Given
+      const consoleWarn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
       Object.assign(process.env, validEnv({ EBAY_SANDBOX: 'true', DEBUG: 'ebay:*' }));
 
       // When
       loadConfig();
 
       // Then
-      expect(warn).toHaveBeenCalledTimes(1);
-      expect(warn.mock.calls[0][0]).toContain('DEBUG');
+      expect(consoleWarn).not.toHaveBeenCalled();
     });
   });
 });
@@ -523,5 +536,44 @@ describe('parseConfig TRUST_PROXY and CORS_ORIGINS', () => {
 
   it('should reject a wildcard in CORS_ORIGINS', () => {
     expect(() => parse({ CORS_ORIGINS: 'https://a.example,*' })).toThrow(/CORS_ORIGINS/);
+  });
+});
+
+describe('LOG_LEVEL', () => {
+  it.each(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'])(
+    'should accept LOG_LEVEL=%s and expose it as config.log.level',
+    (level) => {
+      // Given
+      const env = validEnv({ LOG_LEVEL: level });
+
+      // When
+      const config = parseConfig(env);
+
+      // Then
+      expect(config.log).toEqual({ level });
+    },
+  );
+
+  it('should default to info when LOG_LEVEL is absent', () => {
+    // Given
+    const env = validEnv({ LOG_LEVEL: undefined });
+
+    // When
+    const config = parseConfig(env);
+
+    // Then
+    expect(config.log.level).toBe('info');
+  });
+
+  it.each(['verbose', 'INFO'])('should reject LOG_LEVEL=%j', (level) => {
+    // Given
+    const env = validEnv({ LOG_LEVEL: level });
+
+    // When
+    const error = captureConfigError(env);
+
+    // Then
+    expect(error.issues).toHaveLength(1);
+    expect(error.issues[0]).toMatch(/^LOG_LEVEL: must be one of/);
   });
 });

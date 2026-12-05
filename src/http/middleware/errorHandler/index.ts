@@ -1,6 +1,7 @@
 import type { ErrorRequestHandler, RequestHandler } from 'express';
 import { AppError, toAppError, toLogSafe } from '../../../errors';
 import { HTTP_STATUS_BY_CODE } from '../../errorStatus';
+import type { HttpLogger } from '../../logger';
 import { HTML_ERRORS, renderHtmlPage } from '../../pages/htmlPage';
 
 interface ClientRequestError {
@@ -39,7 +40,7 @@ const fromClientRequestError = (error: unknown): AppError | undefined => {
  * same code and message as a small HTML page.
  */
 export const createErrorHandler =
-  (serialize: (error: unknown) => unknown = toLogSafe): ErrorRequestHandler =>
+  (logger: HttpLogger, serialize: (error: unknown) => unknown = toLogSafe): ErrorRequestHandler =>
   (error, req, res, next) => {
     if (res.headersSent) {
       next(error);
@@ -49,7 +50,10 @@ export const createErrorHandler =
     const appError = fromClientRequestError(error) ?? toAppError(error);
     const status = HTTP_STATUS_BY_CODE[appError.code];
     if (status >= 500) {
-      console.error(`${req.method} ${req.path} failed:`, serialize(error));
+      logger.error(
+        { method: req.method, path: req.path, error: serialize(error) },
+        'request failed',
+      );
     }
     if (res.locals?.[HTML_ERRORS] === true) {
       res

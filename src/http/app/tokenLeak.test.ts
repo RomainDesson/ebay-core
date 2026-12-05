@@ -5,6 +5,7 @@ import { createTokenCipher } from '../../crypto/tokenCipher';
 import { createEbayOAuthClient, type EbayHttpRequest } from '../../ebay';
 import { toLogSafe } from '../../errors';
 import { Prisma } from '../../generated/prisma/client';
+import { makeTestLogger } from '../../logging/testLogger';
 import { AccountService } from '../../services/accountService';
 import { createOAuthStateSigner } from '../../services/oauthState';
 import { PrismaAccountStore } from '../../store/prismaAccountStore';
@@ -65,31 +66,12 @@ const createFakePrisma = (failure: Error) => {
     ConstructorParameters<typeof PrismaTokenStore>[0];
 };
 
-/** Deep, cycle-safe text dump of a value, including Error message, stack, cause and own props. */
-const serialize = (value: unknown, seen = new Set<unknown>()): string => {
-  if (typeof value === 'string') return value;
-  if (value === null || value === undefined) return String(value);
-  if (typeof value !== 'object' && typeof value !== 'function') return String(value);
-  if (seen.has(value)) return '';
-  seen.add(value);
-  const parts: string[] = [];
-  if (value instanceof Error) {
-    parts.push(value.name, value.message, String(value.stack), serialize(value.cause, seen));
-  }
-  for (const key of Object.getOwnPropertyNames(value)) {
-    parts.push(key, serialize((value as Record<string, unknown>)[key], seen));
-  }
-  return parts.join('\n');
-};
-
 describe('token leak through Prisma errors (OAuth callback)', () => {
-  let consoleSpies: jest.SpyInstance[];
+  let testLogger: ReturnType<typeof makeTestLogger>;
 
   beforeEach(() => {
     jest.clearAllMocks();
-    consoleSpies = (['error', 'log', 'warn'] as const).map((method) =>
-      jest.spyOn(console, method).mockImplementation(() => {}),
-    );
+    testLogger = makeTestLogger();
     ebayRequest = fakeRequest();
     ebayRequest.postForm.mockResolvedValue({
       data: { access_token: ACCESS_MARKER, refresh_token: REFRESH_MARKER, expires_in: 7200 },
@@ -126,6 +108,7 @@ describe('token leak through Prisma errors (OAuth callback)', () => {
         corsOrigins: [],
       },
       logSerializer: toLogSafe,
+      logger: testLogger.logger,
     });
     return request(app).get(`/auth/ebay/callback?code=abc&state=${stateSigner.sign(ACCOUNT_ID)}`);
   };
@@ -134,13 +117,8 @@ describe('token leak through Prisma errors (OAuth callback)', () => {
     for (const marker of MARKERS) {
       expect(response.text).not.toContain(marker);
     }
-    const logged = consoleSpies.flatMap((spy) =>
-      spy.mock.calls.flatMap((args: unknown[]) => args.map((arg) => serialize(arg))),
-    );
-    for (const text of logged) {
-      for (const marker of MARKERS) {
-        expect(text).not.toContain(marker);
-      }
+    for (const marker of MARKERS) {
+      expect(testLogger.text()).not.toContain(marker);
     }
   };
 
