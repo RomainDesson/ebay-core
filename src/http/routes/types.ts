@@ -22,4 +22,4 @@ export type ListingServicePort = Pick<
 >;
 
 /** Order use cases exposed over HTTP. */
-export type OrderServicePort = Pick<OrderService, 'listOrders' | 'getOrder'>;
+export type OrderServicePort = Pick<OrderService, 'listOrders' | 'getOrder' | 'shipOrder'>;

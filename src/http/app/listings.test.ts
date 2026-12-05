@@ -147,7 +147,7 @@ const setup = (account: Account | null = connectedAccount()) => {
         marketplaceId: 'EBAY_FR',
       }),
       listingService: new ListingService({ ebay }),
-      orderService: { listOrders: jest.fn(), getOrder: jest.fn() },
+      orderService: { listOrders: jest.fn(), getOrder: jest.fn(), shipOrder: jest.fn() },
     },
     http: HTTP,
     logSerializer: toLogSafe,
@@ -1187,6 +1187,42 @@ describe('POST /accounts/:id/listings/:itemId/end', () => {
       expect(res.status).toBe(404);
       expect(res.body.error.code).toBe('NOT_FOUND');
       expect(page.ebayRequest.post).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('listing closed between the read and the write', () => {
+    it('should answer 200 with the listing read again, ENDED, when EndFixedPriceItem fails with code 1047', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersEnding({
+        reads: [getItemResponse(), getItemResponse({ status: 'Ended' })],
+        end: tradingFailure('1047', 'EndFixedPriceItemResponse'),
+      });
+
+      // When
+      const res = await page.endItem({});
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.id).toBe(ITEM_ID);
+      expect(res.body.status).toBe('ENDED');
+      expect(page.tradingBodies('EndFixedPriceItem')).toHaveLength(1);
+    });
+
+    it('should answer 502 EBAY_API_ERROR when EndFixedPriceItem fails with another code', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersEnding({
+        reads: [getItemResponse(), getItemResponse({ status: 'Ended' })],
+        end: tradingFailure('1048', 'EndFixedPriceItemResponse'),
+      });
+
+      // When
+      const res = await page.endItem({});
+
+      // Then
+      expect(res.status).toBe(502);
+      expect(res.body.error.code).toBe('EBAY_API_ERROR');
     });
   });
 
