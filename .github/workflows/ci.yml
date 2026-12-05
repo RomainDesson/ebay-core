@@ -123,7 +123,8 @@ jobs:
       - name: Backup and restore round trip (commands of OPERATIONS.md)
         run: |
           docker run -d --name bk -e POSTGRES_USER=ebay -e POSTGRES_PASSWORD=x -e POSTGRES_DB=ebay_core postgres:17-alpine
-          until docker exec bk pg_isready -U ebay -d ebay_core; do sleep 1; done
+          # TCP only answers once the final server runs (the init server listens on the socket only)
+          until docker exec bk psql -h 127.0.0.1 -U ebay -d ebay_core -c 'select 1'; do sleep 1; done
           docker exec bk psql -U ebay -d ebay_core -c "create table t(v int); insert into t values (42);"
           docker exec bk pg_dump -U ebay -d ebay_core --format=custom > ebay_core.dump
           docker exec bk psql -U ebay -d ebay_core -c "drop table t;"
