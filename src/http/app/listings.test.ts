@@ -998,6 +998,32 @@ describe('PATCH /accounts/:id/listings/:itemId', () => {
     );
   });
 
+  describe('business refusal', () => {
+    it('should answer 422 EBAY_REQUEST_REJECTED without eBay text, after a single write, when ReviseInventoryStatus fails with code 515', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersRevision({
+        reads: [getItemResponse()],
+        revise: tradingFailure('515', 'ReviseInventoryStatusResponse'),
+      });
+
+      // When
+      const res = await page.patchItem();
+
+      // Then
+      expect(res.status).toBe(422);
+      expect(res.body).toEqual({
+        error: {
+          code: 'EBAY_REQUEST_REJECTED',
+          message: 'eBay rejected the request',
+          details: { ebayErrorCode: 515 },
+        },
+      });
+      expect(JSON.stringify(res.body)).not.toContain('secret-ebay-message');
+      expect(page.tradingBodies('ReviseInventoryStatus')).toHaveLength(1);
+    });
+  });
+
   describe('quota', () => {
     it('should answer 429 EBAY_RATE_LIMIT when the Trading quota is exhausted on the write', async () => {
       // Given
@@ -1195,7 +1221,7 @@ describe('POST /accounts/:id/listings/:itemId/end', () => {
       expect(page.tradingBodies('EndFixedPriceItem')).toHaveLength(1);
     });
 
-    it('should answer 502 EBAY_API_ERROR when EndFixedPriceItem fails with another code', async () => {
+    it('should answer 422 EBAY_REQUEST_REJECTED, after a single write, when EndFixedPriceItem fails with another code', async () => {
       // Given
       const page = new ListingsPage();
       page.ebayAnswersEnding({
@@ -1207,8 +1233,13 @@ describe('POST /accounts/:id/listings/:itemId/end', () => {
       const res = await page.endItem({});
 
       // Then
-      expect(res.status).toBe(502);
-      expect(res.body.error.code).toBe('EBAY_API_ERROR');
+      expect(res.status).toBe(422);
+      expect(res.body.error).toEqual({
+        code: 'EBAY_REQUEST_REJECTED',
+        message: 'eBay rejected the request',
+        details: { ebayErrorCode: 1048 },
+      });
+      expect(page.tradingBodies('EndFixedPriceItem')).toHaveLength(1);
     });
   });
 

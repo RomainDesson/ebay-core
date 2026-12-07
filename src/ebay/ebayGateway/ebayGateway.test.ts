@@ -570,7 +570,7 @@ describe('createEbayGateway', () => {
         },
       );
 
-      it('should translate a Trading Ack Failure into EBAY_API_ERROR without the eBay message', async () => {
+      it('should translate a Trading Ack Failure (HTTP 200) into EBAY_REQUEST_REJECTED without the eBay message', async () => {
         // Given
         const { gateway, request } = frSetup();
         request.post.mockResolvedValue({ data: failureResponse });
@@ -580,7 +580,8 @@ describe('createEbayGateway', () => {
 
         // Then
         expect(error).toBeInstanceOf(AppError);
-        expect(error.code).toBe('EBAY_API_ERROR');
+        expect(error.code).toBe('EBAY_REQUEST_REJECTED');
+        expect(error.details).toEqual({ ebayErrorCode: 17 });
         expect(error.message).not.toContain('secret-ebay');
       });
 
@@ -888,7 +889,7 @@ describe('createEbayGateway', () => {
         },
       );
 
-      it('should translate another Ack Failure into EBAY_API_ERROR without the eBay message', async () => {
+      it('should translate another Ack Failure into EBAY_REQUEST_REJECTED without the eBay message', async () => {
         // Given
         const { gateway } = setupWith(failureResponse('218'));
 
@@ -896,7 +897,8 @@ describe('createEbayGateway', () => {
         const error = await rejectionOf(gateway.getListing(ACCOUNT_ID, ITEM_ID));
 
         // Then
-        expect(error.code).toBe('EBAY_API_ERROR');
+        expect(error.code).toBe('EBAY_REQUEST_REJECTED');
+        expect(error.details).toEqual({ ebayErrorCode: 218 });
         expect(visibleText(error)).not.toContain('secret-ebay');
       });
 

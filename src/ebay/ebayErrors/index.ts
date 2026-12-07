@@ -51,6 +51,19 @@ export const tradingErrorCodes = (error: unknown): string[] => {
     .map(String);
 };
 
+type TradingErrorEntry = { ErrorCode?: unknown; ErrorClassification?: unknown };
+
+/** First `<Errors>` entry of a Trading failure (Ack Failure), if it is one. */
+const tradingFailureOf = (error: unknown): TradingErrorEntry | undefined => {
+  if (!isLibError(error)) return undefined;
+  const meta = (error.meta ?? {}) as {
+    Ack?: unknown;
+    Errors?: TradingErrorEntry | TradingErrorEntry[];
+  };
+  if (meta.Ack !== 'Failure') return undefined;
+  return Array.isArray(meta.Errors) ? meta.Errors[0] : meta.Errors;
+};
+
 /** Trading error codes for an exhausted call quota (HTTP 200 + Ack Failure). */
 const TRADING_QUOTA_CODES = new Set(['518', '218050']);
 
@@ -79,6 +92,15 @@ export function fromEbayError(error: unknown): AppError {
   }
   if (status === 429 || isTradingQuotaError(error)) {
     return new AppError('EBAY_RATE_LIMIT', 'eBay rate limit reached', { cause: error });
+  }
+  // eBay answered HTTP 200 and refused the request itself; a SystemError or a 5xx is an outage.
+  const failure = tradingFailureOf(error);
+  if (failure && status === undefined && failure.ErrorClassification !== 'SystemError') {
+    // Only the numeric code: eBay's messages come from its response body.
+    return new AppError('EBAY_REQUEST_REJECTED', 'eBay rejected the request', {
+      cause: error,
+      details: { ebayErrorCode: Number(failure.ErrorCode) },
+    });
   }
   const detail = status ? `status ${status}` : 'no response';
   return new AppError('EBAY_API_ERROR', `eBay API request failed (${detail})`, { cause: error });

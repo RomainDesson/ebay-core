@@ -90,7 +90,7 @@ curl http://localhost:3000/accounts -H "Authorization: Bearer $GATEWAY_API_KEY"
 
 Une annonce (`Listing`) : `id`, `title`, `price` (`{ amount, currency }`, montant en chaîne), `quantityAvailable` (quantité encore en vente : quantité mise en vente moins quantité vendue), `quantitySold` (quantité déjà vendue), `url`, `imageUrl` (ou `null`), `status` (`ACTIVE` ou `ENDED` ; la liste ne renvoie que des `ACTIVE`). Dans une commande, `items[].quantity` est la quantité **achetée** sur la ligne, et `items[].lineTotal` le total de la ligne.
 
-Erreurs au format `{ "error": { "code", "message", "details"? } }`. Si eBay refuse une écriture dans l'état actuel de la ressource (HTTP 409 chez eBay, ex. commande déjà expédiée entre la lecture et l'écriture), la gateway répond `409 EBAY_CONFLICT` : relire la ressource plutôt que relancer.
+Erreurs au format `{ "error": { "code", "message", "details"? } }`. Si eBay refuse une écriture dans l'état actuel de la ressource (HTTP 409 chez eBay, ex. commande déjà expédiée entre la lecture et l'écriture), la gateway répond `409 EBAY_CONFLICT` : relire la ressource plutôt que relancer. Si eBay refuse la demande elle-même (Trading, ex. quantité 0 sans l'option de rupture de stock), la gateway répond `422 EBAY_REQUEST_REJECTED` avec le code d'erreur eBay dans `details.ebayErrorCode` (nombre) : la demande est à corriger, pas à relancer telle quelle. `502 EBAY_API_ERROR` reste réservé aux pannes (eBay injoignable, 5xx, erreur système eBay, réponse invalide).
 
 ## Exemples
 
@@ -117,7 +117,7 @@ curl -s -X PATCH "$GW/accounts/$A/listings/123456789012" -H "Authorization: Bear
 {"id":"123456789012","title":"T-shirt blanc","price":{"amount":"13.5","currency":"USD"},"quantityAvailable":7,"quantitySold":0,"url":"https://www.sandbox.ebay.fr/itm/T-shirt-blanc-/123456789012","imageUrl":null,"status":"ACTIVE"}
 ```
 
-Quantité 0 : si le vendeur a activé l'option de rupture de stock d'eBay, l'annonce reste `ACTIVE` à 0 ; sinon eBay refuse et la gateway répond `502` (#70). Annonces à variations : liste et modification non gérées (#69). Annonces à prix fixe seulement : les enchères ne sont pas gérées.
+Quantité 0 : si le vendeur a activé l'option de rupture de stock d'eBay, l'annonce reste `ACTIVE` à 0 ; sinon eBay refuse et la gateway répond `422 EBAY_REQUEST_REJECTED` (code eBay 515). Annonces à variations : liste et modification non gérées (#69). Annonces à prix fixe seulement : les enchères ne sont pas gérées.
 
 Limite du sandbox : un vendeur inscrit dans l'UE ne peut rien mettre en vente tant qu'il n'a pas déclaré s'il est particulier ou professionnel (erreur Trading 21532), et l'interface sandbox ne permet pas toujours de le faire. Pour une recette, un vendeur sandbox inscrit aux États-Unis évite ce blocage (prendre l'identifiant complet, préfixe `TESTUSER_` compris).
 
