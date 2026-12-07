@@ -84,7 +84,7 @@ curl http://localhost:3000/accounts -H "Authorization: Bearer $GATEWAY_API_KEY"
 | `PATCH /accounts/:id/listings/:itemId` | Change le prix et/ou la quantité d'une annonce active : `{ "price": "12.50", "quantityAvailable": 5 }`, au moins un des deux. `price` : 2 décimales au plus, 1 000 000 au plus, devise de l'annonce. `quantityAvailable` : entier de 0 à 100 000, quantité encore en vente (ventes exclues) ; à 0, eBay laisse l'annonce active ou la termine selon le réglage du compte, la réponse donne le statut relu. Les deux changements partent dans un seul appel eBay : tout ou rien. Si la réponse est une erreur, relire l'annonce avant de relancer : l'écriture a pu réussir. Répond l'annonce relue. Annonce terminée → `409 LISTING_ENDED`. Jamais rejouée par la gateway : après `502 EBAY_AUTH_EXPIRED`, le client relance |
 | `POST /accounts/:id/listings/:itemId/end` | Termine une annonce avant son échéance : `{ "reason"? }`, parmi `NOT_AVAILABLE` (défaut), `INCORRECT`, `LOST_OR_BROKEN`, `OTHER_LISTING_ERROR`. Répond l'annonce relue (`ENDED`). Une annonce déjà terminée répond 200 sans appel d'écriture : relancer est sans risque. Annonces à prix fixe seulement : les enchères ne sont pas gérées |
 | `GET /accounts/:id/orders` | Commandes paginées : `?status=to_ship\|shipped&since=<ISO 8601>&page=&pageSize=`. Sans `since`, eBay ne renvoie que les 90 derniers jours. `status=to_ship` inclut les commandes annulées pas encore expédiées (statut `CANCELLED`). Chaque ligne donne `items[].lineTotal`, le total de la ligne (quantité comprise). Pseudo de l'acheteur seulement. Compte sans le scope `sell.fulfillment` → `409 EBAY_AUTH_REQUIRED` (reconnecter via `POST /accounts/:id/reauth`) |
-| `GET /accounts/:id/orders/:orderId` | Détail d'une commande du vendeur : même format que la liste, plus `shipTo` (nom et adresse de livraison, champ absent → `null`, `shipTo: null` sans adresse ; ni téléphone ni e-mail). Id au format `12-34567-89012` ou ancien format `itemId-transactionId`. Id mal formé, commande inconnue ou d'un autre vendeur → `404 NOT_FOUND`. Même scope que la liste |
+| `GET /accounts/:id/orders/:orderId` | Détail d'une commande du vendeur : même format que la liste, plus `shipTo` (nom et adresse de livraison, champ absent → `null`, `shipTo: null` sans adresse ; ni téléphone ni e-mail). Id au format `12-34567-89012`. Id mal formé (l'ancien format `itemId-transactionId` compris), commande inconnue ou d'un autre vendeur → `404 NOT_FOUND`. Même scope que la liste |
 | `POST /accounts/:id/orders/:orderId/shipping` | Déclare l'expédition de toute la commande (toutes les lignes pas encore expédiées) : `{ "carrier": "COLISSIMO", "trackingNumber": "6A12345678901", "shippedAt"?: "2026-12-05T10:00:00Z" }`. `carrier` est le code transporteur eBay. Répond 200 avec la commande relue, sans adresse. Commande déjà expédiée ou annulée → `409 ORDER_NOT_SHIPPABLE`. Jamais rejouée par la gateway : un second appel créerait un second envoi chez eBay, relire la commande avant de relancer |
 | `GET /auth/ebay/callback` | Retour d'eBay après connexion (publique, ouverte par le navigateur) |
 
@@ -101,10 +101,10 @@ curl -s "$GW/accounts/$A/listings?page=1&pageSize=25" -H "Authorization: Bearer 
 ```
 
 ```json
-{"items":[{"id":"123456789012","title":"T-shirt blanc","price":{"amount":"12.0","currency":"USD"},"quantityAvailable":10,"quantitySold":0,"url":"https://www.ebay.com/itm/T-shirt-blanc-/123456789012","imageUrl":"https://pics.ebaystatic.com/aw/pics/stockimage1.jpg","status":"ACTIVE"}],"page":1,"pageSize":25,"total":1}
+{"items":[{"id":"123456789012","title":"T-shirt blanc","price":{"amount":"12.00","currency":"USD"},"quantityAvailable":10,"quantitySold":0,"url":"https://www.sandbox.ebay.fr/itm/123456789012","imageUrl":null,"status":"ACTIVE"}],"page":1,"pageSize":25,"total":1}
 ```
 
-Les montants sont ceux d'eBay, en chaîne, avec une ou deux décimales (`12.0`, `13.5`). `GET $GW/accounts/$A/listings/<itemId>` rend un seul `Listing`, au même format, `ACTIVE` ou `ENDED`.
+Les montants sont en chaîne, toujours à deux décimales (`12.00`, `13.50`). `url` est la page de l'annonce sur le marketplace du compte (`https://www.ebay.fr/itm/<itemId>`, `www.sandbox.ebay.fr` en sandbox) ; `imageUrl` vaut `null` quand l'annonce n'a pas de photo. Même règle pour la liste et le détail. `GET $GW/accounts/$A/listings/<itemId>` rend un seul `Listing`, au même format, `ACTIVE` ou `ENDED`.
 
 **Changer le prix et/ou la quantité** (`price` : chaîne, 2 décimales au plus, > 0 et ≤ 1 000 000 ; `quantityAvailable` : entier de 0 à 100 000, ventes exclues) :
 
@@ -114,7 +114,7 @@ curl -s -X PATCH "$GW/accounts/$A/listings/123456789012" -H "Authorization: Bear
 ```
 
 ```json
-{"id":"123456789012","title":"T-shirt blanc","price":{"amount":"13.5","currency":"USD"},"quantityAvailable":7,"quantitySold":0,"url":"https://www.sandbox.ebay.fr/itm/T-shirt-blanc-/123456789012","imageUrl":null,"status":"ACTIVE"}
+{"id":"123456789012","title":"T-shirt blanc","price":{"amount":"13.50","currency":"USD"},"quantityAvailable":7,"quantitySold":0,"url":"https://www.sandbox.ebay.fr/itm/123456789012","imageUrl":null,"status":"ACTIVE"}
 ```
 
 Quantité 0 : si le vendeur a activé l'option de rupture de stock d'eBay, l'annonce reste `ACTIVE` à 0 ; sinon eBay refuse et la gateway répond `422 EBAY_REQUEST_REJECTED` (code eBay 515). Annonces à variations : liste et modification non gérées (#69). Annonces à prix fixe seulement : les enchères ne sont pas gérées.
@@ -129,7 +129,7 @@ curl -s -X POST "$GW/accounts/$A/listings/123456789013/end" -H "Authorization: B
 ```
 
 ```json
-{"id":"123456789013","title":"T-shirt noir","price":{"amount":"9.0","currency":"USD"},"quantityAvailable":3,"quantitySold":0,"url":"https://www.sandbox.ebay.fr/itm/T-shirt-noir-/123456789013","imageUrl":null,"status":"ENDED"}
+{"id":"123456789013","title":"T-shirt noir","price":{"amount":"9.00","currency":"USD"},"quantityAvailable":3,"quantitySold":0,"url":"https://www.sandbox.ebay.fr/itm/123456789013","imageUrl":null,"status":"ENDED"}
 ```
 
 **Commandes** (`status` : `to_ship` ou `shipped` ; `since` : ISO 8601, pas dans le futur) :
