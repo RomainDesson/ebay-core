@@ -167,12 +167,13 @@ Les écritures sont :
 
 Après une erreur sur une écriture, le client suit cette règle :
 
-| Code reçu                                                                                             | L'écriture a-t-elle eu lieu ?                      | Que faire                                                                        |
-| ----------------------------------------------------------------------------------------------------- | -------------------------------------------------- | -------------------------------------------------------------------------------- |
-| 400, 404, `LISTING_ENDED`, `LISTING_HAS_VARIATIONS`, `ORDER_NOT_SHIPPABLE`, `EBAY_AUTH_REQUIRED`      | Non : refus avant toute écriture                   | Ne pas relancer tel quel                                                         |
-| `EBAY_REQUEST_REJECTED`, `EBAY_CONFLICT`                                                              | Non : eBay l'a refusée                             | Ne pas relancer tel quel                                                         |
-| `RATE_LIMITED`                                                                                        | Non : refusée par la gateway avant tout traitement | Relancer après `Retry-After`                                                     |
-| `EBAY_AUTH_EXPIRED`, `EBAY_RATE_LIMIT`, `EBAY_API_ERROR`, `INTERNAL_ERROR`, timeout ou coupure réseau | **Inconnu**                                        | **Relire la ressource, puis relancer seulement si le changement n'apparaît pas** |
+| Code reçu                                                                                                       | L'écriture a-t-elle eu lieu ?                      | Que faire                                                                        |
+| --------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- | -------------------------------------------------------------------------------- |
+| 400, 401, 404, 413, 415, `LISTING_ENDED`, `LISTING_HAS_VARIATIONS`, `ORDER_NOT_SHIPPABLE`, `EBAY_AUTH_REQUIRED` | Non : refus avant toute écriture                   | Ne pas relancer tel quel                                                         |
+| `EBAY_REQUEST_REJECTED`, `EBAY_CONFLICT`                                                                        | Non : eBay l'a refusée                             | Ne pas relancer tel quel                                                         |
+| `RATE_LIMITED`                                                                                                  | Non : refusée par la gateway avant tout traitement | Relancer après `Retry-After`                                                     |
+| `EBAY_AUTH_EXPIRED`, `EBAY_RATE_LIMIT`, `EBAY_API_ERROR`, `INTERNAL_ERROR`, timeout ou coupure réseau           | **Inconnu**                                        | **Relire la ressource, puis relancer seulement si le changement n'apparaît pas** |
+| Sur `POST …/end` : un des codes de la ligne précédente, ou `RATE_LIMITED`                                       | Sans importance : `end` est idempotent             | Relancer directement (après `Retry-After` pour un 429), sans relire              |
 
 #### Relire avant de relancer
 
@@ -248,7 +249,7 @@ Règles pour qu'un client survive aux évolutions de la gateway :
 - **Champs inconnus** : ignorer tout champ de réponse que le client ne connaît pas. La gateway peut en ajouter sans prévenir.
 - **Codes d'erreur inconnus** : traiter un `code` inconnu comme une erreur générique, selon son status HTTP (429 : attendre puis relancer ; autre 4xx : ne pas relancer ; 5xx sur une écriture : relire d’abord).
 - **Version** : la version de l'API est `info.version` dans [openapi.json](openapi.json), en semver. Un changement cassant fait monter la version majeure. Politique détaillée : [CHANGELOG.md](../../CHANGELOG.md).
-- **Validation** : la gateway revalide toujours toutes les entrées, avant tout appel eBay. Un client qui valide moins strictement reçoit `400 VALIDATION_ERROR` avec `details.issues`, jamais une écriture fausse.
+- **Validation** : la gateway revalide la forme de toutes les entrées avant tout appel eBay : une entrée mal formée donne `400 VALIDATION_ERROR` avec `details.issues`. Elle ne peut pas deviner une valeur fausse : un mauvais prix bien formé est écrit. Certaines valeurs ne sont vérifiées que par eBay (ex. `carrier`, refusé en `EBAY_REQUEST_REJECTED` ou `EBAY_CONFLICT`).
 
 ## Routes
 
