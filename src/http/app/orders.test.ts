@@ -285,6 +285,52 @@ describe('GET /accounts/:id/orders', () => {
       expect(res.body.items).toEqual([order(1)]);
     });
 
+    it.each([
+      ['18.5', '18.50'],
+      ['14', '14.00'],
+    ])('should normalize the amounts %s to %s', async (sent, expected) => {
+      // Given
+      const page = new OrdersPage();
+      const raw = ebayOrder(1);
+      page.ebayAnswersOrders([
+        {
+          ...raw,
+          pricingSummary: { total: { value: sent, currency: 'EUR' } },
+          lineItems: [{ ...raw.lineItems[0], lineItemCost: { value: sent, currency: 'EUR' } }],
+        },
+      ]);
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.items[0].total.amount).toBe(expected);
+      expect(res.body.items[0].items[0].lineTotal.amount).toBe(expected);
+    });
+
+    it.each([
+      ['total', '1.234'],
+      ['lineTotal', 'abc'],
+    ])('should answer 502 EBAY_API_ERROR for an invalid %s %s', async (field, sent) => {
+      // Given
+      const page = new OrdersPage();
+      const raw = ebayOrder(1);
+      const bad = { value: sent, currency: 'EUR' };
+      page.ebayAnswersOrders([
+        field === 'total'
+          ? { ...raw, pricingSummary: { total: bad } }
+          : { ...raw, lineItems: [{ ...raw.lineItems[0], lineItemCost: bad }] },
+      ]);
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(502);
+      expect(res.body.error.code).toBe('EBAY_API_ERROR');
+    });
+
     it('should not expose the buyer name nor any address', async () => {
       // Given
       const page = new OrdersPage();
@@ -478,6 +524,25 @@ describe('GET /accounts/:id/orders/:orderId', () => {
       expect(page.ebayRequest.get.mock.calls[0][0]).toBe(
         `https://api.sandbox.ebay.com/sell/fulfillment/v1/order/${ORDER_ID}`,
       );
+    });
+
+    it('should normalize the amounts of the detail to two decimals', async () => {
+      // Given
+      const page = new OrderDetailsPage();
+      const raw = ebayOrderDetail();
+      page.ebayAnswers({
+        ...raw,
+        pricingSummary: { total: { value: '18.5', currency: 'EUR' } },
+        lineItems: [{ ...raw.lineItems[0], lineItemCost: { value: '14', currency: 'EUR' } }],
+      });
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.total.amount).toBe('18.50');
+      expect(res.body.items[0].lineTotal.amount).toBe('14.00');
     });
 
     it.each([

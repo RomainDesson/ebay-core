@@ -447,6 +447,37 @@ describe('GET /accounts/:id/listings', () => {
       expect(res.body.items[0].price).toEqual({ amount: expected, currency: 'EUR' });
     });
 
+    it('should keep a free listing: 0.00 and 0 both give 0.00', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersOneListing((xml) => xml.replace('>1.50<', '>0.00<'));
+      const other = new ListingsPage();
+      other.ebayAnswersOneListing((xml) => xml.replace('>1.50<', '>0<'));
+
+      // When
+      const res = await page.get();
+      const resOther = await other.get();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.items[0].price).toEqual({ amount: '0.00', currency: 'EUR' });
+      expect(resOther.status).toBe(200);
+      expect(resOther.body.items[0].price).toEqual({ amount: '0.00', currency: 'EUR' });
+    });
+
+    it.each(['', '-1.50'])('should answer 502 EBAY_API_ERROR for the price "%s"', async (sent) => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersOneListing((xml) => xml.replace('>1.50<', `>${sent}<`));
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(502);
+      expect(res.body.error.code).toBe('EBAY_API_ERROR');
+    });
+
     it.each(['abc', '1.234'])('should answer 502 EBAY_API_ERROR for the price %s', async (sent) => {
       // Given
       const page = new ListingsPage();

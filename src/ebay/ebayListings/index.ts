@@ -1,5 +1,5 @@
 import { AppError } from '../../errors';
-import { type EbayApiClient, invalidResponse, required } from '../ebayApi';
+import { decimalAmount, type EbayApiClient, invalidResponse, required } from '../ebayApi';
 import { isTradingQuotaError, tradingErrorCode } from '../ebayErrors';
 import { listingUrl } from '../tradingSites';
 
@@ -95,13 +95,6 @@ const LISTING_STATUSES: ReadonlyMap<string | undefined, Listing['status']> = new
   ['Completed', 'ENDED'],
 ]);
 
-/** Two decimals by string handling ("13.5" → "13.50"); anything else rejects the answer. */
-const toAmount = (value: string | undefined): string => {
-  const match = /^(\d+)(?:\.(\d{1,2}))?$/.exec(required(value, 'price'));
-  if (!match) throw invalidResponse('listing price invalid');
-  return `${match[1]}.${(match[2] ?? '').padEnd(2, '0')}`;
-};
-
 /** eBay's placeholder for a listing without photo (e.g. pics.ebaystatic.com/aw/pics/stockimage1.jpg). */
 const STOCK_IMAGE = /^https:\/\/[^/]*ebaystatic\.com\/.*\/stockimage\d*\.\w+$/;
 
@@ -111,7 +104,7 @@ const imageOf = (item: TradingItem): string | null => {
 };
 
 const priceOf = (price: TradingPrice | undefined): Listing['price'] => ({
-  amount: toAmount(price?.value),
+  amount: decimalAmount(price?.value, 'price'),
   currency: required(price?.currencyID, 'currency'),
 });
 
