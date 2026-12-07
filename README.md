@@ -92,6 +92,67 @@ Une annonce (`Listing`) : `id`, `title`, `price` (`{ amount, currency }`, montan
 
 Erreurs au format `{ "error": { "code", "message", "details"? } }`. Si eBay refuse une écriture dans l'état actuel de la ressource (HTTP 409 chez eBay, ex. commande déjà expédiée entre la lecture et l'écriture), la gateway répond `409 EBAY_CONFLICT` : relire la ressource plutôt que relancer.
 
+## Exemples
+
+Réponses observées pendant la recette sandbox (#37), ids et titres remplacés par des valeurs factices ; la commande est inventée (voir plus bas). `GW` = URL de la gateway (`http://localhost:3000` en local, `https://<hote>:8443` sur le VPS), `K` = `GATEWAY_API_KEY`, `A` = id du compte.
+
+```bash
+curl -s "$GW/accounts/$A/listings?page=1&pageSize=25" -H "Authorization: Bearer $K"
+```
+
+```json
+{"items":[{"id":"123456789012","title":"T-shirt blanc","price":{"amount":"12.0","currency":"USD"},"quantityAvailable":10,"quantitySold":0,"url":"https://www.ebay.com/itm/T-shirt-blanc-/123456789012","imageUrl":"https://pics.ebaystatic.com/aw/pics/stockimage1.jpg","status":"ACTIVE"}],"page":1,"pageSize":25,"total":1}
+```
+
+Les montants sont ceux d'eBay, en chaîne, avec une ou deux décimales (`12.0`, `13.5`). `GET $GW/accounts/$A/listings/<itemId>` rend un seul `Listing`, au même format, `ACTIVE` ou `ENDED`.
+
+**Changer le prix et/ou la quantité** (`price` : chaîne, 2 décimales au plus, > 0 et ≤ 1 000 000 ; `quantityAvailable` : entier de 0 à 100 000, ventes exclues) :
+
+```bash
+curl -s -X PATCH "$GW/accounts/$A/listings/123456789012" -H "Authorization: Bearer $K" \
+  -H "Content-Type: application/json" -d '{"price":"13.50","quantityAvailable":7}'
+```
+
+```json
+{"id":"123456789012","title":"T-shirt blanc","price":{"amount":"13.5","currency":"USD"},"quantityAvailable":7,"quantitySold":0,"url":"https://www.sandbox.ebay.fr/itm/T-shirt-blanc-/123456789012","imageUrl":null,"status":"ACTIVE"}
+```
+
+Quantité 0 : si le vendeur a activé l'option de rupture de stock d'eBay, l'annonce reste `ACTIVE` à 0 ; sinon eBay refuse et la gateway répond `502` (#70). Annonces à variations : liste et modification non gérées (#69). Annonces à prix fixe seulement : les enchères ne sont pas gérées.
+
+Limite du sandbox : un vendeur inscrit dans l'UE ne peut rien mettre en vente tant qu'il n'a pas déclaré s'il est particulier ou professionnel (erreur Trading 21532), et l'interface sandbox ne permet pas toujours de le faire. Pour une recette, un vendeur sandbox inscrit aux États-Unis évite ce blocage (prendre l'identifiant complet, préfixe `TESTUSER_` compris).
+
+**Terminer une annonce** (`reason` facultatif : `NOT_AVAILABLE` par défaut, `INCORRECT`, `LOST_OR_BROKEN`, `OTHER_LISTING_ERROR`) ; relancer sur une annonce terminée répond de nouveau 200, sans écriture :
+
+```bash
+curl -s -X POST "$GW/accounts/$A/listings/123456789013/end" -H "Authorization: Bearer $K" \
+  -H "Content-Type: application/json" -d '{"reason":"NOT_AVAILABLE"}'
+```
+
+```json
+{"id":"123456789013","title":"T-shirt noir","price":{"amount":"9.0","currency":"USD"},"quantityAvailable":3,"quantitySold":0,"url":"https://www.sandbox.ebay.fr/itm/T-shirt-noir-/123456789013","imageUrl":null,"status":"ENDED"}
+```
+
+**Commandes** (`status` : `to_ship` ou `shipped` ; `since` : ISO 8601, pas dans le futur) :
+
+```bash
+curl -s "$GW/accounts/$A/orders?status=to_ship&since=2026-11-01T00:00:00Z" -H "Authorization: Bearer $K"
+```
+
+Le sandbox eBay n'expose aucune commande dans Sell Fulfillment (achat de test visible côté Trading seulement) : l'exemple ci-dessous montre la forme de la réponse, valeurs inventées.
+
+```json
+{"items":[{"id":"12-34567-89012","createdAt":"2026-12-01T10:00:00.000Z","status":"TO_SHIP","buyer":{"username":"buyer_pseudo"},"total":{"amount":"18.5","currency":"EUR"},"items":[{"listingId":"123456789012","title":"T-shirt","sku":null,"quantity":1,"lineTotal":{"amount":"14.5","currency":"EUR"}}]}],"page":1,"pageSize":25,"total":1}
+```
+
+`GET $GW/accounts/$A/orders/12-34567-89012` rend la même commande, plus `shipTo` (`fullName`, `addressLine1`, `addressLine2`, `city`, `postalCode`, `stateOrProvince`, `countryCode`, chacun `null` si absent).
+
+**Déclarer l'expédition** de toute la commande (`carrier` : code transporteur eBay, lettres, chiffres, `_`, `-`, 50 caractères au plus ; `trackingNumber` : lettres et chiffres, 50 au plus ; `shippedAt` facultatif, ISO 8601 UTC, pas dans le futur, défaut maintenant). Répond la commande relue (format de la liste, sans adresse). Jamais rejoué : relire la commande avant de relancer.
+
+```bash
+curl -s -X POST "$GW/accounts/$A/orders/12-34567-89012/shipping" -H "Authorization: Bearer $K" \
+  -H "Content-Type: application/json" -d '{"carrier":"COLISSIMO","trackingNumber":"6A12345678901"}'
+```
+
 ## Scripts
 
 | Commande | Rôle |

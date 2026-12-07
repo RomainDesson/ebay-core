@@ -41,7 +41,7 @@ Une instance de la gateway sert **un seul environnement eBay** (sandbox ou produ
 
 - **0. Sécurité du dépôt** : secrets et `node_modules` retirés du suivi Git, `.env.example`.
 - **1. Fondations TypeScript** : couches `config/`, `errors/`, `http/`, `services/`, `ebay/`, `store/`, `crypto/`, `validation/` (voir [CLAUDE.md](CLAUDE.md) ; règles d'import vérifiées par `src/architecture.test.ts`) ; config validée au démarrage ; format d'erreur unique `{ error: { code, message, details? } }`.
-- **2. Multi-comptes et OAuth** : `POST /accounts` et callback au `state` signé, tokens en base, refresh aux écritures conditionnelles, statut `NEEDS_REAUTH`, gestion des comptes. Réserve : « 2 comptes sandbox, redémarrage, toujours utilisables » se vérifie dans la recette de la phase 4 (#12).
+- **2. Multi-comptes et OAuth** : `POST /accounts` et callback au `state` signé, tokens en base, refresh aux écritures conditionnelles, statut `NEEDS_REAUTH`, gestion des comptes. Réserve levée par la recette sur la gateway déployée (#37) : 2 comptes sandbox restent utilisables après un redémarrage et une recréation du conteneur, refresh observé sans action.
 - **3. Sécurité de la gateway** : clé API sur toutes les routes sauf `/health` et le callback, rate limit, helmet, CORS fermé par défaut, test de non-fuite sur toutes les routes. Vérification en production reportée à la phase 7.
 
 ### Phase 4 — eBay en lecture
@@ -50,7 +50,7 @@ Une instance de la gateway sert **un seul environnement eBay** (sandbox ou produ
 
 Annonces actives (liste et détail, Trading `GetMyeBaySelling` / `GetItem`) et commandes (liste et détail, Sell Fulfillment), réponses normalisées et paginées `{ items, page, pageSize, total }`.
 
-**Terminée** après la recette sandbox (#12) : les annonces et commandes d'un compte sandbox s'affichent via la gateway.
+Recette sandbox (#12, refaite sur la gateway déployée, #37) : annonces OK (liste, détail, annonce d'un autre vendeur → 404, token refusé par Trading → refresh puis rejeu). Le sandbox n'expose aucune commande dans Sell Fulfillment : commandes, `sellerId` égal au pseudo et commande d'un autre vendeur restent à vérifier en production (#38). Écarts : #69, #71, #72.
 
 ### Phase 5 — eBay en écriture
 
@@ -61,7 +61,7 @@ Périmètre : **prix** et **quantité** d'une annonce, **fin d'annonce**, **n° 
 - Une écriture n'est **jamais rejouée** automatiquement : le client décide.
 - Pas de mode dry-run.
 
-**Terminée** après la recette sandbox des écritures (#35).
+Recette sandbox (#35, sur la gateway déployée) : prix, quantité (sens « disponible » confirmé), quantité 0, fin d'annonce et seconde fin sans erreur, code 1047 confirmé. Numéro de suivi non vérifiable en sandbox (aucune commande) : à vérifier en production (#38). Écarts : #69 (variations), #70 (refus métier eBay en 502).
 
 ### Phase 6 — Tests
 
@@ -76,7 +76,8 @@ Les tests unitaires et de routes sont écrits au fil des phases. Faits : tests d
 1. Fait : CI GitHub Actions (#22), migrations Prisma au démarrage en production (#23), healthcheck (#24).
 2. Prêt au déploiement : logs structurés `pino` (#26), garde-fous de configuration (#27), image Docker (#32), documentation d'exploitation (#33, [OPERATIONS.md](OPERATIONS.md)).
 3. Choix de l'hébergeur (#34).
-4. Ensuite : déploiement sandbox (#36), RuName et recette sur la gateway déployée (#37), passage en production eBay (#38).
+4. Fait : déploiement sandbox sur un VPS Hetzner avec Tailscale (#36, [OPERATIONS.md](OPERATIONS.md)), RuName et recette sur la gateway déployée (#37).
+5. Ensuite : passage en production eBay (#38).
 
 ### Phase 8 — Serveur MCP
 
