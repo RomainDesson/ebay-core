@@ -33,6 +33,49 @@ jobs:
       - run: npm run test:coverage
       - run: npm audit --omit=dev --audit-level=high
 
+  # PRs to main only: compares the REST contract with main's (oasdiff). A breaking change fails
+  # unless the major version of info.version goes up (CHANGELOG.md, "Politique de version").
+  contract:
+    if: github.event_name == 'pull_request' && github.base_ref == 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      OASDIFF_VERSION: 1.42.0
+      # Pinned here rather than read from the release's checksums.txt: a compromised release
+      # would ship a matching checksums.txt.
+      OASDIFF_SHA256: 38e86350eac8a1cb6e0dfe2e87b0fee04ebb44f552e2db693ce7284cbaed9462
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install oasdiff
+        run: |
+          archive="oasdiff_${OASDIFF_VERSION}_linux_amd64.tar.gz"
+          curl -fsSLo "$RUNNER_TEMP/$archive" \
+            "https://github.com/oasdiff/oasdiff/releases/download/v${OASDIFF_VERSION}/$archive"
+          echo "$OASDIFF_SHA256  $RUNNER_TEMP/$archive" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" oasdiff
+      - name: Compare with main
+        run: |
+          contract=src/http/openapi.json
+          git fetch --no-tags --depth=1 origin "$GITHUB_BASE_REF"
+          if ! git cat-file -e "FETCH_HEAD:$contract" 2>/dev/null; then
+            echo "No contract on $GITHUB_BASE_REF yet: nothing to compare."
+            exit 0
+          fi
+          git show "FETCH_HEAD:$contract" > "$RUNNER_TEMP/base.json"
+          base=$(jq -r .info.version "$RUNNER_TEMP/base.json")
+          head=$(jq -r .info.version "$contract")
+          echo "info.version: $base -> $head"
+          if [ "$(printf '%s\n%s\n' "$base" "$head" | sort -V | head -n1)" != "$base" ]; then
+            echo "::error::info.version goes down ($base -> $head)"
+            exit 1
+          fi
+          if [ "${head%%.*}" -gt "${base%%.*}" ]; then
+            # Major bump: breaking changes are allowed, still listed in the log.
+            "$RUNNER_TEMP/oasdiff" breaking "$RUNNER_TEMP/base.json" "$contract"
+          else
+            "$RUNNER_TEMP/oasdiff" breaking "$RUNNER_TEMP/base.json" "$contract" --fail-on ERR
+          fi
+
   smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 15

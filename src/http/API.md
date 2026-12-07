@@ -1,0 +1,688 @@
+# Guide des clients de l'API ebay-core
+
+Ce guide s'adresse à qui écrit un client d'ebay-core (en premier lieu le serveur MCP, projet séparé). Il suffit pour appeler l'API sans lire le code de la gateway.
+
+Le détail des schémas (champs, types, bornes) fait référence dans [openapi.json](openapi.json). Ce guide explique l'usage : authentification, erreurs, relances, cycle de vie d'un compte.
+
+Dans les exemples, toutes les valeurs sont fictives : `https://gateway.example` pour l'adresse, `$GATEWAY_API_KEY` pour la clé, des UUID et numéros eBay inventés.
+
+## Sommaire
+
+- [Accès réseau](#accès-réseau)
+- [Authentification](#authentification)
+- [Format des requêtes et des réponses](#format-des-requêtes-et-des-réponses)
+- [Pagination](#pagination)
+- [Limites de débit](#limites-de-débit)
+- [Erreurs](#erreurs)
+- [Relances et sûreté des écritures](#relances-et-sûreté-des-écritures)
+- [Cycle de vie d'un compte](#cycle-de-vie-dun-compte)
+- [Compatibilité](#compatibilité)
+- [Routes](#routes)
+
+## Accès réseau
+
+La gateway n'est pas exposée sur Internet. Deux façons de la joindre :
+
+| Où tourne le client                                         | Adresse                                   | Remarque                                                                        |
+| ----------------------------------------------------------- | ----------------------------------------- | ------------------------------------------------------------------------------- |
+| Machine du tailnet Tailscale                                | `https://<machine>.<tailnet>.ts.net:8443` | HTTPS fourni par Tailscale. Le client doit être un appareil autorisé du tailnet |
+| Conteneur à côté de la gateway (même réseau Docker Compose) | `http://app:3000`                         | `app` = nom du service dans le compose. Trafic interne, jamais publié           |
+
+Seul le callback OAuth (`GET /auth/ebay/callback`) est public, sur le port 443 : il est ouvert par le navigateur du vendeur, pas par le client. Le reste de l'API n'est pas joignable depuis Internet.
+
+## Authentification
+
+Toute route exige la clé de la gateway :
+
+```http
+Authorization: Bearer <GATEWAY_API_KEY>
+```
+
+Routes publiques (sans clé), et seulement celles-ci :
+
+| Route                         | Rôle                                                 |
+| ----------------------------- | ---------------------------------------------------- |
+| `GET /health`, `HEAD /health` | Sonde de vie : `{"status":"ok"}`, aucune donnée      |
+| `GET /auth/ebay/callback`     | Retour d'eBay après connexion du vendeur (page HTML) |
+
+Clé absente, mal formée ou fausse : même réponse `401 UNAUTHORIZED`, avec l'en-tête `WWW-Authenticate: Bearer`. 401 ne sert qu'à la clé de la gateway : un problème d'autorisation eBay n'est jamais un 401 (voir `EBAY_AUTH_REQUIRED`).
+
+Les refus de clé sont comptés par IP : après 20 échecs en 15 min (réglage par défaut), l'IP reçoit `429 RATE_LIMITED`.
+
+## Format des requêtes et des réponses
+
+- Corps de requête en JSON, avec `Content-Type: application/json`. Sans cet en-tête, le corps est ignoré (lu comme `{}`) et la requête échoue en `VALIDATION_ERROR`.
+- Taille maximale du corps : 100 ko (`413 PAYLOAD_TOO_LARGE`). JSON invalide : `400 INVALID_JSON`.
+- Les corps d'écriture des annonces et des commandes sont stricts : un champ inconnu est refusé (`VALIDATION_ERROR`). Ceux des comptes (`POST /accounts`, `PATCH /accounts/:id`) ignorent les champs inconnus.
+- Toutes les réponses réussies sont en `200`, création comprise (pas de `201`).
+- Montants : toujours une chaîne à deux décimales, jamais un nombre (`{"amount": "13.50", "currency": "EUR"}`).
+- Dates : ISO 8601 en UTC (`2026-11-30T09:15:00.000Z`).
+- Les réponses ne contiennent jamais de token eBay, de scope, ni le JSON brut d'eBay.
+
+## Pagination
+
+Les listes (`/accounts`, `/listings`, `/orders`) prennent deux paramètres de query string :
+
+| Paramètre  | Valeurs           | Défaut |
+| ---------- | ----------------- | ------ |
+| `page`     | entier ≥ 1        | `1`    |
+| `pageSize` | entier de 1 à 100 | `25`   |
+
+Réponse :
+
+```json
+{ "items": [ … ], "page": 2, "pageSize": 25, "total": 61 }
+```
+
+`total` compte tous les éléments, toutes pages confondues. Dernière page : `page * pageSize >= total`. Une page au-delà de la fin renvoie `items: []`. Valeur hors bornes (`pageSize=0`, `page=abc`) : `400 VALIDATION_ERROR`.
+
+## Limites de débit
+
+Deux limites, sur une fenêtre de 15 min (réglages par défaut de la gateway) :
+
+| Compteur    | Limite par défaut | S'applique à                                      |
+| ----------- | ----------------- | ------------------------------------------------- |
+| Par clé API | 100 requêtes      | toutes les requêtes authentifiées                 |
+| Par IP      | 20 requêtes       | routes publiques (sauf `/health`) et refus de clé |
+
+Dépassement : `429 RATE_LIMITED`, avec `Retry-After` (secondes). Chaque réponse comptée porte aussi `RateLimit-Limit`, `RateLimit-Remaining` et `RateLimit-Reset` : le client peut ralentir avant d'atteindre la limite.
+
+À ne pas confondre avec `429 EBAY_RATE_LIMIT` : c'est le quota d'eBay qui est épuisé, pas celui de la gateway.
+
+## Erreurs
+
+Toute erreur a la même forme :
+
+```json
+{
+  "error": {
+    "code": "VALIDATION_ERROR",
+    "message": "Invalid body: price (…) and/or quantityAvailable (…), and nothing else",
+    "details": { "issues": [{ "path": "price", "message": "price must be above 0" }] }
+  }
+}
+```
+
+- `code` : stable, à utiliser pour décider. Le status HTTP en découle (table ci-dessous).
+- `message` : en anglais, pour un humain. Il peut changer : ne pas le comparer.
+- `details` : présent seulement pour certains codes (voir la table). Ne pas compter dessus pour les autres.
+
+Seule exception : le callback OAuth répond par une page HTML (ouverte dans le navigateur du vendeur), avec le même code et le même message.
+
+### Table des codes
+
+| Code                          | HTTP | Sens                                                                                                                                        | Que faire                                                                                        |
+| ----------------------------- | ---- | ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `UNAUTHORIZED`                | 401  | Clé de la gateway absente ou fausse                                                                                                         | Corriger la clé. Ne pas relancer en boucle (compté par IP)                                       |
+| `VALIDATION_ERROR`            | 400  | Entrée invalide (query, corps, `state` OAuth). Pour la query et le corps, `details.issues` : `[{ path, message }]`                          | Corriger la requête. Aucun appel eBay n'a eu lieu                                                |
+| `INVALID_JSON`                | 400  | Corps qui n'est pas du JSON                                                                                                                 | Corriger le corps                                                                                |
+| `BAD_REQUEST`                 | 400  | Autre requête mal formée (rejet du lecteur de corps)                                                                                        | Corriger la requête                                                                              |
+| `PAYLOAD_TOO_LARGE`           | 413  | Corps > 100 ko                                                                                                                              | Réduire le corps                                                                                 |
+| `UNSUPPORTED_MEDIA_TYPE`      | 415  | Encodage ou jeu de caractères du corps non géré                                                                                             | Envoyer du JSON UTF-8 non compressé                                                              |
+| `NOT_FOUND`                   | 404  | Route, compte, annonce, variation ou commande inconnus, ou appartenant à un autre vendeur. Un id mal formé donne aussi 404, sans appel eBay | Vérifier l'id. Ne pas relancer                                                                   |
+| `EBAY_AUTH_REQUIRED`          | 409  | Le compte doit être (re)connecté : statut `PENDING` ou `NEEDS_REAUTH`, scope manquant, ou refus du vendeur sur eBay                         | Faire reconnecter le vendeur (`POST /accounts/:id/reauth`). Ne pas relancer avant                |
+| `ACCOUNT_ALREADY_CONNECTED`   | 409  | Reconnexion demandée sur un compte déjà connecté avec tous ses scopes (ou callback sur un compte déjà connecté)                             | Rien à faire                                                                                     |
+| `EBAY_ACCOUNT_MISMATCH`       | 409  | Callback : le vendeur connecté n'est pas celui du compte                                                                                    | Se connecter avec le bon vendeur, ou créer un nouveau compte                                     |
+| `EBAY_ACCOUNT_ALREADY_LINKED` | 409  | Callback : ce vendeur est déjà rattaché à un autre compte. `details.accountId` : id du compte existant                                      | Utiliser le compte existant, supprimer le doublon `PENDING`                                      |
+| `LISTING_ENDED`               | 409  | Modification d'une annonce terminée                                                                                                         | Ne pas relancer                                                                                  |
+| `LISTING_HAS_VARIATIONS`      | 409  | `PATCH` d'annonce sur une annonce à variations                                                                                              | Modifier chaque variation par son SKU                                                            |
+| `ORDER_NOT_SHIPPABLE`         | 409  | Commande déjà expédiée ou annulée                                                                                                           | Ne pas relancer. Relire la commande                                                              |
+| `EBAY_CONFLICT`               | 409  | eBay refuse le changement dans l'état actuel de la ressource                                                                                | Relire la ressource. Ne pas relancer tel quel                                                    |
+| `EBAY_REQUEST_REJECTED`       | 422  | eBay refuse la requête (règle métier). `details.ebayErrorCode` : code numérique eBay                                                        | Ne pas relancer tel quel. Le code eBay dit pourquoi                                              |
+| `RATE_LIMITED`                | 429  | Limite de débit de la gateway atteinte                                                                                                      | Attendre `Retry-After`, puis relancer                                                            |
+| `EBAY_RATE_LIMIT`             | 429  | Quota d'appels eBay épuisé                                                                                                                  | Attendre (plusieurs minutes, souvent jusqu'au lendemain pour le quota journalier), puis relancer |
+| `EBAY_AUTH_EXPIRED`           | 502  | eBay refuse le token même après un rafraîchissement forcé                                                                                   | Lecture : relancer plus tard. Écriture : voir [ci-dessous](#ebay_auth_expired-sur-une-écriture)  |
+| `EBAY_API_ERROR`              | 502  | eBay en panne, injoignable, ou réponse inattendue                                                                                           | Lecture : relancer avec délai. Écriture : relire d'abord                                         |
+| `INTERNAL_ERROR`              | 500  | Erreur imprévue de la gateway                                                                                                               | Lecture : relancer une fois. Écriture : relire d'abord. Si ça persiste, prévenir l'exploitant    |
+
+## Relances et sûreté des écritures
+
+**Règle de base : la gateway ne rejoue jamais une écriture.** Ni après un timeout, ni après une erreur 5xx, ni après un refus de token. Décider de relancer appartient au client.
+
+### Lectures (`GET`)
+
+Une lecture se relance sans risque :
+
+| Code                               | Relancer ?                                                               |
+| ---------------------------------- | ------------------------------------------------------------------------ |
+| `RATE_LIMITED`                     | Oui, après `Retry-After`                                                 |
+| `EBAY_RATE_LIMIT`                  | Oui, après une longue attente                                            |
+| `EBAY_API_ERROR`, `INTERNAL_ERROR` | Oui, avec délai croissant (ex. 1 s, 4 s, 15 s), 3 essais au plus         |
+| `EBAY_AUTH_EXPIRED`                | Oui, plus tard (la gateway a déjà rafraîchi le token et rejoué une fois) |
+| Tout 4xx sauf 429                  | Non : la même requête donnera la même réponse                            |
+
+### Écritures
+
+Les écritures sont :
+
+| Route                                                  | Idempotente ?                                                                                           |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------- |
+| `POST /accounts/:id/listings/:itemId/end`              | **Oui** : une annonce déjà terminée répond `200` sans rien écrire                                       |
+| `PATCH /accounts/:id/listings/:itemId`                 | Non : `quantityAvailable` est une valeur absolue, rejouée après une vente elle recrédite l'unité vendue |
+| `PATCH /accounts/:id/listings/:itemId/variations/:sku` | Non : même raison                                                                                       |
+| `POST /accounts/:id/orders/:orderId/shipping`          | **Non** : chaque appel qui passe crée un envoi chez eBay                                                |
+| `POST /accounts`                                       | Non : chaque appel crée un compte `PENDING`                                                             |
+| `PATCH /accounts/:id`                                  | Oui (renommage)                                                                                         |
+| `DELETE /accounts/:id`                                 | Oui en pratique : le second appel répond `404`, à traiter comme un succès                               |
+
+Après une erreur sur une écriture, le client suit cette règle :
+
+| Code reçu                                                                                                       | L'écriture a-t-elle eu lieu ?                      | Que faire                                                                        |
+| --------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- | -------------------------------------------------------------------------------- |
+| 400, 401, 404, 413, 415, `LISTING_ENDED`, `LISTING_HAS_VARIATIONS`, `ORDER_NOT_SHIPPABLE`, `EBAY_AUTH_REQUIRED` | Non : refus avant toute écriture                   | Ne pas relancer tel quel                                                         |
+| `EBAY_REQUEST_REJECTED`, `EBAY_CONFLICT`                                                                        | Non : eBay l'a refusée                             | Ne pas relancer tel quel                                                         |
+| `RATE_LIMITED`                                                                                                  | Non : refusée par la gateway avant tout traitement | Relancer après `Retry-After`                                                     |
+| `EBAY_AUTH_EXPIRED`, `EBAY_RATE_LIMIT`, `EBAY_API_ERROR`, `INTERNAL_ERROR`, timeout ou coupure réseau           | **Inconnu**                                        | **Relire la ressource, puis relancer seulement si le changement n'apparaît pas** |
+| Sur `POST …/end` : un des codes de la ligne précédente, ou `RATE_LIMITED`                                       | Sans importance : `end` est idempotent             | Relancer directement (après `Retry-After` pour un 429), sans relire              |
+
+#### Relire avant de relancer
+
+Une écriture se fait en trois temps : lecture de contrôle, écriture eBay, relecture pour la réponse. **Si la relecture finale échoue, le client reçoit une erreur alors que l'écriture a été appliquée.** Le client ne doit donc jamais conclure d'une erreur 5xx que l'écriture a échoué :
+
+1. Relire la ressource : `GET /accounts/:id/listings/:itemId` ou `GET /accounts/:id/orders/:orderId`.
+2. Comparer avec ce qui était demandé : prix et quantité, `status: "ENDED"`, ou commande `SHIPPED`.
+3. Relancer seulement si le changement n'apparaît pas.
+
+Si la relecture échoue elle aussi, attendre et relire encore : ne jamais relancer l'écriture à l'aveugle.
+
+#### `EBAY_AUTH_EXPIRED` sur une écriture
+
+eBay a refusé le token. La gateway a déjà forcé un rafraîchissement : l'appel suivant partira avec un token neuf. Mais elle n'a **pas** rejoué l'écriture. Le client relit la ressource, puis relance une fois si le changement n'apparaît pas. Si l'erreur revient, ou devient `EBAY_AUTH_REQUIRED`, le vendeur doit reconnecter son compte.
+
+#### Envoi du suivi de commande
+
+L'envoi du suivi n'est pas idempotent chez eBay. La gateway relit la commande avant d'écrire et refuse une commande `SHIPPED`, mais si eBay n'a pas encore mis à jour le statut, un second appel crée un second envoi. Après une erreur au statut inconnu :
+
+1. `GET /accounts/:id/orders/:orderId`.
+2. `status: "SHIPPED"` : l'envoi est passé, ne pas relancer.
+3. Sinon, relancer une fois. Si la gateway répond `ORDER_NOT_SHIPPABLE`, la commande est déjà expédiée : le premier envoi est probablement passé.
+
+## Cycle de vie d'un compte
+
+Un compte = un vendeur eBay. Il a trois statuts :
+
+| Statut         | Sens                                                                            | Appels eBay                    |
+| -------------- | ------------------------------------------------------------------------------- | ------------------------------ |
+| `PENDING`      | Créé, le vendeur ne s'est pas encore connecté sur eBay                          | Refusés : `EBAY_AUTH_REQUIRED` |
+| `CONNECTED`    | Connecté, tokens valides                                                        | Acceptés                       |
+| `NEEDS_REAUTH` | Le vendeur doit se reconnecter (autorisation révoquée ou expirée, scope ajouté) | Refusés : `EBAY_AUTH_REQUIRED` |
+
+```
+POST /accounts ──► PENDING ──(vendeur se connecte sur eBay)──► CONNECTED
+                                                                  │
+            autorisation révoquée ou expirée, ou scope ajouté     │
+                                                                  ▼
+CONNECTED ◄──(même vendeur se reconnecte via /reauth)──── NEEDS_REAUTH
+```
+
+### Connexion
+
+1. Le client appelle `POST /accounts` avec un `label`. Il reçoit le compte (`PENDING`) et `authUrl`.
+2. Le vendeur ouvre `authUrl` dans son navigateur et accepte sur eBay. Le lien est valable 15 min.
+3. eBay renvoie le navigateur vers le callback de la gateway, qui affiche une page « connecté » ou une page d'erreur. **Le client n'est pas prévenu.**
+4. Le client relit `GET /accounts/:id` jusqu'à voir `status: "CONNECTED"`.
+
+Lien expiré ou perdu : `POST /accounts/:id/reauth` donne un nouveau `authUrl`, pour un compte `PENDING` comme `NEEDS_REAUTH`.
+
+Erreurs possibles au callback (affichées au vendeur, pas au client) : refus du vendeur, lien expiré, vendeur déjà rattaché à un autre compte (`EBAY_ACCOUNT_ALREADY_LINKED`), autre vendeur que celui du compte (`EBAY_ACCOUNT_MISMATCH`). Dans tous les cas, le compte reste dans son statut d'avant.
+
+### Reconnexion
+
+Un compte passe en `NEEDS_REAUTH` quand eBay refuse définitivement son autorisation (révoquée par le vendeur, ou expirée : voir `refreshTokenExpiresAt` dans `GET /accounts/:id`). Le client le voit par `EBAY_AUTH_REQUIRED` sur un appel, ou par le statut du compte.
+
+Pour reconnecter : `POST /accounts/:id/reauth`, puis même parcours que la connexion. Le vendeur doit être **le même** : un autre vendeur est refusé, il faut alors créer un nouveau compte.
+
+### Scopes
+
+La gateway demande à eBay une liste fixe de droits (scopes) : annonces (lecture et écriture), commandes, identité du vendeur. Le client ne les voit jamais.
+
+Si une version de la gateway ajoute un scope, les comptes existants ne l'ont pas. Les opérations qui l'exigent répondent `EBAY_AUTH_REQUIRED` (message : reconnecter avec `/reauth`), les autres continuent de marcher. `POST /accounts/:id/reauth` sur un tel compte le passe en `NEEDS_REAUTH` et donne l'`authUrl`. Sur un compte qui a déjà tous ses scopes : `409 ACCOUNT_ALREADY_CONNECTED`.
+
+### Suppression
+
+`DELETE /accounts/:id` supprime le compte et ses tokens. Irréversible : il faudra recréer et reconnecter le compte.
+
+## Compatibilité
+
+Règles pour qu'un client survive aux évolutions de la gateway :
+
+- **Champs inconnus** : ignorer tout champ de réponse que le client ne connaît pas. La gateway peut en ajouter sans prévenir.
+- **Codes d'erreur inconnus** : traiter un `code` inconnu comme une erreur générique, selon son status HTTP (429 : attendre puis relancer ; autre 4xx : ne pas relancer ; 5xx sur une écriture : relire d’abord).
+- **Version** : la version de l'API est `info.version` dans [openapi.json](openapi.json), en semver. Un changement cassant fait monter la version majeure. Politique détaillée : [CHANGELOG.md](../../CHANGELOG.md).
+- **Validation** : la gateway revalide la forme de toutes les entrées avant tout appel eBay : une entrée mal formée donne `400 VALIDATION_ERROR` avec `details.issues`. Elle ne peut pas deviner une valeur fausse : un mauvais prix bien formé est écrit. Certaines valeurs ne sont vérifiées que par eBay (ex. `carrier`, refusé en `EBAY_REQUEST_REJECTED` ou `EBAY_CONFLICT`).
+
+## Routes
+
+Variables utilisées dans les exemples :
+
+```bash
+GW=https://gateway.example
+AUTH="Authorization: Bearer $GATEWAY_API_KEY"
+ACCOUNT=3f6c2a1e-8b4d-4c7a-9e2f-1a2b3c4d5e6f
+```
+
+| Méthode et chemin                                      | Rôle                                 | Écriture eBay |
+| ------------------------------------------------------ | ------------------------------------ | ------------- |
+| `GET /health`                                          | Sonde de vie (publique)              | —             |
+| `GET /auth/ebay/callback`                              | Retour d'eBay (publique, navigateur) | —             |
+| `POST /accounts`                                       | Créer un compte                      | —             |
+| `GET /accounts`                                        | Lister les comptes                   | —             |
+| `GET /accounts/:id`                                    | Détail d'un compte                   | —             |
+| `PATCH /accounts/:id`                                  | Renommer un compte                   | —             |
+| `POST /accounts/:id/reauth`                            | Nouveau lien de connexion            | —             |
+| `DELETE /accounts/:id`                                 | Supprimer un compte                  | —             |
+| `GET /accounts/:id/me`                                 | Identité eBay du vendeur             | —             |
+| `GET /accounts/:id/listings`                           | Annonces actives                     | —             |
+| `GET /accounts/:id/listings/:itemId`                   | Détail d'une annonce                 | —             |
+| `PATCH /accounts/:id/listings/:itemId`                 | Prix et quantité d'une annonce       | Oui           |
+| `PATCH /accounts/:id/listings/:itemId/variations/:sku` | Prix et quantité d'une variation     | Oui           |
+| `POST /accounts/:id/listings/:itemId/end`              | Terminer une annonce                 | Oui           |
+| `GET /accounts/:id/orders`                             | Commandes                            | —             |
+| `GET /accounts/:id/orders/:orderId`                    | Détail d'une commande, avec adresse  | —             |
+| `POST /accounts/:id/orders/:orderId/shipping`          | Envoyer le numéro de suivi           | Oui           |
+
+Formats d'id (un id mal formé répond `404 NOT_FOUND` sans appel eBay) :
+
+| Id                    | Format            | Exemple                                |
+| --------------------- | ----------------- | -------------------------------------- |
+| `:id` (compte)        | UUID              | `3f6c2a1e-8b4d-4c7a-9e2f-1a2b3c4d5e6f` |
+| `:itemId` (annonce)   | chiffres          | `123456789012`                         |
+| `:sku` (variation)    | 1 à 80 caractères | `TSHIRT-M-BLEU`                        |
+| `:orderId` (commande) | `NN-NNNNN-NNNNN`  | `12-34567-89012`                       |
+
+Toute route sous `/accounts/:id/` répond `404 NOT_FOUND` pour un compte inconnu, et `409 EBAY_AUTH_REQUIRED` pour un compte non connecté (hors routes de gestion du compte).
+
+### Santé
+
+#### `GET /health`
+
+```bash
+curl -s $GW/health
+```
+
+```json
+{ "status": "ok" }
+```
+
+Publique, non comptée par la limite de débit. `HEAD /health` répond aussi `200`.
+
+#### `GET /auth/ebay/callback`
+
+Ouverte par le navigateur du vendeur, jamais par le client. Répond une page HTML. Voir [Connexion](#connexion).
+
+### Comptes
+
+#### `POST /accounts` — créer un compte
+
+Corps : `{ "label": string }`, 1 à 100 caractères (espaces de début et de fin retirés).
+
+```bash
+curl -s -X POST $GW/accounts -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"label": "Boutique Exemple"}'
+```
+
+```json
+{
+  "account": {
+    "id": "3f6c2a1e-8b4d-4c7a-9e2f-1a2b3c4d5e6f",
+    "label": "Boutique Exemple",
+    "ebayUserId": null,
+    "status": "PENDING",
+    "marketplaceId": "EBAY_FR",
+    "createdAt": "2026-12-01T10:00:00.000Z"
+  },
+  "authUrl": "https://auth.ebay.com/oauth2/authorize?client_id=…&state=…"
+}
+```
+
+Non idempotent : chaque appel crée un compte. Erreur : `400 VALIDATION_ERROR` (label absent ou trop long).
+
+#### `GET /accounts` — lister les comptes
+
+Paginé (`page`, `pageSize`).
+
+```bash
+curl -s "$GW/accounts?page=1&pageSize=25" -H "$AUTH"
+```
+
+```json
+{
+  "items": [
+    {
+      "id": "3f6c2a1e-8b4d-4c7a-9e2f-1a2b3c4d5e6f",
+      "label": "Boutique Exemple",
+      "ebayUserId": "exampleEbayUserId",
+      "status": "CONNECTED",
+      "marketplaceId": "EBAY_FR",
+      "createdAt": "2026-12-01T10:00:00.000Z"
+    }
+  ],
+  "page": 1,
+  "pageSize": 25,
+  "total": 1
+}
+```
+
+#### `GET /accounts/:id` — détail d'un compte
+
+```bash
+curl -s $GW/accounts/$ACCOUNT -H "$AUTH"
+```
+
+```json
+{
+  "id": "3f6c2a1e-8b4d-4c7a-9e2f-1a2b3c4d5e6f",
+  "label": "Boutique Exemple",
+  "ebayUserId": "exampleEbayUserId",
+  "status": "CONNECTED",
+  "marketplaceId": "EBAY_FR",
+  "createdAt": "2026-12-01T10:00:00.000Z",
+  "refreshTokenExpiresAt": "2028-06-01T10:00:00.000Z"
+}
+```
+
+`refreshTokenExpiresAt` : date à laquelle le vendeur devra se reconnecter (`null` si inconnue ou compte jamais connecté). `ebayUserId` est `null` tant que le compte n'a jamais été connecté. Ne fait aucun appel eBay.
+
+#### `PATCH /accounts/:id` — renommer
+
+Corps : `{ "label": string }`, mêmes règles qu'à la création.
+
+```bash
+curl -s -X PATCH $GW/accounts/$ACCOUNT -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"label": "Boutique Principale"}'
+```
+
+Réponse : le compte, au format de `GET /accounts` (sans `refreshTokenExpiresAt`).
+
+#### `POST /accounts/:id/reauth` — nouveau lien de connexion
+
+Sans corps. Pour un compte `PENDING` ou `NEEDS_REAUTH`, ou `CONNECTED` à qui il manque un scope (il passe alors en `NEEDS_REAUTH`).
+
+```bash
+curl -s -X POST $GW/accounts/$ACCOUNT/reauth -H "$AUTH"
+```
+
+```json
+{ "authUrl": "https://auth.ebay.com/oauth2/authorize?client_id=…&state=…" }
+```
+
+Erreur : `409 ACCOUNT_ALREADY_CONNECTED` si le compte est connecté avec tous ses scopes.
+
+#### `DELETE /accounts/:id` — supprimer
+
+```bash
+curl -s -X DELETE $GW/accounts/$ACCOUNT -H "$AUTH"
+```
+
+```json
+{ "id": "3f6c2a1e-8b4d-4c7a-9e2f-1a2b3c4d5e6f", "deleted": true }
+```
+
+Irréversible. Un second appel répond `404 NOT_FOUND`.
+
+#### `GET /accounts/:id/me` — identité eBay du vendeur
+
+Lue en direct chez eBay : c'est la preuve de bout en bout que le compte marche.
+
+```bash
+curl -s $GW/accounts/$ACCOUNT/me -H "$AUTH"
+```
+
+```json
+{
+  "accountId": "3f6c2a1e-8b4d-4c7a-9e2f-1a2b3c4d5e6f",
+  "ebayUserId": "exampleEbayUserId",
+  "username": "vendeur_exemple",
+  "accountType": "INDIVIDUAL",
+  "registrationMarketplaceId": "EBAY_FR"
+}
+```
+
+`accountType` (`INDIVIDUAL` ou `BUSINESS`) et `registrationMarketplaceId` peuvent être `null`.
+
+### Annonces
+
+Annonces à prix fixe seulement (pas d'enchères). Format d'une annonce :
+
+| Champ               | Type                   | Sens                                                                        |
+| ------------------- | ---------------------- | --------------------------------------------------------------------------- |
+| `id`                | chaîne de chiffres     | N° d'annonce eBay                                                           |
+| `title`             | chaîne                 | Titre                                                                       |
+| `price`             | `{ amount, currency }` | Prix. Annonce à variations : prix de la variation la moins chère            |
+| `quantityAvailable` | entier ≥ 0             | Quantité encore en vente (ventes déduites). Variations : somme              |
+| `quantitySold`      | entier ≥ 0             | Quantité déjà vendue. Variations : somme                                    |
+| `url`               | chaîne                 | Page de l'annonce sur le site du compte                                     |
+| `imageUrl`          | chaîne ou `null`       | Photo principale, `null` sans photo                                         |
+| `status`            | `ACTIVE` ou `ENDED`    | Statut                                                                      |
+| `hasVariations`     | booléen                | Annonce à variations (taille, couleur…)                                     |
+| `variations`        | tableau                | **Détail seulement** (et réponses d'écriture). `[]` pour une annonce simple |
+
+Format d'une variation : `sku` (`null` si le vendeur n'en a pas mis : la variation n'est alors pas modifiable), `attributes` (ex. `{ "Taille": "M", "Couleur": "Bleu" }`), `price`, `quantityAvailable`, `quantitySold`.
+
+Une annonce d'un autre vendeur répond `404 NOT_FOUND`, comme une annonce inconnue.
+
+#### `GET /accounts/:id/listings` — annonces actives
+
+Paginé. `status` accepte seulement `active` (valeur par défaut).
+
+```bash
+curl -s "$GW/accounts/$ACCOUNT/listings?page=1&pageSize=10" -H "$AUTH"
+```
+
+```json
+{
+  "items": [
+    {
+      "id": "123456789012",
+      "title": "T-shirt coton bio",
+      "price": { "amount": "19.90", "currency": "EUR" },
+      "quantityAvailable": 7,
+      "quantitySold": 3,
+      "url": "https://www.ebay.fr/itm/123456789012",
+      "imageUrl": "https://i.ebayimg.com/images/g/exemple/s-l1600.jpg",
+      "status": "ACTIVE",
+      "hasVariations": true
+    }
+  ],
+  "page": 1,
+  "pageSize": 10,
+  "total": 1
+}
+```
+
+#### `GET /accounts/:id/listings/:itemId` — détail d'une annonce
+
+Annonce active ou terminée.
+
+```bash
+curl -s $GW/accounts/$ACCOUNT/listings/123456789012 -H "$AUTH"
+```
+
+```json
+{
+  "id": "123456789012",
+  "title": "T-shirt coton bio",
+  "price": { "amount": "19.90", "currency": "EUR" },
+  "quantityAvailable": 7,
+  "quantitySold": 3,
+  "url": "https://www.ebay.fr/itm/123456789012",
+  "imageUrl": "https://i.ebayimg.com/images/g/exemple/s-l1600.jpg",
+  "status": "ACTIVE",
+  "hasVariations": true,
+  "variations": [
+    {
+      "sku": "TSHIRT-M-BLEU",
+      "attributes": { "Taille": "M", "Couleur": "Bleu" },
+      "price": { "amount": "19.90", "currency": "EUR" },
+      "quantityAvailable": 4,
+      "quantitySold": 1
+    },
+    {
+      "sku": "TSHIRT-L-BLEU",
+      "attributes": { "Taille": "L", "Couleur": "Bleu" },
+      "price": { "amount": "21.90", "currency": "EUR" },
+      "quantityAvailable": 3,
+      "quantitySold": 2
+    }
+  ]
+}
+```
+
+#### `PATCH /accounts/:id/listings/:itemId` — prix et quantité
+
+Corps, au moins un des deux champs :
+
+| Champ               | Règle                                                                        |
+| ------------------- | ---------------------------------------------------------------------------- |
+| `price`             | Chaîne, 2 décimales au plus, > 0 et ≤ 1 000 000, dans la devise de l'annonce |
+| `quantityAvailable` | Entier de 0 à 100 000 : quantité **encore en vente**, comme en lecture       |
+
+```bash
+curl -s -X PATCH $GW/accounts/$ACCOUNT/listings/123456789013 -H "$AUTH" \
+  -H 'Content-Type: application/json' -d '{"price": "24.50", "quantityAvailable": 5}'
+```
+
+Réponse : l'annonce relue, au format du détail. eBay applique les deux champs ou aucun.
+
+`quantityAvailable: 0` est accepté : eBay décide de garder l'annonce active ou de la terminer, la réponse donne le statut relu. Si eBay le refuse, c'est `422 EBAY_REQUEST_REJECTED`.
+
+Erreurs propres : `409 LISTING_ENDED` (annonce terminée), `409 LISTING_HAS_VARIATIONS` (passer par la route des variations). **Écriture non rejouée** : voir [Relances](#relances-et-sûreté-des-écritures).
+
+#### `PATCH /accounts/:id/listings/:itemId/variations/:sku` — une variation
+
+Même corps et mêmes règles que le `PATCH` d'annonce. Le SKU est encodé dans l'URL s'il contient des caractères spéciaux.
+
+```bash
+curl -s -X PATCH $GW/accounts/$ACCOUNT/listings/123456789012/variations/TSHIRT-M-BLEU -H "$AUTH" \
+  -H 'Content-Type: application/json' -d '{"quantityAvailable": 10}'
+```
+
+Réponse : l'annonce relue, avec toutes ses variations. SKU absent de l'annonce : `404 NOT_FOUND`. Annonce terminée : `409 LISTING_ENDED`. **Écriture non rejouée.**
+
+#### `POST /accounts/:id/listings/:itemId/end` — terminer une annonce
+
+Corps facultatif : `{ "reason"?: "NOT_AVAILABLE" | "INCORRECT" | "LOST_OR_BROKEN" | "OTHER_LISTING_ERROR" }`, `NOT_AVAILABLE` par défaut.
+
+```bash
+curl -s -X POST $GW/accounts/$ACCOUNT/listings/123456789013/end -H "$AUTH" \
+  -H 'Content-Type: application/json' -d '{"reason": "NOT_AVAILABLE"}'
+```
+
+Réponse : l'annonce relue, `"status": "ENDED"`. Termine toute l'annonce, variations comprises.
+
+**Idempotent** : une annonce déjà terminée répond `200` sans rien écrire. Le client peut donc relancer sans risque.
+
+### Commandes
+
+Format d'une commande :
+
+| Champ       | Type                                                   | Sens                                                                                                                               |
+| ----------- | ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `id`        | chaîne                                                 | N° de commande eBay (`12-34567-89012`)                                                                                             |
+| `createdAt` | date ISO UTC                                           | Date de la commande                                                                                                                |
+| `status`    | `TO_SHIP`, `PARTIALLY_SHIPPED`, `SHIPPED`, `CANCELLED` | Statut d'expédition                                                                                                                |
+| `buyer`     | `{ username }`                                         | Pseudo de l'acheteur (ni nom ni adresse)                                                                                           |
+| `total`     | `{ amount, currency }`                                 | Total payé par l'acheteur                                                                                                          |
+| `items`     | tableau                                                | Lignes : `listingId`, `title`, `sku` (ou `null`), `quantity` (quantité achetée), `lineTotal` (prix de la ligne, quantité comprise) |
+| `shipTo`    | objet ou `null`                                        | **Détail seulement** : adresse de livraison                                                                                        |
+
+Une commande d'un autre vendeur répond `404 NOT_FOUND`, comme une commande inconnue.
+
+#### `GET /accounts/:id/orders` — commandes
+
+Paginé. Filtres facultatifs :
+
+| Paramètre | Valeurs                                                      | Défaut            |
+| --------- | ------------------------------------------------------------ | ----------------- |
+| `status`  | `to_ship` (à expédier, y compris partiellement) ou `shipped` | toutes            |
+| `since`   | date ISO 8601, pas dans le futur                             | 90 derniers jours |
+
+```bash
+curl -s "$GW/accounts/$ACCOUNT/orders?status=to_ship&since=2026-11-01T00:00:00Z" -H "$AUTH"
+```
+
+```json
+{
+  "items": [
+    {
+      "id": "12-34567-89012",
+      "createdAt": "2026-11-30T09:15:00.000Z",
+      "status": "TO_SHIP",
+      "buyer": { "username": "acheteur_exemple" },
+      "total": { "amount": "44.80", "currency": "EUR" },
+      "items": [
+        {
+          "listingId": "123456789012",
+          "title": "T-shirt coton bio",
+          "sku": "TSHIRT-M-BLEU",
+          "quantity": 2,
+          "lineTotal": { "amount": "39.80", "currency": "EUR" }
+        }
+      ]
+    }
+  ],
+  "page": 1,
+  "pageSize": 25,
+  "total": 1
+}
+```
+
+#### `GET /accounts/:id/orders/:orderId` — détail d'une commande
+
+Même format, plus `shipTo` (seule route qui expose nom et adresse de l'acheteur ; jamais téléphone ni e-mail).
+
+```bash
+curl -s $GW/accounts/$ACCOUNT/orders/12-34567-89012 -H "$AUTH"
+```
+
+```json
+{
+  "id": "12-34567-89012",
+  "createdAt": "2026-11-30T09:15:00.000Z",
+  "status": "TO_SHIP",
+  "buyer": { "username": "acheteur_exemple" },
+  "total": { "amount": "44.80", "currency": "EUR" },
+  "items": [
+    {
+      "listingId": "123456789012",
+      "title": "T-shirt coton bio",
+      "sku": "TSHIRT-M-BLEU",
+      "quantity": 2,
+      "lineTotal": { "amount": "39.80", "currency": "EUR" }
+    }
+  ],
+  "shipTo": {
+    "fullName": "Camille Exemple",
+    "addressLine1": "1 rue de l'Exemple",
+    "addressLine2": null,
+    "city": "Exempleville",
+    "postalCode": "00000",
+    "stateOrProvince": null,
+    "countryCode": "FR"
+  }
+}
+```
+
+Chaque champ de `shipTo` peut être `null` ; `shipTo` vaut `null` si eBay n'envoie aucune adresse.
+
+#### `POST /accounts/:id/orders/:orderId/shipping` — envoyer le suivi
+
+Expédie **toute** la commande (toutes les lignes pas encore expédiées) avec un numéro de suivi.
+
+| Champ            | Règle                                                                                                                               |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `carrier`        | Code transporteur eBay (`shippingCarrierCode`, ex. `COLISSIMO`) : lettres, chiffres, `_`, `-`. Vérifié par eBay, pas par la gateway |
+| `trackingNumber` | Lettres et chiffres seulement (sans espace ni tiret)                                                                                |
+| `shippedAt`      | Facultatif. Date ISO 8601 UTC (`…Z`), pas dans le futur. Défaut : maintenant                                                        |
+
+```bash
+curl -s -X POST $GW/accounts/$ACCOUNT/orders/12-34567-89012/shipping -H "$AUTH" \
+  -H 'Content-Type: application/json' \
+  -d '{"carrier": "COLISSIMO", "trackingNumber": "6A12345678901"}'
+```
+
+Réponse : la commande relue, sans `shipTo`, normalement en `"status": "SHIPPED"`.
+
+Erreurs propres : `409 ORDER_NOT_SHIPPABLE` (déjà expédiée ou annulée), `422 EBAY_REQUEST_REJECTED` ou `409 EBAY_CONFLICT` (refus d'eBay, ex. code transporteur inconnu).
+
+**Non idempotent : jamais de relance sans relecture.** Voir [Envoi du suivi de commande](#envoi-du-suivi-de-commande).

@@ -1,0 +1,50 @@
+# Changelog de l'API
+
+Évolutions du contrat REST d'ebay-core ([src/http/openapi.json](src/http/openapi.json)). Guide client : [src/http/API.md](src/http/API.md).
+
+## Politique de version
+
+La version de l'API est `info.version` du contrat, en semver (`MAJEURE.MINEURE.CORRECTIF`). Elle est distincte de la version du paquet npm.
+
+**Cassant → version majeure** :
+
+- route ou champ retiré ou renommé ;
+- type d'un champ ou d'un paramètre changé ;
+- validation plus stricte (nouveau champ obligatoire, borne plus serrée, valeur refusée) ;
+- code d'erreur ou status HTTP changé ;
+- champ de réponse qui devient optionnel ou `null`.
+
+**Non cassant → version mineure** :
+
+- route ajoutée ;
+- champ de réponse ajouté ;
+- paramètre ou champ de corps facultatif ajouté ;
+- nouveau code d'erreur ;
+- validation assouplie.
+
+**Correctif** : description ou exemple corrigé, sans changement de forme.
+
+Engagement envers les clients :
+
+- Un client doit ignorer les champs de réponse inconnus, et traiter un code d'erreur inconnu comme une erreur générique selon son status HTTP (voir [API.md, « Compatibilité »](src/http/API.md#compatibilité)). Avec ces deux règles, une version mineure ne casse aucun client.
+- Un changement cassant n'arrive qu'avec une version majeure, annoncée ici.
+
+Comment une version est publiée :
+
+- Chaque merge d'une story dans `main` qui change le contrat monte `info.version` (constante `API_VERSION` de [src/http/openapi/index.ts](src/http/openapi/index.ts), puis `npm run openapi`).
+- Il ajoute une entrée ci-dessous et pose un tag Git `api-vX.Y.Z` sur le commit de merge.
+- Une story qui ne change pas le contrat ne monte pas la version.
+
+Contrôle automatique : le job CI `contract` ([.github/workflows/ci.yml](.github/workflows/ci.yml)), sur les PR vers `main` seulement, compare `src/http/openapi.json` à celui de `main` avec [oasdiff](https://github.com/oasdiff/oasdiff) (`oasdiff breaking`, binaire à version et empreinte sha256 épinglées).
+
+- Changement cassant (niveau `ERR`) sans montée de la version majeure : la PR échoue.
+- Version majeure montée : les changements cassants passent, listés dans le log.
+- `info.version` qui descend : la PR échoue.
+- Pas encore de contrat sur `main` : rien à comparer, le job passe.
+- Les avertissements (`WARN`, ex. nouveau status d'erreur) n'échouent pas : ils restent dans le log, à relire en revue.
+
+Ce que l'outil ne voit pas (sens d'un champ, nouvelle règle métier sur une même forme) reste à juger en revue.
+
+## 1.0.0
+
+Premier contrat publié : comptes et connexion OAuth, identité du vendeur, annonces (liste, détail, prix et quantité, variations, fin d'annonce), commandes (liste, détail, envoi du suivi). Le corps de `POST /accounts/{id}/listings/{itemId}/end` est facultatif. Les lectures d'annonces (`GET /accounts/{id}/listings` et `GET /accounts/{id}/listings/{itemId}`, servies par la Trading API) déclarent `422 EBAY_REQUEST_REJECTED`, comme les écritures sur les annonces.
