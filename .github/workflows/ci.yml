@@ -157,6 +157,8 @@ jobs:
           for i in 1 2 3; do BACKUP_KEEP=2 ./backup.sh; sleep 1; done
           test "$(ls "$EBAY_CORE_DATA_DIR"/backups/ebay_core-*.dump | wc -l)" = 2
           for f in "$EBAY_CORE_DATA_DIR"/backups/ebay_core-*.dump; do test "$(stat -c '%U %a' "$f")" = "$(id -un) 600"; done
+          # The scripts must not have loosened the backup directory (OPERATIONS.md: 700, owned by the user).
+          test "$(stat -c '%U %a' "$EBAY_CORE_DATA_DIR/backups")" = "$(id -un) 700"
           ./restore-check.sh | tee restore.log
           grep -q 'accounts: 1,' restore.log
           $C down
