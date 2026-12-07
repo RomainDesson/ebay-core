@@ -90,6 +90,15 @@ export function accountsRouter(
     }),
   );
 
+  // Changes the price and/or quantity of one variation, by SKU: same body; never replayed.
+  router.patch(
+    '/accounts/:id/listings/:itemId/variations/:sku',
+    asyncHandler(async (req, res) => {
+      const { id, itemId, sku } = req.params;
+      res.json(await listingService.updateVariation(id, itemId, sku, req.body));
+    }),
+  );
+
   // Ends a listing early: { "reason"? }; an already ended listing answers 200 without any write.
   router.post(
     '/accounts/:id/listings/:itemId/end',

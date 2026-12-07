@@ -60,14 +60,23 @@ const tradingResponse = (itemCount: number, total = itemCount) => {
   }<PaginationResult><TotalNumberOfEntries>${total}</TotalNumberOfEntries></PaginationResult></ActiveList></GetMyeBaySellingResponse>`;
 };
 
-type VariationSpec = { price: string; quantity: number; sold: number; size?: string };
+type VariationSpec = {
+  price: string;
+  quantity: number;
+  sold: number;
+  size?: string;
+  /** `null`: the Variation has no SKU element. */
+  sku?: string | null;
+  /** Adds a second NameValueList. */
+  color?: string;
+};
 
 /** The Variations block of a multi-variation item (currency EUR). */
 const variationsXml = (variations: VariationSpec[]) =>
   `<Variations>${variations
     .map(
       (v, i) =>
-        `<Variation><SKU>TS-${i}</SKU><StartPrice currencyID="EUR">${v.price}</StartPrice><Quantity>${v.quantity}</Quantity><SellingStatus><QuantitySold>${v.sold}</QuantitySold></SellingStatus><VariationSpecifics><NameValueList><Name>Size</Name><Value>${v.size ?? `S${i}`}</Value></NameValueList></VariationSpecifics></Variation>`,
+        `<Variation>${v.sku === null ? '' : `<SKU>${v.sku ?? `TS-${i}`}</SKU>`}<StartPrice currencyID="EUR">${v.price}</StartPrice><Quantity>${v.quantity}</Quantity><SellingStatus><QuantitySold>${v.sold}</QuantitySold></SellingStatus><VariationSpecifics><NameValueList><Name>Size</Name><Value>${v.size ?? `S${i}`}</Value></NameValueList>${v.color ? `<NameValueList><Name>Color</Name><Value>${v.color}</Value></NameValueList>` : ''}</VariationSpecifics></Variation>`,
     )
     .join('')}</Variations>`;
 
@@ -91,11 +100,13 @@ const tradingResponseOf = (itemsXml: string, total: number) =>
   `<?xml version="1.0" encoding="UTF-8"?><GetMyeBaySellingResponse xmlns="urn:ebay:apis:eBLBaseComponents"><Ack>Success</Ack><ActiveList><ItemArray>${itemsXml}</ItemArray><PaginationResult><TotalNumberOfEntries>${total}</TotalNumberOfEntries></PaginationResult></ActiveList></GetMyeBaySellingResponse>`;
 
 /** GetItem answer for a variation listing: item-level price and quantities are to be ignored. */
-const getVariationItemResponse = (options: { seller?: string; status?: string } = {}) =>
+const getVariationItemResponse = (
+  options: { seller?: string; status?: string; variations?: VariationSpec[] } = {},
+) =>
   getItemResponse(options)
     .replace('<Quantity>3</Quantity>', '<Quantity>99</Quantity>')
     .replace('<QuantitySold>1</QuantitySold>', '<QuantitySold>77</QuantitySold>')
-    .replace('</Item>', `${variationsXml(DEFAULT_VARIATIONS)}</Item>`);
+    .replace('</Item>', `${variationsXml(options.variations ?? DEFAULT_VARIATIONS)}</Item>`);
 
 const ITEM_ID = '110553212345';
 
@@ -306,6 +317,19 @@ class ListingsPage {
   patchItem(body: unknown = { price: '15.00' }, itemId = ITEM_ID, id = ACCOUNT_ID) {
     return request(this.app)
       .patch(`/accounts/${id}/listings/${itemId}`)
+      .set(AUTH)
+      .send(body as object);
+  }
+
+  /** PATCH /accounts/:id/listings/:itemId/variations/:sku */
+  patchVariation(
+    body: unknown = { price: '15.00' },
+    sku = 'TS-1',
+    itemId = ITEM_ID,
+    id = ACCOUNT_ID,
+  ) {
+    return request(this.app)
+      .patch(`/accounts/${id}/listings/${itemId}/variations/${sku}`)
       .set(AUTH)
       .send(body as object);
   }
@@ -527,6 +551,18 @@ describe('GET /accounts/:id/listings', () => {
       expect(res.body.items).toHaveLength(2);
       expect(res.body.items[0]).toMatchObject({ id: '110553212341', hasVariations: true });
       expect(res.body.items[1]).toEqual(listing(2));
+    });
+
+    it('should not add variations to the items of the list', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersItems(variationItemXml(1), 1);
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.body.items[0]).not.toHaveProperty('variations');
     });
 
     it('should handle a single Variation like several', async () => {
@@ -806,6 +842,7 @@ describe('GET /accounts/:id/listings/:itemId', () => {
         imageUrl: 'https://i.ebayimg.com/lamp.jpg',
         status: 'ACTIVE',
         hasVariations: false,
+        variations: [],
       });
       expect(res.body).not.toHaveProperty('quantity');
     });
@@ -919,6 +956,88 @@ describe('GET /accounts/:id/listings/:itemId', () => {
         quantitySold: 3,
         hasVariations: true,
       });
+    });
+  });
+
+  describe('variations of the detail', () => {
+    it('should answer the variations in eBay order, with attributes, normalized price and available quantity', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersItem(
+        getVariationItemResponse({
+          variations: [
+            { price: '10.5', quantity: 6, sold: 2, size: 'M', color: 'Red' },
+            { price: '9.90', quantity: 5, sold: 5, size: 'L' },
+          ],
+        }),
+      );
+
+      // When
+      const res = await page.getItem();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.variations).toEqual([
+        {
+          sku: 'TS-0',
+          attributes: { Size: 'M', Color: 'Red' },
+          price: { amount: '10.50', currency: 'EUR' },
+          quantityAvailable: 4,
+          quantitySold: 2,
+        },
+        {
+          sku: 'TS-1',
+          attributes: { Size: 'L' },
+          price: { amount: '9.90', currency: 'EUR' },
+          quantityAvailable: 0,
+          quantitySold: 5,
+        },
+      ]);
+    });
+
+    it('should read a single NameValueList as one attribute', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersItem(
+        getVariationItemResponse({
+          variations: [{ price: '7', quantity: 1, sold: 0, size: 'XL' }],
+        }),
+      );
+
+      // When
+      const res = await page.getItem();
+
+      // Then
+      expect(res.body.variations[0].attributes).toEqual({ Size: 'XL' });
+    });
+
+    it('should answer sku null for a Variation without SKU', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersItem(
+        getVariationItemResponse({
+          variations: [{ price: '7', quantity: 1, sold: 0, sku: null }],
+        }),
+      );
+
+      // When
+      const res = await page.getItem();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.variations[0].sku).toBeNull();
+    });
+
+    it('should answer variations [] for a listing without variations', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersItem(getItemResponse());
+
+      // When
+      const res = await page.getItem();
+
+      // Then
+      expect(res.body.variations).toEqual([]);
     });
   });
 
@@ -1041,6 +1160,7 @@ describe('PATCH /accounts/:id/listings/:itemId', () => {
         imageUrl: 'https://i.ebayimg.com/lamp.jpg',
         status: 'ACTIVE',
         hasVariations: false,
+        variations: [],
       });
       expect(res.body).not.toHaveProperty('quantity');
     });
@@ -1133,6 +1253,20 @@ describe('PATCH /accounts/:id/listings/:itemId', () => {
       expect(res.status).toBe(200);
       expect(res.body.status).toBe('ENDED');
       expect(res.body.quantityAvailable).toBe(0);
+    });
+  });
+
+  describe('variations in the answer', () => {
+    it('should carry the variations of the listing read again after a PATCH of a listing without variations', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersRevision({ reads: [getItemResponse(), getItemAtPrice('15.00')] });
+
+      // When
+      const res = await page.patchItem({ price: '15.00' });
+
+      // Then
+      expect(res.body.variations).toEqual([]);
     });
   });
 
@@ -1468,6 +1602,7 @@ describe('POST /accounts/:id/listings/:itemId/end', () => {
         imageUrl: 'https://i.ebayimg.com/lamp.jpg',
         status: 'ENDED',
         hasVariations: false,
+        variations: [],
       });
     });
 
@@ -1543,6 +1678,11 @@ describe('POST /accounts/:id/listings/:itemId/end', () => {
         status: 'ENDED',
         hasVariations: true,
       });
+      expect(res.body.variations.map((v: { sku: string }) => v.sku)).toEqual([
+        'TS-0',
+        'TS-1',
+        'TS-2',
+      ]);
       expect(page.tradingBodies('EndFixedPriceItem')).toHaveLength(1);
     });
 
@@ -1743,6 +1883,167 @@ describe('POST /accounts/:id/listings/:itemId/end', () => {
       expect(res.status).toBe(409);
       expect(res.body.error.code).toBe('EBAY_AUTH_REQUIRED');
       expect(page.tradingBodies('EndFixedPriceItem')).toHaveLength(0);
+    });
+  });
+});
+
+describe('PATCH /accounts/:id/listings/:itemId/variations/:sku', () => {
+  describe('write on a variation of the seller', () => {
+    it('should call ReviseInventoryStatus once with the item id, the SKU and only the price, then answer 200 with the detail read again', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersRevision({
+        reads: [
+          getVariationItemResponse(),
+          getVariationItemResponse({
+            variations: [
+              { price: '12', quantity: 4, sold: 1 },
+              { price: '15.00', quantity: 5, sold: 2 },
+            ],
+          }),
+        ],
+      });
+
+      // When
+      const res = await page.patchVariation({ price: '15.00' }, 'TS-1');
+
+      // Then
+      const bodies = page.tradingBodies('ReviseInventoryStatus');
+      expect(bodies).toHaveLength(1);
+      expect(bodies[0]).toMatch(new RegExp(`<ItemID>\\s*${ITEM_ID}\\s*</ItemID>`));
+      expect(bodies[0]).toMatch(/<SKU>\s*TS-1\s*<\/SKU>/);
+      expect(bodies[0]).toMatch(/<StartPrice>\s*15\.00\s*<\/StartPrice>/);
+      expect(bodies[0]).not.toMatch(/<Quantity>/);
+      expect(res.status).toBe(200);
+      expect(res.body.variations[1].price).toEqual({ amount: '15.00', currency: 'EUR' });
+    });
+
+    it('should send only the quantity available when only it is given', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersRevision({ reads: [getVariationItemResponse()] });
+
+      // When
+      const res = await page.patchVariation({ quantityAvailable: 5 }, 'TS-0');
+
+      // Then
+      const bodies = page.tradingBodies('ReviseInventoryStatus');
+      expect(res.status).toBe(200);
+      expect(bodies).toHaveLength(1);
+      expect(bodies[0]).toMatch(/<SKU>\s*TS-0\s*<\/SKU>/);
+      expect(bodies[0]).toMatch(/<Quantity>\s*5\s*<\/Quantity>/);
+      expect(bodies[0]).not.toMatch(/StartPrice/);
+    });
+  });
+
+  describe('invalid body', () => {
+    it.each([
+      ['an empty body', {}],
+      ['a quantityAvailable above 100000', { quantityAvailable: 100001 }],
+    ])('should answer 400 VALIDATION_ERROR for %s, without calling eBay', async (_label, body) => {
+      // Given
+      const page = new ListingsPage();
+
+      // When
+      const res = await page.patchVariation(body);
+
+      // Then
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe('VALIDATION_ERROR');
+      expect(page.ebayRequest.post).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('not revisable', () => {
+    it('should answer 404 NOT_FOUND, without writing, when the listing belongs to another seller', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersRevision({ reads: [getVariationItemResponse({ seller: 'other_seller' })] });
+
+      // When
+      const res = await page.patchVariation();
+
+      // Then
+      expect(res.status).toBe(404);
+      expect(res.body.error.code).toBe('NOT_FOUND');
+      expect(page.tradingBodies('ReviseInventoryStatus')).toHaveLength(0);
+    });
+
+    it('should answer 409 LISTING_ENDED, without writing, when the listing is ended', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersRevision({ reads: [getVariationItemResponse({ status: 'Ended' })] });
+
+      // When
+      const res = await page.patchVariation();
+
+      // Then
+      expect(res.status).toBe(409);
+      expect(res.body.error.code).toBe('LISTING_ENDED');
+      expect(page.tradingBodies('ReviseInventoryStatus')).toHaveLength(0);
+    });
+
+    it('should answer 404 NOT_FOUND, without writing, when the SKU is not among the variations', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersRevision({ reads: [getVariationItemResponse()] });
+
+      // When
+      const res = await page.patchVariation({ price: '15.00' }, 'UNKNOWN');
+
+      // Then
+      expect(res.status).toBe(404);
+      expect(res.body.error.code).toBe('NOT_FOUND');
+      expect(page.tradingBodies('ReviseInventoryStatus')).toHaveLength(0);
+    });
+
+    it('should answer 404 NOT_FOUND without calling eBay when the SKU is longer than 80 characters', async () => {
+      // Given
+      const page = new ListingsPage();
+
+      // When
+      const res = await page.patchVariation({ price: '15.00' }, 'S'.repeat(81));
+
+      // Then
+      expect(res.status).toBe(404);
+      expect(res.body.error.code).toBe('NOT_FOUND');
+      expect(page.ebayRequest.post).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('write replay rule', () => {
+    it('should refresh once and answer 502 EBAY_AUTH_EXPIRED after a single write when eBay refuses the token', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersRevision({
+        reads: [getVariationItemResponse()],
+        revise: tradingFailure('931', 'ReviseInventoryStatusResponse'),
+      });
+      page.refreshSucceeds();
+
+      // When
+      const res = await page.patchVariation({ price: '15.00' }, 'TS-1');
+
+      // Then
+      expect(res.status).toBe(502);
+      expect(res.body.error.code).toBe('EBAY_AUTH_EXPIRED');
+      expect(page.tradingBodies('ReviseInventoryStatus')).toHaveLength(1);
+    });
+  });
+
+  describe('scopes', () => {
+    it('should answer 409 EBAY_AUTH_REQUIRED, without any write, when the account only has the read scope', async () => {
+      // Given
+      const page = new ListingsPage({ ...connectedAccount(), scopes: ['scope/a', READ_SCOPE] });
+      page.ebayAnswersRevision({ reads: [getVariationItemResponse()] });
+
+      // When
+      const res = await page.patchVariation({ price: '15.00' }, 'TS-1');
+
+      // Then
+      expect(res.status).toBe(409);
+      expect(res.body.error.code).toBe('EBAY_AUTH_REQUIRED');
+      expect(page.tradingBodies('ReviseInventoryStatus')).toHaveLength(0);
     });
   });
 });

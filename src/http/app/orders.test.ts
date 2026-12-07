@@ -312,6 +312,8 @@ describe('GET /accounts/:id/orders', () => {
     it.each([
       ['total', '1.234'],
       ['lineTotal', 'abc'],
+      ['total', ''],
+      ['total', '-1.50'],
     ])('should answer 502 EBAY_API_ERROR for an invalid %s %s', async (field, sent) => {
       // Given
       const page = new OrdersPage();
