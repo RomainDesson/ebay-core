@@ -11,10 +11,10 @@ export const listOrdersQuerySchema = paginationSchema.extend({
 });
 
 /**
- * eBay order ids: 27-12345-67890, or the legacy itemId-transactionId (1234567890-1234567890);
- * anything else is NOT_FOUND without calling eBay.
+ * eBay order ids: 27-12345-67890. Anything else, the legacy itemId-transactionId included
+ * (Sell Fulfillment refuses it), is NOT_FOUND without calling eBay.
  */
-export const orderIdSchema = z.string().regex(/^(\d{2}-\d{5}-\d{5}|\d{9,19}-\d{1,19})$/);
+export const orderIdSchema = z.string().regex(/^\d{2}-\d{5}-\d{5}$/);
 
 /**
  * Shipping a whole order: `carrier` is eBay's shippingCarrierCode (eBay validates the code
