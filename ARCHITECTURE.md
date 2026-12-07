@@ -3,6 +3,7 @@
 ebay-core est une gateway Node/Express qui connecte des comptes vendeur eBay par OAuth et expose une API REST simple. Ce document donne la vue d'ensemble. Le détail de chaque couche est dans son `README.md`. Les choix et leurs raisons sont dans [DECISIONS.md](DECISIONS.md).
 
 - Utiliser l'API (routes, erreurs, exemples) : [src/http/API.md](src/http/API.md).
+- Contrat machine (OpenAPI 3.1, généré) : [src/http/openapi.json](src/http/openapi.json) ; versions : [CHANGELOG.md](CHANGELOG.md).
 - Exploiter la gateway (instance, secrets, sauvegardes, VPS) : [OPERATIONS.md](OPERATIONS.md).
 
 ## Les couches
@@ -28,6 +29,7 @@ Hors du schéma :
 - `config/` : `http/` et `ebay/` n'en prennent que des types ; les valeurs sont lues dans `index.ts`.
 - `logging/` (pino) n'est importé que par `index.ts`.
 - `store/` ne prend de `crypto/` que le type `TokenCipher` : le chiffreur est créé dans `index.ts` et injecté.
+- `contract/` (schémas zod des réponses) n'importe que `zod`. `ebay/` et `services/` en prennent les types de réponse, `http/openapi` les schémas du contrat.
 
 | Couche | Rôle | README |
 |---|---|---|
@@ -35,6 +37,7 @@ Hors du schéma :
 | `config/` | Seul lecteur de `process.env`, config validée par zod | [src/config/README.md](src/config/README.md) |
 | `errors/` | `AppError` à code stable, sérialiseur de logs | [src/errors/README.md](src/errors/README.md) |
 | `http/` | Adaptateur entrant Express | [src/http/README.md](src/http/README.md) |
+| `contract/` | Schémas zod des réponses : types TypeScript et contrat OpenAPI | [src/contract/README.md](src/contract/README.md) |
 | `services/` | Cas d'usage : comptes, OAuth, annonces, commandes | [src/services/README.md](src/services/README.md) |
 | `ebay/` | Client eBay par compte, refresh, traduction des erreurs eBay | [src/ebay/README.md](src/ebay/README.md) |
 | `store/` | Comptes et tokens en Postgres (Prisma) | [src/store/README.md](src/store/README.md) |

@@ -9,9 +9,9 @@ import { shipOrderSchema } from '../../services/orderService/schemas';
 import { deref, get } from '../../testing/jsonSchema';
 import { buildOpenApiDocument } from '.';
 
-// strict: false lets the `x-*` keywords and the formats ajv does not know (no ajv-formats) pass:
-// the verdicts must then come from native keywords (type, pattern, minimum, enum...).
-const ajv = new Ajv2020({ strict: false });
+// strict: false lets the `x-*` keywords pass; validateFormats: false ignores the formats ajv does
+// not know (no ajv-formats): the verdicts must then come from native keywords (type, pattern, minimum, enum...).
+const ajv = new Ajv2020({ strict: false, validateFormats: false });
 const doc = buildOpenApiDocument();
 
 const bodyValidator = (method: string, route: string) => {

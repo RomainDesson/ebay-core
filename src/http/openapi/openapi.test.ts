@@ -433,6 +433,23 @@ describe('OpenAPI document', () => {
       expect(get(props(schema).reason, 'enum')).toEqual([...END_REASONS]);
     });
 
+    it('should make only the end-of-listing body optional', () => {
+      // Given
+      const withBody = OPERATIONS.filter(hasBody);
+
+      // When
+      const optional = withBody
+        .filter((op) => get(op.operation, 'requestBody', 'required') === false)
+        .map((op) => op.label);
+      const required = withBody
+        .filter((op) => get(op.operation, 'requestBody', 'required') === true)
+        .map((op) => op.label);
+
+      // Then
+      expect(optional).toEqual(['POST /accounts/{id}/listings/{itemId}/end']);
+      expect(required).toHaveLength(withBody.length - 1);
+    });
+
     it.each(['POST /accounts', 'PATCH /accounts/{id}'])('should require a label on %s', (label) => {
       // Given
       const schema = bodySchema(label);
@@ -441,6 +458,39 @@ describe('OpenAPI document', () => {
       expect(get(schema, 'required')).toContain('label');
       expect(props(schema).label).toMatchObject({ type: 'string', minLength: 1, maxLength: 100 });
     });
+  });
+
+  describe('integer bounds', () => {
+    const collect = (node: unknown, key: string): unknown[] =>
+      Array.isArray(node)
+        ? node.flatMap((item) => collect(item, key))
+        : node && typeof node === 'object'
+          ? Object.entries(node).flatMap(([name, value]) =>
+              name === key ? [value, ...collect(value, key)] : collect(value, key),
+            )
+          : [];
+
+    it('should not carry the default safe-integer bounds of zod', () => {
+      // Given / When
+      const maximums = collect(doc, 'maximum');
+      const minimums = collect(doc, 'minimum');
+
+      // Then
+      expect(maximums).not.toContain(Number.MAX_SAFE_INTEGER);
+      expect(minimums).not.toContain(Number.MIN_SAFE_INTEGER);
+    });
+
+    it.each(['GET /accounts', LISTINGS, ORDERS])(
+      'should leave page unbounded above on %s',
+      (label) => {
+        // Given / When
+        const page = parameter(label, 'page');
+
+        // Then
+        expect(get(page, 'schema')).toMatchObject({ minimum: 1 });
+        expect(get(page, 'schema')).not.toHaveProperty('maximum');
+      },
+    );
   });
 
   describe('responses', () => {

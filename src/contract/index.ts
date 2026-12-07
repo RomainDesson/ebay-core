@@ -11,7 +11,7 @@ export const pageSchema = <T extends z.ZodType>(item: T) =>
     total: z.int().min(0).describe('Number of items over all pages'),
   });
 
-export type Page<T> = { items: T[]; page: number; pageSize: number; total: number };
+export type Page<T> = z.infer<ReturnType<typeof pageSchema<z.ZodType<T>>>>;
 
 const accountStatusSchema = z
   .enum(['PENDING', 'CONNECTED', 'NEEDS_REAUTH'])

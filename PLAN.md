@@ -8,11 +8,13 @@ Une **gateway eBay** auto-hébergée (hébergement à choisir) qui :
 
 - gère l'authentification OAuth d'**un ou plusieurs comptes vendeur** eBay (connexion, stockage, rafraîchissement des tokens) ;
 - expose une **API REST simple et stable** pour agir sur ces comptes sans connaître les détails d'eBay (Trading API XML, Fulfillment, scopes…) ;
-- sert de socle à un **serveur MCP** pour piloter eBay depuis Claude, sur les mêmes services.
+- sert de socle à un **serveur MCP** pour piloter eBay depuis Claude : un client MCP externe, projet séparé, qui consomme l'API REST ([DECISIONS.md](DECISIONS.md), décision 17).
 
 ```
-  apps clientes ──► REST  /accounts/:id/...  ─┐
-  Claude (plus tard) ► MCP ──────────────────┤
+  apps clientes ─────────────┐
+  client MCP externe ────────┤  (projet séparé, plus tard)
+                             ▼
+               REST  /accounts/:id/...
                                               ▼
                             services (cas d'usage)
                                               ▼
@@ -25,12 +27,12 @@ Une **gateway eBay** auto-hébergée (hébergement à choisir) qui :
 
 | Sujet | Choix | Pourquoi |
 |---|---|---|
-| Langage | **TypeScript** (strict, CommonJS) | Types des réponses eBay, refactor sûr, SDK MCP natif |
+| Langage | **TypeScript** (strict, CommonJS) | Types des réponses eBay, refactor sûr |
 | Serveur | Express | Suffisant |
 | Client eBay | lib **`ebay-api`** | OAuth, Trading API (XML→JSON), Sell APIs REST, sandbox. Le refresh des tokens est fait par la gateway (`autoRefreshToken: false`, verrou par compte), pas par la lib |
 | Stockage | **Postgres + Prisma** | Plusieurs comptes, écritures atomiques et conditionnelles, disque d'hébergement souvent éphémère |
 | Secrets | Refresh tokens **chiffrés** (AES-256-GCM, `accountId` en donnée authentifiée) ; access token en clair (durée de vie ~2 h) | Un refresh token eBay donne accès au compte pendant ~18 mois |
-| Validation | `zod` | Entrées REST, réutilisable pour les schémas d'outils MCP |
+| Validation | `zod` | Entrées REST et schémas de réponse, d'où le contrat OpenAPI est généré |
 | Tests | Jest + **`@swc/jest`** (transpilation seule) + `tsc --noEmit` | TypeScript 7 n'a pas d'API JS : `ts-jest` ne tourne pas |
 
 Une instance de la gateway sert **un seul environnement eBay** (sandbox ou production, `EBAY_SANDBOX`) : pas d'environnement par compte. Le marketplace est celui du compte (`Account.marketplaceId`, `EBAY_MARKETPLACE_ID` par défaut).
@@ -79,9 +81,15 @@ Les tests unitaires et de routes sont écrits au fil des phases. Faits : tests d
 4. Fait : déploiement sandbox sur un VPS Hetzner avec Tailscale (#36, [OPERATIONS.md](OPERATIONS.md)), RuName et recette sur la gateway déployée (#37).
 5. Ensuite : passage en production eBay (#38).
 
+### Story — Documentation
+
+> [Milestone « Story — Documentation »](https://github.com/RomainDesson/ebay-core/milestone/5).
+
+Préparer l'API pour un client externe : [ARCHITECTURE.md](ARCHITECTURE.md), [DECISIONS.md](DECISIONS.md) et un README par couche (#86), contrat OpenAPI généré depuis zod, [src/http/openapi.json](src/http/openapi.json) (#84), guide client [src/http/API.md](src/http/API.md) (#85), README et politique de version, [CHANGELOG.md](CHANGELOG.md) (#87).
+
 ### Phase 8 — Serveur MCP
 
-Non découpée. Second point d'entrée (`mcp/`, au même niveau que `http/`) sur les mêmes services, protégé par la clé API.
+Non découpée. Client MCP externe qui consomme l'API REST : projet séparé, pas de dossier `mcp/` dans la gateway (décision 17 de [DECISIONS.md](DECISIONS.md)). Il s'appuie sur le contrat et le guide client.
 
 ## Questions ouvertes
 
