@@ -1,6 +1,6 @@
 # ebay-core
 
-Gateway Node/Express auto-hébergée (hébergement à choisir) qui gère l'OAuth de comptes vendeur eBay et expose une API REST simplifiée. Feuille de route : [PLAN.md](PLAN.md). Vue d'ensemble : [ARCHITECTURE.md](ARCHITECTURE.md) ; décisions : [DECISIONS.md](DECISIONS.md) ; guide client : [src/http/API.md](src/http/API.md) ; contrat : [src/http/openapi.json](src/http/openapi.json) ; versions : [CHANGELOG.md](CHANGELOG.md). Suivi : issues GitHub et un milestone par phase (`gh issue list`, `gh api repos/RomainDesson/ebay-core/milestones`) ; `tickets/` est une archive en lecture seule. Aucune issue ne décrit une faille non corrigée (dépôt public) : titre et description neutres, détails dans les notes locales.
+Gateway Node/Express auto-hébergée (VPS Hetzner dans l'UE, voir [DECISIONS.md](DECISIONS.md) n° 14) qui gère l'OAuth de comptes vendeur eBay et expose une API REST simplifiée. Feuille de route : [PLAN.md](PLAN.md). Vue d'ensemble : [ARCHITECTURE.md](ARCHITECTURE.md) ; décisions : [DECISIONS.md](DECISIONS.md) ; guide client : [src/http/API.md](src/http/API.md) ; contrat : [src/http/openapi.json](src/http/openapi.json) ; versions : [CHANGELOG.md](CHANGELOG.md). Suivi : issues GitHub et un milestone par phase (`gh issue list`, `gh api repos/RomainDesson/ebay-core/milestones`) ; `tickets/` est une archive en lecture seule. Aucune issue ne décrit une faille non corrigée (dépôt public) : titre et description neutres, détails dans les notes locales.
 
 ## Commandes
 
@@ -50,7 +50,7 @@ Règles d'import (celles qui sont vérifiables le sont dans `src/architecture.te
 - `validation/` n'importe que `zod` et `errors/` ; un dossier de `services/` n'en importe pas un autre (sauf `pagination`, `oauthState`).
 - `errors/`, `config/` et `crypto/` ne dépendent d'aucune autre couche ; `errors/` n'importe même aucune lib.
 - `contract/` n'importe que des paquets (`zod`) ; `ebay/`, `services/` et `http/openapi` l'importent.
-- `http/` n'importe ni `store/`, ni `ebay/`, ni les libs eBay (`axios`, `ebay-api`), ni Prisma : seulement les services (via les ports de `http/routes/types.ts`, des `Pick` des classes de service), `errors/` et les types de `config/` (`import type` uniquement) ; jamais `crypto/`.
+- `http/` n'importe ni `store/`, ni `ebay/`, ni les libs eBay (`axios`, `ebay-api`), ni Prisma : seulement les services (via les ports de `http/routes/types.ts`, des `Pick` des classes de service), `errors/` et les types de `config/` (`import type` uniquement) ; jamais `crypto/`. Seule exception, le générateur du contrat `http/openapi` lit aussi les schémas zod : `contract/`, `validation/` et les `schemas.ts` des services.
 - `services/` n'importe ni Express ni `crypto/` ; Prisma reste dans `store/`, les libs eBay dans `ebay/`.
 - `ebay-api` et `axios` ne sont importés que dans `ebay/` ; `ebay/` n'importe ni `http/`, ni `services/`, ni Prisma (il utilise les interfaces de `store/`). `services/` et `ebay/` n'importent jamais les implémentations `store/prisma*`. Les types eBay bruts ne sortent pas de `ebay/` (ex. `SellerIdentity`).
 - `store/` n'importe ni `services/` ni `http/` ; `@prisma/client`, l'adaptateur et `src/generated/` ne sont importés que dans `store/`.

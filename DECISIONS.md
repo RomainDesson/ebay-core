@@ -136,11 +136,11 @@ Ajouter une entrée quand une décision est prise. Ne jamais réécrire une entr
 - **Contexte** : le serveur MCP externe (décision 17) a besoin d'un contrat lisible par une machine, qui ne diverge pas du code.
 - **Choix** : `src/http/openapi.json` (OpenAPI 3.1) est généré par `npm run openapi` à partir des schémas zod existants. Un test de CI échoue s'il n'est plus à jour.
 - **Pourquoi** : une seule source de vérité. Un contrat écrit à la main finirait par mentir.
-- **État** : décidé, en cours dans #84.
+- **État** : fait (#84).
 
 ## 17. Le serveur MCP est un projet séparé, client de l'API REST
 
 - **Contexte** : le plan initial prévoyait un dossier `mcp/` dans la gateway, à côté de `http/`, sur les mêmes services.
 - **Choix** : le serveur MCP sera un projet séparé qui consomme l'API REST de la gateway. Il n'y aura pas de `mcp/` interne.
 - **Pourquoi** : pas de raison écrite au-delà de la décision. Conséquence : l'API REST, son contrat (#84) et son guide (#85) doivent suffire à un client externe.
-- **Source** : décision de Romain du 2026-12-07, story documentation (#84 à #87). `PLAN.md` et `CLAUDE.md` mentionnent encore `mcp/` : #87 les met à jour.
+- **Source** : décision de Romain du 2026-12-07, story documentation (#84 à #87).

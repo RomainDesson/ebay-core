@@ -53,7 +53,7 @@ Les refus de clé sont comptés par IP : après 20 échecs en 15 min (réglage p
 
 - Corps de requête en JSON, avec `Content-Type: application/json`. Sans cet en-tête, le corps est ignoré (lu comme `{}`) et la requête échoue en `VALIDATION_ERROR`.
 - Taille maximale du corps : 100 ko (`413 PAYLOAD_TOO_LARGE`). JSON invalide : `400 INVALID_JSON`.
-- Les corps d'écriture sont stricts : un champ inconnu est refusé (`VALIDATION_ERROR`).
+- Les corps d'écriture des annonces et des commandes sont stricts : un champ inconnu est refusé (`VALIDATION_ERROR`). Ceux des comptes (`POST /accounts`, `PATCH /accounts/:id`) ignorent les champs inconnus.
 - Toutes les réponses réussies sont en `200`, création comprise (pas de `201`).
 - Montants : toujours une chaîne à deux décimales, jamais un nombre (`{"amount": "13.50", "currency": "EUR"}`).
 - Dates : ISO 8601 en UTC (`2026-11-30T09:15:00.000Z`).

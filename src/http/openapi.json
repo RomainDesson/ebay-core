@@ -2569,6 +2569,47 @@
               }
             }
           },
+          "422": {
+            "description": "Error: EBAY_REQUEST_REJECTED",
+            "x-error-codes": [
+              "EBAY_REQUEST_REJECTED"
+            ],
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "EBAY_REQUEST_REJECTED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "description": "Depends on the code, e.g. validation issues"
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
           "429": {
             "description": "Error: EBAY_RATE_LIMIT, RATE_LIMITED",
             "x-error-codes": [
@@ -2962,6 +3003,47 @@
                           "type": "string",
                           "enum": [
                             "EBAY_AUTH_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "description": "Depends on the code, e.g. validation issues"
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Error: EBAY_REQUEST_REJECTED",
+            "x-error-codes": [
+              "EBAY_REQUEST_REJECTED"
+            ],
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "EBAY_REQUEST_REJECTED"
                           ]
                         },
                         "message": {

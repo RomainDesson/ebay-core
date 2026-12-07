@@ -38,5 +38,5 @@ Vérifié par `architecture.test.ts` : « should not import express nor src/cryp
 - **`listAccounts` pagine en mémoire** : `AccountStore.list()` rend tous les comptes, le service découpe la page.
 - **Callback OAuth** (`completeAuthorization`) : le `state` est vérifié avant tout appel eBay. Rien n'est stocké si une étape échoue. Les erreurs du store (`EbayAccountMismatchError`…) sont traduites ici en `AppError`.
 - **Scopes** : `AccountService` n'a pas de liste à lui ; il prend `oauthClient.scopes` (= `EBAY_SCOPES`).
-- **Les règles posées en `refine`** (prix > 0 et ≤ `MAX_PRICE`, « au moins un champ », date pas dans le futur) ne sont pas exportées par `z.toJSONSchema` ; c'est l'objet de #84.
+- **Les règles posées en `refine` ne passent pas seules dans le contrat** (`z.toJSONSchema` les ignore) : chacune y est reportée par `.meta()`. Prix > 0 et ≤ `MAX_PRICE` → `pattern` (`PRICE_PATTERN`), « au moins un champ » → `minProperties: 1`. « Date pas dans le futur » (`since`, `shippedAt`) n'a pas d'équivalent JSON Schema : elle est dans la description. Une nouvelle règle `refine` doit faire de même ; `contractParity.test.ts` compare zod et le schéma généré.
 - Un schéma utilisé par un seul service reste dans son dossier (`schemas.ts`). Un module partagé entre services s'ajoute à la liste `SHARED_SERVICE_MODULES` d'`architecture.test.ts`.

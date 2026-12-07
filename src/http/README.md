@@ -12,13 +12,13 @@ Ce fichier décrit la structure interne de la couche. Pour **utiliser** l'API (r
 
 ## Imports
 
-| Peut importer                                     | Ne doit pas importer                |
-| ------------------------------------------------- | ----------------------------------- |
-| `services/` (types des classes, pour les ports)   | `store/`, `ebay/`, `crypto/`        |
-| `contract/` (schémas de réponse, pour `openapi/`) |                                     |
-| `errors/`                                         | `ebay-api`, `axios`, `pino`, Prisma |
-| `config/` en `import type` seulement              | `config/` par valeur                |
-| `express` et ses middleware, `node:crypto`        |                                     |
+| Peut importer                                                                     | Ne doit pas importer                |
+| --------------------------------------------------------------------------------- | ----------------------------------- |
+| `services/` (types des classes, pour les ports)                                   | `store/`, `ebay/`, `crypto/`        |
+| `contract/`, `validation/` et `services/*/schemas.ts` (pour `openapi/` seulement) |                                     |
+| `errors/`                                                                         | `ebay-api`, `axios`, `pino`, Prisma |
+| `config/` en `import type` seulement                                              | `config/` par valeur                |
+| `express` et ses middleware, `node:crypto`                                        |                                     |
 
 Vérifié par `architecture.test.ts` : « should not import src/store, src/ebay nor src/crypto from src/http », « should import src/config from src/http with import type only », et les règles globales sur `ebay-api`/`axios`, `pino` et Prisma.
 
