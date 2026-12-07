@@ -627,7 +627,15 @@ describe('GET /accounts/:id/orders/:orderId', () => {
   });
 
   describe('orderId', () => {
-    it.each(['abc', '1234', '27-12345-6789x', '12345678-1', '1234567890-', '1234567890-12x'])(
+    it.each([
+      'abc',
+      '1234',
+      '27-12345-6789x',
+      '12345678-1',
+      '1234567890-',
+      '1234567890-12x',
+      LEGACY_ORDER_ID,
+    ])(
       'should answer 404 NOT_FOUND for the malformed id %s, without calling eBay',
       async (orderId) => {
         // Given
@@ -642,22 +650,6 @@ describe('GET /accounts/:id/orders/:orderId', () => {
         expect(page.ebayRequest.get).not.toHaveBeenCalled();
       },
     );
-
-    it('should accept the legacy order id itemId-transactionId and ask eBay for it', async () => {
-      // Given
-      const page = new OrderDetailsPage();
-      page.ebayAnswers({ ...ebayOrderDetail(), orderId: LEGACY_ORDER_ID });
-
-      // When
-      const res = await page.get(LEGACY_ORDER_ID);
-
-      // Then
-      expect(res.status).toBe(200);
-      expect(res.body.id).toBe(LEGACY_ORDER_ID);
-      expect(page.ebayRequest.get.mock.calls[0][0]).toBe(
-        `https://api.sandbox.ebay.com/sell/fulfillment/v1/order/${LEGACY_ORDER_ID}`,
-      );
-    });
 
     it('should answer 404 NOT_FOUND when eBay does not know the order', async () => {
       // Given
@@ -985,6 +977,7 @@ describe('POST /accounts/:id/orders/:orderId/shipping', () => {
 
     it.each([
       ['a malformed order id', 'abc', ACCOUNT_ID],
+      ['a legacy order id', LEGACY_ORDER_ID, ACCOUNT_ID],
       ['a non-UUID account id', ORDER_ID, 'not-a-uuid'],
     ])('should answer 404 NOT_FOUND for %s, without calling eBay', async (_label, orderId, id) => {
       // Given
