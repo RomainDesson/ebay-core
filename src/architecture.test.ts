@@ -106,6 +106,9 @@ const forbiddenInEbay = (specifier: string, file: string): boolean =>
 
 const CONSOLE_CALL = /\bconsole\s*\./;
 
+/** Code is TypeScript only; Markdown is the documentation next to the code. */
+const ALLOWED_SRC_EXTENSIONS = ['.ts', '.md'];
+
 /** pino is reserved to src/logging. */
 const isPinoOutsideLogging = (specifier: string, file: string): boolean =>
   !isInside(file, LOGGING_DIR) && isPackage(specifier, 'pino');
@@ -316,9 +319,9 @@ describe('architecture', () => {
     expect(offenders).toEqual([]);
   });
 
-  it('should only contain TypeScript files in src (no .js, src/generated excluded)', () => {
+  it('should only contain TypeScript and Markdown files in src (no .js, src/generated excluded)', () => {
     const offenders = listAllFiles(SRC_DIR)
-      .filter((file) => !file.endsWith('.ts'))
+      .filter((file) => !ALLOWED_SRC_EXTENSIONS.includes(path.extname(file)))
       .map((file) => path.relative(SRC_DIR, file));
 
     expect(offenders).toEqual([]);

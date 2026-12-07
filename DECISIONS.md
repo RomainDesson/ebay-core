@@ -1,0 +1,146 @@
+# Journal des décisions
+
+Une entrée par décision déjà prise : contexte, choix, pourquoi. Les sources sont `PLAN.md`, `OPERATIONS.md`, les issues et les PR. Pour la vue d'ensemble, voir [ARCHITECTURE.md](ARCHITECTURE.md).
+
+Ajouter une entrée quand une décision est prise. Ne jamais réécrire une entrée : si une décision change, en ajouter une nouvelle qui remplace l'ancienne.
+
+## Sommaire
+
+1. [Une écriture eBay n'est jamais rejouée](#1-une-écriture-ebay-nest-jamais-rejouée)
+2. [Les écritures de fin de refresh sont conditionnelles](#2-les-écritures-de-fin-de-refresh-sont-conditionnelles)
+3. [L'appartenance est contrôlée par la gateway](#3-lappartenance-est-contrôlée-par-la-gateway)
+4. [Un compte = un vendeur eBay](#4-un-compte--un-vendeur-ebay)
+5. [Les réponses passent par une liste blanche](#5-les-réponses-passent-par-une-liste-blanche)
+6. [Une seule instance](#6-une-seule-instance)
+7. [Les tokens sont lus à chaque appel](#7-les-tokens-sont-lus-à-chaque-appel)
+8. [Refresh token chiffré, access token en clair](#8-refresh-token-chiffré-access-token-en-clair)
+9. [Le refresh est fait par la gateway, pas par ebay-api](#9-le-refresh-est-fait-par-la-gateway-pas-par-ebay-api)
+10. [401 est réservé à la clé de la gateway](#10-401-est-réservé-à-la-clé-de-la-gateway)
+11. [Codes d'erreur stables, status HTTP dans une seule table](#11-codes-derreur-stables-status-http-dans-une-seule-table)
+12. [Une instance = un environnement eBay](#12-une-instance--un-environnement-ebay)
+13. [Périmètre d'écriture limité, sans dry-run](#13-périmètre-décriture-limité-sans-dry-run)
+14. [Hébergement : VPS dans l'UE, pas de Railway](#14-hébergement--vps-dans-lue-pas-de-railway)
+15. [Circuit Git par stories](#15-circuit-git-par-stories)
+16. [Le contrat OpenAPI est généré depuis zod](#16-le-contrat-openapi-est-généré-depuis-zod)
+17. [Le serveur MCP est un projet séparé, client de l'API REST](#17-le-serveur-mcp-est-un-projet-séparé-client-de-lapi-rest)
+
+---
+
+## 1. Une écriture eBay n'est jamais rejouée
+
+- **Contexte** : sur un 401 eBay, `withAccount` rafraîchit le token et rejoue l'appel une fois. Pour une écriture, eBay a pu l'appliquer avant de répondre. `createShippingFulfillment`, par exemple, n'est pas idempotent : un second appel crée un second envoi.
+- **Choix** : une écriture se déclare (`withAccount(id, call, { write: true })`). Sur un 401, le refresh forcé a lieu, puis `EBAY_AUTH_EXPIRED` (502) remonte. Pas de rejeu non plus après un timeout ou un 5xx. C'est le client qui relance.
+- **Pourquoi** : la gateway ne sait pas si l'écriture a eu lieu ; le client, lui, peut relire (`GET`) avant de relancer. Une fin d'annonce déjà terminée répond 200 sans écrire, pour qu'une relance soit sans risque.
+- **Source** : PLAN.md (phase 5), PR #46 (2026-12-05), #30.
+
+## 2. Les écritures de fin de refresh sont conditionnelles
+
+- **Contexte** : un refresh dure le temps d'un appel eBay. Pendant ce temps, le compte peut être reconnecté ou supprimé. Une écriture aveugle écraserait les nouveaux tokens par les anciens, ou passerait un compte reconnecté en `NEEDS_REAUTH`.
+- **Choix** : `TokenStore.replace(id, accessTokenLu, tokens)` et `AccountStore.markNeedsReauth(id, accessTokenLu?)` n'écrivent que si l'état n'a pas changé. Le filtre est dans la même écriture (`updateMany`), jamais lire puis écrire. Le marqueur est l'access token stocké, qui change à chaque refresh et à chaque connexion. Écriture refusée : on relit l'état.
+- **Pourquoi** : une reconnexion doit toujours gagner sur un refresh. Le marqueur existait déjà : aucune migration.
+- **Source** : issue #5, PR #18 (2026-12-04).
+
+## 3. L'appartenance est contrôlée par la gateway
+
+- **Contexte** : un `itemId` ou un `orderId` arrive du client. Rien ne garantit qu'il appartient au vendeur du compte appelé.
+- **Choix** : chaque lecture compare le vendeur de la ressource (`Seller.UserID` pour Trading, `sellerId` pour Fulfillment) au `username` du compte, relu en direct dans le même `withAccount`, casse ignorée. Autre vendeur → `NOT_FOUND`, sans aucune donnée. Une liste de commandes contenant une commande d'un autre vendeur est rejetée en entier (`EBAY_API_ERROR`). Toute écriture est précédée de cette lecture.
+- **Pourquoi** : Trading `GetItem` rend aussi les annonces publiques des autres vendeurs. Pour les commandes, eBay filtre déjà par token : le contrôle détecte une anomalie au lieu de la laisser passer. Trading et Fulfillment nomment le vendeur par son pseudo, pas par `ebayUserId` : d'où la relecture du pseudo. Filtrer la liste fausserait `total`.
+- **Source** : PR #19 (annonces), issue #48 et PR #54 (commandes), 2026-12-05.
+
+## 4. Un compte = un vendeur eBay
+
+- **Contexte** : un compte `NEEDS_REAUTH` se reconnecte par OAuth. Rien n'empêche le vendeur de se connecter avec un autre compte eBay.
+- **Choix** : `connect` n'accepte que `PENDING`, ou `NEEDS_REAUTH` avec le même `ebayUserId` (ou aucun connu), contrôlé dans le filtre de l'écriture. Autre vendeur → `EBAY_ACCOUNT_MISMATCH`. `ebayUserId` est unique en base : un vendeur déjà rattaché → `EBAY_ACCOUNT_ALREADY_LINKED`. Rien n'est écrit dans ces cas. L'URL d'autorisation force l'écran de connexion eBay (`prompt=login`).
+- **Pourquoi** : un compte qui change de vendeur en silence mélangerait les annonces et commandes de deux vendeurs sous le même id.
+- **Source** : p2-02, migration `unique_ebay_user_id` (2026-12-04).
+
+## 5. Les réponses passent par une liste blanche
+
+- **Contexte** : les réponses eBay contiennent des données qu'on ne veut pas exposer (téléphone et e-mail de l'acheteur…). Les objets internes contiennent des secrets (tokens, scopes).
+- **Choix** : chaque réponse est construite champ par champ dans un type maison (`AccountSummary`, `SellerIdentity`, `Listing`, `Order`…). Jamais le JSON brut d'eBay. Les données eBay sont validées à la lecture : champ obligatoire absent → `EBAY_API_ERROR`. `noSecretLeak.test.ts` vérifie chaque route, corps et en-têtes.
+- **Pourquoi** : un champ ajouté par eBay ou un champ interne ne fuit pas par défaut. Le format reste stable pour les clients.
+- **Source** : p3-03 (2026-12-04), PLAN.md (phase 4).
+
+## 6. Une seule instance
+
+- **Contexte** : le verrou de refresh et les compteurs de rate limit sont en mémoire.
+- **Choix** : une seule instance de la gateway. Pas de réplicas, pas de déploiement bleu/vert qui chevauche.
+- **Pourquoi** : deux instances pourraient rafraîchir le même compte en même temps ; eBay invaliderait l'ancien refresh token et le compte passerait en `NEEDS_REAUTH`. Les limites de débit seraient aussi multipliées.
+- **Source** : OPERATIONS.md (« Une seule instance »), #34.
+
+## 7. Les tokens sont lus à chaque appel
+
+- **Contexte** : il faut un client `ebay-api` par compte, avec ses tokens.
+- **Choix** : les tokens sont lus dans le `TokenStore` à chaque appel (`withAccount`), jamais au démarrage. Le client `ebay-api` est recréé à chaque fois, sans cache.
+- **Pourquoi** : un compte aux tokens illisibles ne bloque ni le démarrage ni les autres comptes. Rien n'est à invalider à la reconnexion. Le seul état en mémoire reste le verrou.
+- **Source** : p2-03 (2026-12-04).
+
+## 8. Refresh token chiffré, access token en clair
+
+- **Contexte** : un refresh token eBay donne accès au compte pendant ~18 mois. Un access token vit ~2 h.
+- **Choix** : le refresh token est chiffré (AES-256-GCM, `TOKEN_ENCRYPTION_KEY`) avec l'`accountId` en donnée authentifiée. L'access token est stocké en clair.
+- **Pourquoi** : une copie de la base sans la clé est inutilisable, et un token ne peut pas être déplacé d'un compte à un autre. L'access token expire vite et sert de marqueur aux écritures conditionnelles (décision 2).
+- **Source** : PLAN.md (choix techniques), OPERATIONS.md (« Stockage des tokens »).
+
+## 9. Le refresh est fait par la gateway, pas par ebay-api
+
+- **Contexte** : `ebay-api` sait rafraîchir les tokens tout seul.
+- **Choix** : `autoRefreshToken: false`. La gateway rafraîchit 5 min avant l'échéance, sous un verrou par compte, et sauve les nouveaux tokens avant de s'en servir.
+- **Pourquoi** : la lib ne connaît ni le verrou, ni le stockage, ni les écritures conditionnelles.
+- **Source** : PLAN.md (choix techniques).
+
+## 10. 401 est réservé à la clé de la gateway
+
+- **Contexte** : les erreurs d'autorisation eBay (`EBAY_AUTH_REQUIRED`, `EBAY_AUTH_EXPIRED`) étaient d'abord en 401, comme le refus de la clé de la gateway. Un client MCP lit un 401 comme « démarrer l'authentification ».
+- **Choix** : 401 = clé de la gateway seulement (`UNAUTHORIZED`). Compte à reconnecter → `EBAY_AUTH_REQUIRED` (409). Token refusé par eBay après refresh → `EBAY_AUTH_EXPIRED` (502).
+- **Pourquoi** : le client doit savoir s'il doit changer sa clé ou reconnecter un compte.
+- **Source** : p1-06.
+
+## 11. Codes d'erreur stables, status HTTP dans une seule table
+
+- **Contexte** : le status HTTP était choisi à chaque `throw`.
+- **Choix** : `AppError` porte un code stable, sans status. La table `HTTP_STATUS_BY_CODE` (dans `http/`) est la seule correspondance. Seul le middleware d'erreurs fixe un status (vérifié par `architecture.test.ts`).
+- **Pourquoi** : les services restent indépendants du transport, et les codes forment un contrat stable pour les clients.
+- **Source** : p1-06.
+
+## 12. Une instance = un environnement eBay
+
+- **Contexte** : eBay a deux environnements, sandbox et production.
+- **Choix** : une instance sert un seul environnement (`EBAY_SANDBOX`). Les comptes n'ont pas de champ d'environnement. Le marketplace, lui, est par compte (`EBAY_MARKETPLACE_ID` par défaut).
+- **Pourquoi** : les identifiants d'application eBay sont propres à chaque environnement.
+- **Source** : PLAN.md, `prisma/schema.prisma`.
+
+## 13. Périmètre d'écriture limité, sans dry-run
+
+- **Contexte** : la phase 5 ouvre les écritures eBay.
+- **Choix** : prix et quantité d'une annonce, fin d'annonce, numéro de suivi d'une commande. Rien d'autre. Pas de mode dry-run. Annonces à prix fixe seulement. Pas de liste fermée de transporteurs : eBay valide le code lui-même.
+- **Pourquoi** : couvrir les besoins réels avec le moins de surface d'écriture possible. Une liste de transporteurs maison serait à maintenir et refuserait des codes valides.
+- **Source** : PLAN.md (phase 5), PR #60.
+
+## 14. Hébergement : VPS dans l'UE, pas de Railway
+
+- **Contexte** : il fallait choisir où héberger la gateway et sa base.
+- **Choix** : un VPS Hetzner dans l'UE, Docker Compose (gateway + Postgres), une seule instance. Accès par Tailscale : seul le callback OAuth est public. Railway est exclu.
+- **Pourquoi** : peu coûteux, dans l'UE (des données d'acheteurs, dont des adresses, passent par la gateway), compatible avec l'instance unique. Railway a été écarté par Romain et retiré du code (p2-05).
+- **Source** : issue #34 (décision du 2026-12-05), #36, OPERATIONS.md.
+
+## 15. Circuit Git par stories
+
+- **Contexte** : chaque merge dans `main` publie l'image et la déploie sur le VPS.
+- **Choix** : une branche `story/<nom>` par étape. Chaque sous-tâche a sa branche et sa PR vers la story. Une seule PR story → `main`, qui est la release. Les correctifs urgents passent par `hotfix/…`. On merge `main` dans les stories, jamais de rebase.
+- **Pourquoi** : ne livrer qu'un ensemble cohérent, relu et testé, et non une release par petite tâche.
+- **Source** : PR #83 (2026-12-07), CLAUDE.md (« Workflow Git »).
+
+## 16. Le contrat OpenAPI est généré depuis zod
+
+- **Contexte** : le serveur MCP externe (décision 17) a besoin d'un contrat lisible par une machine, qui ne diverge pas du code.
+- **Choix** : `src/http/openapi.json` (OpenAPI 3.1) est généré par `npm run openapi` à partir des schémas zod existants. Un test de CI échoue s'il n'est plus à jour.
+- **Pourquoi** : une seule source de vérité. Un contrat écrit à la main finirait par mentir.
+- **État** : décidé, en cours dans #84.
+
+## 17. Le serveur MCP est un projet séparé, client de l'API REST
+
+- **Contexte** : le plan initial prévoyait un dossier `mcp/` dans la gateway, à côté de `http/`, sur les mêmes services.
+- **Choix** : le serveur MCP sera un projet séparé qui consomme l'API REST de la gateway. Il n'y aura pas de `mcp/` interne.
+- **Pourquoi** : pas de raison écrite au-delà de la décision. Conséquence : l'API REST, son contrat (#84) et son guide (#85) doivent suffire à un client externe.
+- **Source** : décision de Romain du 2026-12-07, story documentation (#84 à #87). `PLAN.md` et `CLAUDE.md` mentionnent encore `mcp/` : #87 les met à jour.
