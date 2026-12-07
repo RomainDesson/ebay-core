@@ -1,3 +1,4 @@
+import type { Listing, ListingDetails, Order, OrderDetails, SellerIdentity } from '../../contract';
 import { AppError } from '../../errors';
 import { type EbayApiClient, type EbayUser, fetchEbayUser, invalidResponse } from '../ebayApi';
 import type { EbayClientFactory } from '../ebayClient';
@@ -6,8 +7,6 @@ import {
   endFixedPriceItem,
   fetchActiveListings,
   fetchListing,
-  type Listing,
-  type ListingDetails,
   type ListingPagination,
   type ListingRevision,
   reviseInventoryStatus,
@@ -18,25 +17,20 @@ import {
   fetchOrder,
   fetchOrderSummary,
   fetchOrders,
-  type Order,
-  type OrderDetails,
   type OrderQuery,
   type Shipment,
 } from '../ebayOrders';
 import { FULFILLMENT_SCOPE, INVENTORY_READ_SCOPE, INVENTORY_SCOPE } from '../scopes';
 
-export type { Listing, ListingDetails, ListingVariation } from '../ebayListings';
-export type { Order, OrderDetails, OrderQuery, Shipment } from '../ebayOrders';
-
-/** Identity of the seller behind an account, in the gateway's own format. */
-export interface SellerIdentity {
-  accountId: string;
-  ebayUserId: string;
-  username: string;
-  /** INDIVIDUAL or BUSINESS, as eBay reports it. */
-  accountType: string | null;
-  registrationMarketplaceId: string | null;
-}
+export type {
+  Listing,
+  ListingDetails,
+  ListingVariation,
+  Order,
+  OrderDetails,
+  SellerIdentity,
+} from '../../contract';
+export type { OrderQuery, Shipment } from '../ebayOrders';
 
 /** eBay operations per account, returning gateway types (never raw eBay JSON). */
 export interface EbayGateway {

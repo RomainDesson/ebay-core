@@ -1,44 +1,7 @@
+import type { Amount, Order, OrderDetails, ShipTo } from '../../contract';
 import { AppError } from '../../errors';
 import { decimalAmount, type EbayApiClient, invalidResponse, required } from '../ebayApi';
 import { ebayStatusOf } from '../ebayErrors';
-
-type Amount = { amount: string; currency: string };
-
-/** An order in the list, in the gateway's own format: buyer username only, no name nor address. */
-export interface Order {
-  id: string;
-  /** ISO 8601, UTC. */
-  createdAt: string;
-  status: 'TO_SHIP' | 'PARTIALLY_SHIPPED' | 'SHIPPED' | 'CANCELLED';
-  buyer: { username: string };
-  /** Total paid by the buyer; decimal strings as eBay gives them, never floats. */
-  total: Amount;
-  items: {
-    listingId: string;
-    title: string;
-    sku: string | null;
-    quantity: number;
-    /** eBay's lineItemCost: price of the line, quantity included. */
-    lineTotal: Amount;
-  }[];
-}
-
-/** Shipping address of an order; any field eBay leaves out is null. Never phone nor email. */
-export interface ShipTo {
-  fullName: string | null;
-  addressLine1: string | null;
-  addressLine2: string | null;
-  city: string | null;
-  postalCode: string | null;
-  stateOrProvince: string | null;
-  countryCode: string | null;
-}
-
-/** One order with its shipping address: only the detail exposes the buyer's name and address. */
-export interface OrderDetails extends Order {
-  /** null when eBay sends no shipping address at all. */
-  shipTo: ShipTo | null;
-}
 
 /** A shipment of a whole order, already validated (orderService schemas). */
 export interface Shipment {
