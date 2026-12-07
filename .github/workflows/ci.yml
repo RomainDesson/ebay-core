@@ -1,8 +1,9 @@
 name: CI
 
 on:
+  # PRs to main (story or hotfix) and to story branches (sub-tasks): tests only.
   pull_request:
-    branches: [main]
+    branches: [main, 'story/**']
   push:
     branches: [main]
 
@@ -10,8 +11,9 @@ permissions:
   contents: read
 
 concurrency:
+  # One group per PR (refs/pull/N/merge) or per pushed branch, whatever the PR's base.
   group: ci-${{ github.ref }}
-  # A push on main is never cancelled: its run publishes the image.
+  # A push on main is never cancelled: its run publishes the image and deploys it.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
