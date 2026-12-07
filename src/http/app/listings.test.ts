@@ -124,6 +124,18 @@ const END_OK = `<?xml version="1.0" encoding="UTF-8"?><EndFixedPriceItemResponse
 const tradingFailure = (code: string, root = 'GetItemResponse') =>
   `<?xml version="1.0" encoding="UTF-8"?><${root} xmlns="urn:ebay:apis:eBLBaseComponents"><Ack>Failure</Ack><Errors><ShortMessage>secret-ebay-message</ShortMessage><ErrorCode>${code}</ErrorCode></Errors></${root}>`;
 
+/** Failure with several `<Errors>` blocks, in order: [code, severity, classification?]. */
+const tradingFailureWith = (
+  root: string,
+  errors: Array<[code: string, severity: 'Warning' | 'Error', classification?: string]>,
+) =>
+  `<?xml version="1.0" encoding="UTF-8"?><${root} xmlns="urn:ebay:apis:eBLBaseComponents"><Ack>Failure</Ack>${errors
+    .map(
+      ([code, severity, classification = 'RequestError']) =>
+        `<Errors><ShortMessage>secret-ebay-message</ShortMessage><ErrorCode>${code}</ErrorCode><SeverityCode>${severity}</SeverityCode><ErrorClassification>${classification}</ErrorClassification></Errors>`,
+    )
+    .join('')}</${root}>`;
+
 /** Real listing service and eBay layer in the real app; only the stores and the HTTP layer are fake. */
 const setup = (account: Account | null = connectedAccount(), config = EBAY_CONFIG) => {
   const fakeHttp = {
@@ -911,6 +923,25 @@ describe('GET /accounts/:id/listings/:itemId', () => {
       expect(page.ebayRequest.post).toHaveBeenCalledTimes(1);
     });
 
+    it('should answer 404 NOT_FOUND when a Warning comes before the code 17 Error', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersItem(
+        tradingFailureWith('GetItemResponse', [
+          ['10001', 'Warning'],
+          ['17', 'Error'],
+        ]),
+      );
+
+      // When
+      const res = await page.getItem();
+
+      // Then
+      expect(res.status).toBe(404);
+      expect(res.body.error.code).toBe('NOT_FOUND');
+      expect(res.text).not.toContain('secret-ebay');
+    });
+
     it('should answer 404 NOT_FOUND for a non-numeric item id, without calling eBay', async () => {
       // Given
       const page = new ListingsPage();
@@ -1313,6 +1344,58 @@ describe('PATCH /accounts/:id/listings/:itemId', () => {
     );
   });
 
+  describe('business refusal', () => {
+    it('should answer 422 EBAY_REQUEST_REJECTED without eBay text, after a single write, when ReviseInventoryStatus fails with code 515', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersRevision({
+        reads: [getItemResponse()],
+        revise: tradingFailure('515', 'ReviseInventoryStatusResponse'),
+      });
+
+      // When
+      const res = await page.patchItem();
+
+      // Then
+      expect(res.status).toBe(422);
+      expect(res.body).toEqual({
+        error: {
+          code: 'EBAY_REQUEST_REJECTED',
+          message: 'eBay rejected the request',
+          details: { ebayErrorCode: 515 },
+        },
+      });
+      expect(JSON.stringify(res.body)).not.toContain('secret-ebay-message');
+      expect(page.tradingBodies('ReviseInventoryStatus')).toHaveLength(1);
+    });
+  });
+
+  describe('variation listing revised without SKU', () => {
+    it('should answer 422 EBAY_REQUEST_REJECTED without eBay text, after a single write, when ReviseInventoryStatus fails with code 21916736', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersRevision({
+        reads: [getItemResponse()],
+        revise: tradingFailure('21916736', 'ReviseInventoryStatusResponse'),
+      });
+
+      // When
+      const res = await page.patchItem();
+
+      // Then
+      expect(res.status).toBe(422);
+      expect(res.body).toEqual({
+        error: {
+          code: 'EBAY_REQUEST_REJECTED',
+          message: 'eBay rejected the request',
+          details: { ebayErrorCode: 21916736 },
+        },
+      });
+      expect(JSON.stringify(res.body)).not.toContain('secret-ebay-message');
+      expect(page.tradingBodies('ReviseInventoryStatus')).toHaveLength(1);
+    });
+  });
+
   describe('quota', () => {
     it('should answer 429 EBAY_RATE_LIMIT when the Trading quota is exhausted on the write', async () => {
       // Given
@@ -1541,7 +1624,27 @@ describe('POST /accounts/:id/listings/:itemId/end', () => {
       expect(page.tradingBodies('EndFixedPriceItem')).toHaveLength(1);
     });
 
-    it('should answer 502 EBAY_API_ERROR when EndFixedPriceItem fails with another code', async () => {
+    it('should answer 200 with the listing read again when a Warning comes before the code 1047 Error', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersEnding({
+        reads: [getItemResponse(), getItemResponse({ status: 'Ended' })],
+        end: tradingFailureWith('EndFixedPriceItemResponse', [
+          ['10001', 'Warning'],
+          ['1047', 'Error'],
+        ]),
+      });
+
+      // When
+      const res = await page.endItem({});
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.status).toBe('ENDED');
+      expect(page.tradingBodies('EndFixedPriceItem')).toHaveLength(1);
+    });
+
+    it('should answer 422 EBAY_REQUEST_REJECTED, after a single write, when EndFixedPriceItem fails with another code', async () => {
       // Given
       const page = new ListingsPage();
       page.ebayAnswersEnding({
@@ -1553,8 +1656,13 @@ describe('POST /accounts/:id/listings/:itemId/end', () => {
       const res = await page.endItem({});
 
       // Then
-      expect(res.status).toBe(502);
-      expect(res.body.error.code).toBe('EBAY_API_ERROR');
+      expect(res.status).toBe(422);
+      expect(res.body.error).toEqual({
+        code: 'EBAY_REQUEST_REJECTED',
+        message: 'eBay rejected the request',
+        details: { ebayErrorCode: 1048 },
+      });
+      expect(page.tradingBodies('EndFixedPriceItem')).toHaveLength(1);
     });
   });
 
