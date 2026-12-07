@@ -201,6 +201,8 @@ Depuis `/opt/ebay-core`, avec `C="docker compose --env-file .env.production"`.
 
 ### Déploiement automatique
 
+> **Déploiement = merge dans `main`.** Seul un push sur `main` publie et déploie. Les sous-tâches se mergent dans une branche `story/<nom>` (tests seulement, rien n'est déployé) ; la release est la PR `story/<nom>` → `main`. Correctif urgent : `hotfix/…` → `main`. Circuit complet : `CLAUDE.md`, « Workflow Git ».
+
 Après un `publish` réussi sur `main`, le job `deploy` de la CI lance `deploy.sh` sur le VPS avec le SHA du commit. Chemin : le runner rejoint le tailnet comme nœud **éphémère** tagué `tag:ci-deploy`, puis se connecte en SSH avec une clé qui ne peut lancer que `deploy.sh`. Aucun port public de plus.
 
 `deploy.sh` (dans `/opt/ebay-core`) : refuse tout ce qui n'est pas un SHA de 40 caractères hexadécimaux, sauvegarde (`backup.sh`), `pull` de l'image `:<sha>`, `up -d --wait`, contrôle de `/health`, puis supprime les images ebay-core inutilisées. Si `up` ou `/health` échoue, il remet la version d'avant (ligne `EBAY_CORE_TAG` de `.env.production`) et sort en erreur : le job est rouge. Il n'affiche aucun secret.

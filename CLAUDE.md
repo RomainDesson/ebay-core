@@ -102,4 +102,13 @@ Exploitation (instance unique, stockage des tokens, sauvegardes, rotation des se
 
 ## Workflow Git
 
-Une branche par issue (`feat/pN-XX-…` ou `fix/…`), commits, push de la branche, puis une PR vers `main` dont la description contient `Closes #N` (le merge ferme l'issue). La revue commente la PR ; après une revue 🟢, merge de la PR avec `gh pr merge --merge` (merge commit, pas de squash). Le statut vit dans l'issue et son milestone : `tickets/` n'est plus mis à jour.
+Chaque merge dans `main` est une release : la CI publie l'image et la déploie sur le VPS. On regroupe donc le travail par story.
+
+- **Story** : une branche `story/<nom>` créée depuis `main`.
+- **Sous-tâche** : une branche par issue (`feat/…`, `fix/…`), créée depuis la story, et une PR **vers la story** dont la description contient `Closes #N`. La revue commente la PR ; après une revue 🟢, merge avec `gh pr merge --merge` (merge commit, pas de squash). Aucun déploiement : la CI teste seulement (elle tourne sur les PR vers `main` et vers `story/**`).
+- **La story suit `main`** : quand `main` avance, merger `main` dans la story ; jamais de rebase.
+- **Fin de story** : toutes ses sous-tâches et ses bugs faits, puis une revue complète de la story et, si possible, une recette sandbox.
+- **Release** : une seule PR `story/<nom>` → `main` ; son merge déclenche `publish` puis `deploy`.
+- **Correctif urgent** : `hotfix/…` depuis `main`, PR directe vers `main` après revue, puis merger `main` dans les stories en cours.
+
+`publish` et `deploy` ne tournent que sur un push sur `main`. Le statut vit dans l'issue et son milestone : `tickets/` n'est plus mis à jour.
