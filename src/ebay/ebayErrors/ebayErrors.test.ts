@@ -208,7 +208,7 @@ const tradingFailure = (errors: unknown) =>
   new EBayApiError(
     'Trading failure',
     'Trading failure',
-    { Errors: errors } as never,
+    { Ack: 'Failure', Errors: errors } as never,
     1001,
     {} as never,
   );
@@ -240,15 +240,104 @@ describe('fromEbayError with Trading quota errors', () => {
     expect(error.code).toBe('EBAY_RATE_LIMIT');
   });
 
-  it('should keep EBAY_API_ERROR for a Trading failure without a quota code', () => {
+  it('should map a Trading business failure to EBAY_REQUEST_REJECTED with the first error code as a number', () => {
     // Given
-    const original = tradingFailure([{ ErrorCode: '17' }]);
+    const original = tradingFailure([
+      { ErrorCode: '515', ShortMessage: 'secret-ebay-short', LongMessage: 'secret-ebay-long' },
+      { ErrorCode: '21916736' },
+    ]);
+
+    // When
+    const error = fromEbayError(original);
+
+    // Then
+    expect(error.code).toBe('EBAY_REQUEST_REJECTED');
+    expect(error.message).toBe('eBay rejected the request');
+    expect(error.details).toEqual({ ebayErrorCode: 515 });
+    expect(error.cause).toBe(original);
+  });
+
+  it('should keep EBAY_API_ERROR when the first Trading error is a SystemError', () => {
+    // Given
+    const original = tradingFailure([{ ErrorCode: '10007', ErrorClassification: 'SystemError' }]);
 
     // When
     const error = fromEbayError(original);
 
     // Then
     expect(error.code).toBe('EBAY_API_ERROR');
+  });
+});
+
+describe('fromEbayError with Trading warnings', () => {
+  const warning = {
+    ErrorCode: '10001',
+    SeverityCode: 'Warning',
+    ErrorClassification: 'RequestError',
+  };
+
+  it('should map a refused token to EBAY_AUTH_EXPIRED when a Warning comes before the Error', () => {
+    // Given
+    const original = new EBayApiError(
+      'Trading failure',
+      'Trading failure',
+      {
+        Ack: 'Failure',
+        Errors: [warning, { ErrorCode: '931', SeverityCode: 'Error' }],
+      } as never,
+      10001,
+      {} as never,
+    );
+
+    // When
+    const error = fromEbayError(original);
+
+    // Then
+    expect(error.code).toBe('EBAY_AUTH_EXPIRED');
+  });
+
+  it('should map the first Error to EBAY_REQUEST_REJECTED when a Warning comes before it', () => {
+    // Given
+    const original = tradingFailure([
+      warning,
+      { ErrorCode: '21916736', SeverityCode: 'Error', ErrorClassification: 'RequestError' },
+    ]);
+
+    // When
+    const error = fromEbayError(original);
+
+    // Then
+    expect(error.code).toBe('EBAY_REQUEST_REJECTED');
+    expect(error.details).toEqual({ ebayErrorCode: 21916736 });
+  });
+
+  it('should map to EBAY_API_ERROR when a Warning comes before an Error that is a SystemError', () => {
+    // Given
+    const original = tradingFailure([
+      warning,
+      { ErrorCode: '10007', SeverityCode: 'Error', ErrorClassification: 'SystemError' },
+    ]);
+
+    // When
+    const error = fromEbayError(original);
+
+    // Then
+    expect(error.code).toBe('EBAY_API_ERROR');
+  });
+
+  it('should let the first Error decide when a later Error is a SystemError', () => {
+    // Given
+    const original = tradingFailure([
+      { ErrorCode: '515', SeverityCode: 'Error', ErrorClassification: 'RequestError' },
+      { ErrorCode: '10007', SeverityCode: 'Error', ErrorClassification: 'SystemError' },
+    ]);
+
+    // When
+    const error = fromEbayError(original);
+
+    // Then
+    expect(error.code).toBe('EBAY_REQUEST_REJECTED');
+    expect(error.details).toEqual({ ebayErrorCode: 515 });
   });
 });
 
