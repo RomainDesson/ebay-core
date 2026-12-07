@@ -217,8 +217,7 @@ Tant que l'environnement GitHub `vps-sandbox` n'a aucun secret, le job est ignor
 
 #### Mise en place (une fois)
 
-1. **Client OAuth Tailscale** (console Tailscale > Settings > Trust credentials > OAuth client) : scope **Auth Keys : Write** seulement, tag `tag:ci-deploy`. Noter l'id et le secret (affiché une seule fois).
-2. **Politique du tailnet** (Access controls). Le tag n'atteint que le port 22 du VPS. `<ip-tailscale-du-vps>` : `tailscale ip -4` sur le VPS, à n'écrire que dans la console.
+1. **Politique du tailnet** (Access controls), en premier : le tag doit y exister avant de pouvoir être donné au client OAuth. Le tag n'atteint que le port 22 du VPS. `<ip-tailscale-du-vps>` : `tailscale ip -4` sur le VPS, à n'écrire que dans la console.
    ```jsonc
    "tagOwners": { "tag:ci-deploy": ["autogroup:admin"] },
    "hosts": { "ebay-vps": "<ip-tailscale-du-vps>" },
@@ -228,6 +227,7 @@ Tant que l'environnement GitHub `vps-sandbox` n'a aucun secret, le job est ignor
    ]
    ```
    **Une règle `"src": ["*"]` donne tout aux tags** : la politique par défaut (`*` → `*`) doit devenir `"src": ["autogroup:member"]`. Sinon le runner atteint tout le tailnet, API (8443) comprise. Vérifier dans l'onglet « Preview rules » de la console : pour `tag:ci-deploy`, seul `ebay-vps:22`.
+2. **Client OAuth Tailscale** (console Tailscale > Settings > Trust credentials > OAuth client) : scope **Auth Keys : Write** seulement, tag `tag:ci-deploy`. Noter l'id et le secret (affiché une seule fois).
 3. **Clé SSH de déploiement**, générée sur le VPS (la clé privée ne sert qu'au secret GitHub, puis est effacée) :
    ```bash
    cd ~ && ssh-keygen -t ed25519 -N '' -C ebay-core-ci-deploy -f ci-deploy
