@@ -1,0 +1,499 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { createLogSerializer } from '../../errors';
+import { makeTestLogger } from '../../logging/testLogger';
+import { END_REASONS, MAX_QUANTITY } from '../../services/listingService/schemas';
+import { httpConfig } from '../../testing/fixtures';
+import { deref, get } from '../../testing/jsonSchema';
+import { listRoutes } from '../../testing/listRoutes';
+import { createApp, PUBLIC_ROUTES } from '../app';
+import { HTTP_STATUS_BY_CODE } from '../errorStatus';
+import { buildOpenApiDocument } from '.';
+
+const SPEC_PATH = path.join(__dirname, '..', 'openapi.json');
+const METHODS = ['get', 'post', 'patch', 'put', 'delete'];
+
+const fns = <K extends string>(...names: K[]) =>
+  Object.fromEntries(names.map((name) => [name, jest.fn()])) as unknown as Record<K, jest.Mock>;
+
+/** The real Express stack, services replaced by jest.fn ports. */
+const buildStack = () =>
+  createApp({
+    services: {
+      accountService: fns(
+        'createAccount',
+        'completeAuthorization',
+        'getSellerIdentity',
+        'listAccounts',
+        'getAccount',
+        'renameAccount',
+        'reauthorizeAccount',
+        'deleteAccount',
+      ),
+      listingService: fns(
+        'listListings',
+        'getListing',
+        'updateListing',
+        'updateVariation',
+        'endListing',
+      ),
+      orderService: fns('listOrders', 'getOrder', 'shipOrder'),
+    } as unknown as Parameters<typeof createApp>[0]['services'],
+    http: httpConfig('key'),
+    logger: makeTestLogger().logger,
+    logSerializer: createLogSerializer([]),
+  });
+
+const doc = buildOpenApiDocument();
+
+type Op = { method: string; path: string; label: string; operation: unknown };
+
+const OPERATIONS: Op[] = Object.entries((doc.paths ?? {}) as Record<string, unknown>).flatMap(
+  ([route, item]) =>
+    Object.entries(item as Record<string, unknown>)
+      .filter(([method]) => METHODS.includes(method))
+      .map(([method, operation]) => ({
+        method,
+        path: route,
+        label: `${method.toUpperCase()} ${route}`,
+        operation,
+      })),
+);
+
+const find = (label: string): Op => {
+  const wanted = label.replace(/^\w+/, (method) => method.toUpperCase());
+  const found = OPERATIONS.find((op) => op.label === wanted);
+  if (!found) throw new Error(`Operation not documented: ${label}`);
+  return found;
+};
+
+const responsesOf = (op: Op): [string, unknown][] =>
+  Object.entries((get(op.operation, 'responses') ?? {}) as Record<string, unknown>);
+
+const isSuccess = (status: string) => status.startsWith('2');
+
+const errorResponses = (op: Op) => responsesOf(op).filter(([status]) => !isSuccess(status));
+
+const errorCodes = (op: Op): string[] =>
+  errorResponses(op).flatMap(([, response]) => (get(response, 'x-error-codes') as string[]) ?? []);
+
+const schemaOf = (response: unknown, mediaType = 'application/json'): unknown =>
+  deref(doc, get(response, 'content', mediaType, 'schema'));
+
+const okSchema = (label: string, mediaType = 'application/json'): unknown => {
+  const op = find(label);
+  const [, response] = responsesOf(op).find(([status]) => status === '200') ?? [];
+  return schemaOf(response, mediaType);
+};
+
+const bodySchema = (label: string): unknown =>
+  deref(doc, get(find(label).operation, 'requestBody', 'content', 'application/json', 'schema'));
+
+const parametersOf = (label: string): Record<string, unknown>[] => {
+  const op = find(label);
+  const pathLevel = get(doc, 'paths', op.path, 'parameters') ?? [];
+  const own = get(op.operation, 'parameters') ?? [];
+  return deref(doc, [...(pathLevel as unknown[]), ...(own as unknown[])]) as Record<
+    string,
+    unknown
+  >[];
+};
+
+const parameter = (label: string, name: string): Record<string, unknown> => {
+  const found = parametersOf(label).find((param) => param.name === name);
+  if (!found) throw new Error(`No parameter ${name} on ${label}`);
+  return found;
+};
+
+const isPublic = (op: Op) =>
+  PUBLIC_ROUTES.some((route) => route.method.toLowerCase() === op.method && route.path === op.path);
+
+const hasBody = (op: Op) => get(op.operation, 'requestBody') !== undefined;
+
+const props = (schema: unknown): Record<string, unknown> =>
+  (get(schema, 'properties') ?? {}) as Record<string, unknown>;
+
+const LISTINGS = 'GET /accounts/{id}/listings';
+const ORDERS = 'GET /accounts/{id}/orders';
+const PATCH_LISTING = 'PATCH /accounts/{id}/listings/{itemId}';
+const PATCH_VARIATION = 'PATCH /accounts/{id}/listings/{itemId}/variations/{sku}';
+
+class OpenApiPage {
+  readonly document = doc;
+  readonly stackRoutes = listRoutes(buildStack())
+    .filter(({ method }) => method !== 'HEAD')
+    .map(({ method, path: route }) => ({
+      method: method.toLowerCase(),
+      path: route.replace(/:(\w+)/g, '{$1}'),
+    }));
+}
+
+describe('OpenAPI document', () => {
+  describe('sync with the committed file', () => {
+    it('should equal src/http/openapi.json', () => {
+      // Given
+      const committed = JSON.parse(readFileSync(SPEC_PATH, 'utf8'));
+
+      // When
+      const built = JSON.parse(JSON.stringify(buildOpenApiDocument()));
+
+      // Then
+      if (JSON.stringify(committed) !== JSON.stringify(built)) {
+        throw new Error('src/http/openapi.json is out of date: run `npm run openapi`');
+      }
+      expect(committed).toEqual(built);
+    });
+  });
+
+  describe('header', () => {
+    it('should declare OpenAPI 3.1 and the API version', () => {
+      // Given / When
+      const info = get(doc, 'info');
+
+      // Then
+      expect(doc.openapi).toBe('3.1.0');
+      expect(get(info, 'version')).toBe('1.0.0');
+      expect(typeof get(info, 'title')).toBe('string');
+      expect((get(info, 'title') as string).length).toBeGreaterThan(0);
+    });
+
+    it('should protect everything with a bearer key by default', () => {
+      // Given / When / Then
+      expect(get(doc, 'components', 'securitySchemes', 'bearerAuth')).toEqual({
+        type: 'http',
+        scheme: 'bearer',
+      });
+      expect(doc.security).toEqual([{ bearerAuth: [] }]);
+    });
+  });
+
+  describe('routes', () => {
+    const page = new OpenApiPage();
+
+    it('should document every route of the Express app', () => {
+      // Given
+      const documented = OPERATIONS.map(({ method, path: route }) => `${method} ${route}`);
+
+      // When
+      const missing = page.stackRoutes
+        .map(({ method, path: route }) => `${method} ${route}`)
+        .filter((key) => !documented.includes(key));
+
+      // Then
+      expect(missing).toEqual([]);
+    });
+
+    it('should not document a route the Express app does not have', () => {
+      // Given
+      const served = page.stackRoutes.map(({ method, path: route }) => `${method} ${route}`);
+
+      // When
+      const unknown = OPERATIONS.map(({ method, path: route }) => `${method} ${route}`).filter(
+        (key) => !served.includes(key),
+      );
+
+      // Then
+      expect(unknown).toEqual([]);
+      expect(OPERATIONS.length).toBeGreaterThan(0);
+    });
+  });
+
+  describe('security', () => {
+    it('should open the public routes and give them no 401', () => {
+      // Given
+      const publicOps = OPERATIONS.filter(isPublic);
+
+      // When / Then
+      expect(publicOps.map((op) => op.label).sort()).toEqual([
+        'GET /auth/ebay/callback',
+        'GET /health',
+      ]);
+      for (const op of publicOps) {
+        expect(get(op.operation, 'security')).toEqual([]);
+        expect(responsesOf(op).map(([status]) => status)).not.toContain('401');
+      }
+    });
+
+    it.each(OPERATIONS.filter((op) => !isPublic(op)).map((op) => [op.label, op] as const))(
+      'should inherit the bearer key and list UNAUTHORIZED on %s',
+      (_label, op) => {
+        // Given / When / Then
+        expect(get(op.operation, 'security')).toBeUndefined();
+        const unauthorized = responsesOf(op).find(([status]) => status === '401');
+        expect(get(unauthorized?.[1], 'x-error-codes')).toContain('UNAUTHORIZED');
+      },
+    );
+  });
+
+  describe('error responses', () => {
+    const all = OPERATIONS.map((op) => [op.label, op] as const);
+
+    it.each(all)('should have a 2xx response on %s', (_label, op) => {
+      // Given / When / Then
+      expect(responsesOf(op).some(([status]) => isSuccess(status))).toBe(true);
+    });
+
+    it.each(all)('should map every listed code to its status on %s', (_label, op) => {
+      // Given
+      const responses = errorResponses(op);
+
+      // When / Then
+      expect(responses.length).toBeGreaterThan(0);
+      for (const [status, response] of responses) {
+        const codes = get(response, 'x-error-codes') as string[];
+        expect(Array.isArray(codes) && codes.length > 0).toBe(true);
+        for (const code of codes) {
+          expect(HTTP_STATUS_BY_CODE[code as keyof typeof HTTP_STATUS_BY_CODE]).toBe(
+            Number(status),
+          );
+        }
+      }
+    });
+
+    it.each(all)('should describe the JSON error envelope on %s', (_label, op) => {
+      // Given
+      const jsonErrors = errorResponses(op).filter(
+        ([, response]) => get(response, 'content', 'application/json') !== undefined,
+      );
+
+      // When / Then
+      for (const [, response] of jsonErrors) {
+        const error = props(schemaOf(response)).error;
+        expect(Object.keys(props(error)).sort()).toEqual(['code', 'details', 'message']);
+        expect(get(error, 'required')).toEqual(expect.arrayContaining(['code', 'message']));
+        expect(get(error, 'required')).not.toContain('details');
+        expect(get(props(error).code, 'enum')).toEqual(get(response, 'x-error-codes'));
+      }
+    });
+
+    it.each(all)('should list the common codes on %s', (_label, op) => {
+      // Given
+      const codes = errorCodes(op);
+
+      // When / Then
+      expect(codes).toContain('INTERNAL_ERROR');
+      if (op.label !== 'GET /health') expect(codes).toContain('RATE_LIMITED');
+      if (hasBody(op)) {
+        expect(codes).toEqual(
+          expect.arrayContaining([
+            'VALIDATION_ERROR',
+            'INVALID_JSON',
+            'PAYLOAD_TOO_LARGE',
+            'UNSUPPORTED_MEDIA_TYPE',
+          ]),
+        );
+      }
+      if (op.path.includes('{id}')) expect(codes).toContain('NOT_FOUND');
+    });
+
+    it.each([
+      [
+        'patch /accounts/{id}/listings/{itemId}',
+        ['LISTING_ENDED', 'LISTING_HAS_VARIATIONS', 'EBAY_REQUEST_REJECTED'],
+      ],
+      ['post /accounts/{id}/orders/{orderId}/shipping', ['ORDER_NOT_SHIPPABLE']],
+      ['post /accounts/{id}/reauth', ['ACCOUNT_ALREADY_CONNECTED']],
+      [
+        'get /auth/ebay/callback',
+        ['EBAY_ACCOUNT_MISMATCH', 'EBAY_ACCOUNT_ALREADY_LINKED', 'ACCOUNT_ALREADY_CONNECTED'],
+      ],
+      ...['get /accounts/{id}/me', 'get /accounts/{id}/listings', 'get /accounts/{id}/orders'].map(
+        (label) => [
+          label,
+          ['EBAY_AUTH_REQUIRED', 'EBAY_AUTH_EXPIRED', 'EBAY_API_ERROR', 'EBAY_RATE_LIMIT'],
+        ],
+      ),
+    ] as [string, string[]][])('should list its own codes on %s', (label, expected) => {
+      // Given / When
+      const codes = errorCodes(find(label));
+
+      // Then
+      expect(codes).toEqual(expect.arrayContaining(expected));
+    });
+
+    it('should answer the callback with HTML, success and errors', () => {
+      // Given
+      const op = find('get /auth/ebay/callback');
+
+      // When
+      const html = (response: unknown) => get(response, 'content', 'text/html') !== undefined;
+
+      // Then
+      expect(html(responsesOf(op).find(([status]) => status === '200')?.[1])).toBe(true);
+      for (const [, response] of errorResponses(op)) expect(html(response)).toBe(true);
+    });
+  });
+
+  describe('parameters', () => {
+    it.each(OPERATIONS.filter((op) => op.path.includes('{')).map((op) => [op.label, op] as const))(
+      'should declare every path parameter as required on %s',
+      (_label, op) => {
+        // Given
+        const names = [...op.path.matchAll(/\{(\w+)\}/g)].map((match) => match[1]);
+
+        // When / Then
+        for (const name of names) {
+          const param = parameter(op.label, name);
+          expect(param.in).toBe('path');
+          expect(param.required).toBe(true);
+        }
+      },
+    );
+
+    it('should type the path parameters', () => {
+      // Given / When
+      const id = get(parameter(PATCH_VARIATION, 'id'), 'schema');
+      const itemId = get(parameter(PATCH_VARIATION, 'itemId'), 'schema');
+      const sku = get(parameter(PATCH_VARIATION, 'sku'), 'schema');
+      const orderId = get(parameter('GET /accounts/{id}/orders/{orderId}', 'orderId'), 'schema');
+
+      // Then
+      expect(get(id, 'format')).toBe('uuid');
+      expect(get(itemId, 'pattern')).toBe('^\\d+$');
+      expect(get(orderId, 'pattern')).toBe('^\\d{2}-\\d{5}-\\d{5}$');
+      expect(get(sku, 'minLength')).toBe(1);
+      expect(get(sku, 'maxLength')).toBe(80);
+    });
+
+    it.each(['GET /accounts', LISTINGS, ORDERS])('should paginate %s', (label) => {
+      // Given / When
+      const page = parameter(label, 'page');
+      const pageSize = parameter(label, 'pageSize');
+
+      // Then
+      expect(page.in).toBe('query');
+      expect(page.required).not.toBe(true);
+      expect(get(page, 'schema')).toMatchObject({ type: 'integer', minimum: 1, default: 1 });
+      expect(pageSize.required).not.toBe(true);
+      expect(get(pageSize, 'schema')).toMatchObject({
+        type: 'integer',
+        minimum: 1,
+        maximum: 100,
+        default: 25,
+      });
+    });
+
+    it('should filter the listings by status', () => {
+      // Given / When / Then
+      expect(get(parameter(LISTINGS, 'status'), 'schema', 'enum')).toEqual(['active']);
+    });
+
+    it('should filter the orders by status and date', () => {
+      // Given
+      const since = parameter(ORDERS, 'since');
+
+      // When / Then
+      expect(get(parameter(ORDERS, 'status'), 'schema', 'enum')).toEqual(['to_ship', 'shipped']);
+      expect(get(since, 'schema', 'format')).toBe('date-time');
+      expect(JSON.stringify(since)).toContain('future');
+    });
+  });
+
+  describe('request bodies', () => {
+    it.each([PATCH_LISTING, PATCH_VARIATION])(
+      'should describe the listing update on %s',
+      (label) => {
+        // Given
+        const schema = bodySchema(label);
+
+        // When
+        const { price, quantityAvailable } = props(schema);
+
+        // Then
+        expect(get(schema, 'additionalProperties')).toBe(false);
+        expect(get(schema, 'minProperties')).toBe(1);
+        expect(get(price, 'type')).toBe('string');
+        expect(typeof get(price, 'pattern')).toBe('string');
+        expect(quantityAvailable).toMatchObject({
+          type: 'integer',
+          minimum: 0,
+          maximum: MAX_QUANTITY,
+        });
+      },
+    );
+
+    it('should describe the shipping body', () => {
+      // Given
+      const schema = bodySchema('POST /accounts/{id}/orders/{orderId}/shipping');
+
+      // When / Then
+      expect(get(schema, 'required')).toEqual(
+        expect.arrayContaining(['carrier', 'trackingNumber']),
+      );
+      expect(get(schema, 'required')).not.toContain('shippedAt');
+      expect(get(schema, 'additionalProperties')).toBe(false);
+      expect(JSON.stringify(props(schema).shippedAt)).toContain('future');
+    });
+
+    it('should describe the end-of-listing body', () => {
+      // Given
+      const schema = bodySchema('POST /accounts/{id}/listings/{itemId}/end');
+
+      // When / Then
+      expect(get(props(schema).reason, 'enum')).toEqual([...END_REASONS]);
+    });
+
+    it.each(['POST /accounts', 'PATCH /accounts/{id}'])('should require a label on %s', (label) => {
+      // Given
+      const schema = bodySchema(label);
+
+      // When / Then
+      expect(get(schema, 'required')).toContain('label');
+      expect(props(schema).label).toMatchObject({ type: 'string', minLength: 1, maxLength: 100 });
+    });
+  });
+
+  describe('responses', () => {
+    it('should expose the shipping address on the order detail only', () => {
+      // Given
+      const detail = okSchema('GET /accounts/{id}/orders/{orderId}');
+      const list = okSchema(ORDERS);
+
+      // When
+      const listItem = get(props(list).items, 'items');
+
+      // Then
+      expect(props(detail)).toHaveProperty('shipTo');
+      expect(props(listItem)).not.toHaveProperty('shipTo');
+    });
+
+    it('should list the accounts without tokens nor scopes', () => {
+      // Given
+      const item = get(props(okSchema('GET /accounts')).items, 'items');
+
+      // When
+      const fields = Object.keys(props(item));
+
+      // Then
+      expect(get(props(item).createdAt, 'format')).toBe('date-time');
+      expect(fields.filter((name) => /token|scope/i.test(name))).toEqual([]);
+    });
+
+    it('should expose the variations on the listing detail only', () => {
+      // Given
+      const detail = okSchema('GET /accounts/{id}/listings/{itemId}');
+      const listItem = get(props(okSchema(LISTINGS)).items, 'items');
+
+      // When / Then
+      expect(props(detail)).toHaveProperty('variations');
+      expect(props(listItem)).not.toHaveProperty('variations');
+    });
+
+    it.each(['GET /accounts', LISTINGS, ORDERS])('should wrap %s in a page', (label) => {
+      // Given / When
+      const fields = Object.keys(props(okSchema(label)));
+
+      // Then
+      expect(fields).toEqual(expect.arrayContaining(['items', 'page', 'pageSize', 'total']));
+    });
+
+    it('should answer the deletion and the health probe', () => {
+      // Given / When / Then
+      expect(Object.keys(props(okSchema('DELETE /accounts/{id}'))).sort()).toEqual([
+        'deleted',
+        'id',
+      ]);
+      expect(Object.keys(props(okSchema('GET /health')))).toEqual(['status']);
+    });
+  });
+});

@@ -1,42 +1,8 @@
+import type { Listing, ListingDetails, ListingVariation } from '../../contract';
 import { AppError } from '../../errors';
 import { decimalAmount, type EbayApiClient, invalidResponse, required } from '../ebayApi';
 import { isTradingQuotaError, tradingErrorCode } from '../ebayErrors';
 import { listingUrl } from '../tradingSites';
-
-/** A listing of the seller, in the gateway's own format. */
-export interface Listing {
-  id: string;
-  title: string;
-  /** Decimal string with two decimals ("12.50"), never a float. */
-  price: { amount: string; currency: string };
-  /** Quantity still available for sale: listed quantity minus quantity sold. */
-  quantityAvailable: number;
-  /** Quantity already sold on this listing. */
-  quantitySold: number;
-  /** Listing page on the account's marketplace. */
-  url: string;
-  /** Gallery photo; null when the listing has none (eBay's stock image is dropped). */
-  imageUrl: string | null;
-  status: 'ACTIVE' | 'ENDED';
-  /** Multi-variation listing: lowest variation price, quantities summed over the variations. */
-  hasVariations: boolean;
-}
-
-/** One variation of a multi-variation listing (detail only). */
-export interface ListingVariation {
-  /** null when the seller created the variation without SKU: it cannot be changed then. */
-  sku: string | null;
-  /** Variation specifics, e.g. { Size: 'M', Color: 'Blue' }. */
-  attributes: Record<string, string>;
-  price: Listing['price'];
-  quantityAvailable: number;
-  quantitySold: number;
-}
-
-/** A listing with its variations (empty for a single-variation listing). */
-export interface ListingDetails extends Listing {
-  variations: ListingVariation[];
-}
 
 export interface ListingPagination {
   page: number;

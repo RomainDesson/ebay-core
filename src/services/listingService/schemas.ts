@@ -3,7 +3,7 @@ import { paginationSchema } from '../pagination';
 
 /** Only active listings for now; other statuses can be added without breaking the format. */
 export const listListingsQuerySchema = paginationSchema.extend({
-  status: z.literal('active').default('active'),
+  status: z.enum(['active']).default('active').describe('Only active listings for now'),
 });
 
 /** eBay item ids are digits only; anything else is NOT_FOUND without calling eBay. */
@@ -18,6 +18,11 @@ export const MAX_PRICE = 1_000_000;
 /** Upper bound of the quantity available: guards against typos (e.g. an extra zero). */
 export const MAX_QUANTITY = 100_000;
 
+// The three price rules above as one JSON Schema pattern (leading zeros accepted, as Number()
+// reads them); contractParity.test.ts checks it gives zod's verdict.
+const PRICE_PATTERN =
+  '^(?:0*(?:1000000(?:\\.0{1,2})?|[1-9]\\d{0,5}(?:\\.\\d{1,2})?)|0+\\.(?:[1-9]\\d?|0[1-9]))$';
+
 /**
  * A listing change, at least one field: `price`, a decimal string with at most 2 decimals in
  * ]0, MAX_PRICE]; `quantityAvailable`, an integer in [0, MAX_QUANTITY] (sales excluded, as read).
@@ -29,13 +34,22 @@ export const updateListingSchema = z
       .regex(/^\d+(\.\d{1,2})?$/)
       .refine((price) => Number(price) > 0, 'price must be above 0')
       .refine((price) => Number(price) <= MAX_PRICE, `price must be at most ${MAX_PRICE}`)
+      .meta({ pattern: PRICE_PATTERN })
+      .describe(`Decimal string, at most 2 decimals, above 0 and at most ${MAX_PRICE}`)
       .optional(),
-    quantityAvailable: z.int().min(0).max(MAX_QUANTITY).optional(),
+    quantityAvailable: z
+      .int()
+      .min(0)
+      .max(MAX_QUANTITY)
+      .describe('Quantity still available for sale, sales excluded')
+      .optional(),
   })
   .refine(
     (revision) => revision.price !== undefined || revision.quantityAvailable !== undefined,
     'price or quantityAvailable is required',
-  );
+  )
+  .meta({ minProperties: 1 })
+  .describe("At least one of price and quantityAvailable, in the listing's currency");
 
 /** Why a listing is ended early; translated to Trading's EndingReason. */
 export const END_REASONS = [
@@ -47,5 +61,5 @@ export const END_REASONS = [
 
 /** Ending a listing: an optional reason, NOT_AVAILABLE by default. */
 export const endListingSchema = z.strictObject({
-  reason: z.enum(END_REASONS).default('NOT_AVAILABLE'),
+  reason: z.enum(END_REASONS).default('NOT_AVAILABLE').describe('Why the listing is ended early'),
 });

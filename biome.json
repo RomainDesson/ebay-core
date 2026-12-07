@@ -2,7 +2,15 @@
   "$schema": "https://biomejs.dev/schemas/2.6.9/schema.json",
   "vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
   "files": {
-    "includes": ["src/**", "scripts/**", "*.json", "*.js", "!src/routes/api.js", "!src/generated"]
+    "includes": [
+      "src/**",
+      "scripts/**",
+      "*.json",
+      "*.js",
+      "!src/routes/api.js",
+      "!src/generated",
+      "!src/http/openapi.json"
+    ]
   },
   "formatter": {
     "enabled": true,
