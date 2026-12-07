@@ -16,6 +16,7 @@ Dans les exemples, toutes les valeurs sont fictives : `https://gateway.example` 
 - [Erreurs](#erreurs)
 - [Relances et sûreté des écritures](#relances-et-sûreté-des-écritures)
 - [Cycle de vie d'un compte](#cycle-de-vie-dun-compte)
+- [Compatibilité](#compatibilité)
 - [Routes](#routes)
 
 ## Accès réseau
@@ -239,6 +240,15 @@ Si une version de la gateway ajoute un scope, les comptes existants ne l'ont pas
 ### Suppression
 
 `DELETE /accounts/:id` supprime le compte et ses tokens. Irréversible : il faudra recréer et reconnecter le compte.
+
+## Compatibilité
+
+Règles pour qu'un client survive aux évolutions de la gateway :
+
+- **Champs inconnus** : ignorer tout champ de réponse que le client ne connaît pas. La gateway peut en ajouter sans prévenir.
+- **Codes d'erreur inconnus** : traiter un `code` inconnu comme une erreur générique, selon son status HTTP (429 : attendre puis relancer ; autre 4xx : ne pas relancer ; 5xx sur une écriture : relire d’abord).
+- **Version** : la version de l'API est `info.version` dans [openapi.json](openapi.json), en semver. Un changement cassant fait monter la version majeure. Politique détaillée : [CHANGELOG.md](../../CHANGELOG.md).
+- **Validation** : la gateway revalide toujours toutes les entrées, avant tout appel eBay. Un client qui valide moins strictement reçoit `400 VALIDATION_ERROR` avec `details.issues`, jamais une écriture fausse.
 
 ## Routes
 
