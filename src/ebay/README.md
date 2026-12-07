@@ -1,0 +1,49 @@
+# ebay/
+
+Adaptateur sortant vers eBay. C'est le seul endroit qui parle à eBay (`ebay-api`, `axios`).
+
+Vue d'ensemble : [ARCHITECTURE.md](../../ARCHITECTURE.md) (refresh, verrou et OAuth y sont schématisés).
+
+## Rôle
+
+- **`withAccount(accountId, call, options)`** ([ebayClient](ebayClient/index.ts)) : seul point d'entrée pour un compte. Charge le compte, contrôle statut et scopes, lit les tokens, rafraîchit, appelle eBay, traduit les erreurs.
+- **`EbayGateway`** ([ebayGateway](ebayGateway/index.ts)) : les opérations utilisées par les services (identité, annonces, commandes). Rend des types maison, jamais le JSON eBay.
+- **`EbayOAuthClient`** ([ebayOAuth](ebayOAuth/index.ts)) : URL de consentement, échange du code, identité du vendeur au moment de la connexion.
+- **Traduction des erreurs** ([ebayErrors](ebayErrors/index.ts)) : `fromEbayError` (seule traduction eBay → `AppError`), `redactEbayError` (expurgeur de logs).
+- **Mapping** : [ebayListings](ebayListings/index.ts) (Trading API) et [ebayOrders](ebayOrders/index.ts) (Sell Fulfillment).
+
+## Imports
+
+| Peut importer                                                       | Ne doit pas importer                                          |
+| ------------------------------------------------------------------- | ------------------------------------------------------------- |
+| `ebay-api`, `axios` (réservés à cette couche)                       | `http/`, `services/`                                          |
+| `store/` : interfaces `TokenStore`, `AccountStore` et leurs erreurs | les implémentations `store/prisma*`, `src/generated/`, Prisma |
+| `errors/`, `config/` (type `EbayConfig`)                            | `pino`                                                        |
+
+Vérifié par `architecture.test.ts` : « should not import src/http, src/services nor Prisma from src/ebay », « should not import the Prisma stores from src/services nor src/ebay », « should import ebay-api and axios only from src/ebay ».
+
+## Fichiers clés
+
+| Fichier                                        | Rôle                                                                             |
+| ---------------------------------------------- | -------------------------------------------------------------------------------- |
+| [ebayClient/index.ts](ebayClient/index.ts)     | `withAccount`, refresh, verrou par compte, rejeu après 401                       |
+| [ebayGateway/index.ts](ebayGateway/index.ts)   | Opérations par compte, lecture avant écriture, relecture après                   |
+| [ebayErrors/index.ts](ebayErrors/index.ts)     | `fromEbayError`, `isInvalidGrant`, codes Trading, `redactEbayError`              |
+| [ebayApi.ts](ebayApi.ts)                       | Création du client `ebay-api`, `required`, `decimalAmount`, `parseTokenResponse` |
+| [scopes.ts](scopes.ts)                         | `EBAY_SCOPES`, liste unique des scopes demandés                                  |
+| [tradingSites/index.ts](tradingSites/index.ts) | Site Trading et domaine par marketplace (`EBAY_FR` seulement), URL d'annonce     |
+| [index.ts](index.ts)                           | Ce qui sort de la couche                                                         |
+
+## Pièges
+
+- **Tout appel eBay passe par `withAccount`.** Seule exception : `EbayOAuthClient`, qui n'a pas encore de compte connecté.
+- **Une écriture se déclare** : `withAccount(id, call, { write: true })`. Sur un 401, le refresh forcé a lieu mais l'appel n'est pas rejoué : `EBAY_AUTH_EXPIRED` remonte. Pas de rejeu non plus après un timeout ou un 5xx.
+- **Un scope requis se déclare** : `{ requiredScopes: [...] }`. Scope absent → `EBAY_AUTH_REQUIRED` avant toute lecture de token et tout appel eBay, sans changer le statut du compte.
+- **Les fonctions de mapping laissent remonter l'erreur brute** : `withAccount` la traduit. Exception : une décision métier (code Trading 17 → `NOT_FOUND`, 404 sur une commande → `NOT_FOUND`).
+- **Trading répond HTTP 200 + `Ack: Failure`** pour beaucoup d'erreurs. Les décisions (token refusé, 17, 1047, `SystemError`, refus métier en 422) lisent la première entrée qui n'est pas un `Warning` (`tradingErrorCode`). Seul le quota (518, 218050) parcourt toutes les entrées, et il gagne sur le code 17.
+- **Appartenance** : Trading et Fulfillment nomment le vendeur par son pseudo, pas par `ebayUserId`. On compare (casse ignorée) au `username` relu en direct dans le même `withAccount`.
+- **Données eBay validées à la lecture** : champ obligatoire absent → `EBAY_API_ERROR` (helper `required`). Montants par manipulation de chaîne (`decimalAmount`), jamais de flottant.
+- **Rien ne sort brut** : types eBay et messages d'eBay restent ici. `EBAY_REQUEST_REJECTED` ne porte que le code numérique, jamais le message d'eBay.
+- **Les logs `ebay-api`** (`DEBUG=ebay:*`) contiennent le détail des requêtes : refusés en production par `config/`.
+- **`autoRefreshToken: false`** : la lib ne rafraîchit jamais seule, tout passe par le verrou.
+- **Tests** : injecter une fausse couche HTTP (`EbayHttpRequest`, `get`, `postForm`… en `jest.fn`) dans `createEbayClientFactory` / `createEbayOAuthClient`. Les erreurs simulées sont de vraies `AxiosError`.
