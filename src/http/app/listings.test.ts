@@ -50,6 +50,7 @@ const listing = (n: number) => ({
   url: `https://www.sandbox.ebay.fr/itm/11055321234${n}`,
   imageUrl: `https://i.ebayimg.com/lamp${n}.jpg`,
   status: 'ACTIVE',
+  hasVariations: false,
 });
 
 const tradingResponse = (itemCount: number, total = itemCount) => {
@@ -58,6 +59,43 @@ const tradingResponse = (itemCount: number, total = itemCount) => {
     itemCount > 0 ? `<ItemArray>${items}</ItemArray>` : ''
   }<PaginationResult><TotalNumberOfEntries>${total}</TotalNumberOfEntries></PaginationResult></ActiveList></GetMyeBaySellingResponse>`;
 };
+
+type VariationSpec = { price: string; quantity: number; sold: number; size?: string };
+
+/** The Variations block of a multi-variation item (currency EUR). */
+const variationsXml = (variations: VariationSpec[]) =>
+  `<Variations>${variations
+    .map(
+      (v, i) =>
+        `<Variation><SKU>TS-${i}</SKU><StartPrice currencyID="EUR">${v.price}</StartPrice><Quantity>${v.quantity}</Quantity><SellingStatus><QuantitySold>${v.sold}</QuantitySold></SellingStatus><VariationSpecifics><NameValueList><Name>Size</Name><Value>${v.size ?? `S${i}`}</Value></NameValueList></VariationSpecifics></Variation>`,
+    )
+    .join('')}</Variations>`;
+
+const DEFAULT_VARIATIONS: VariationSpec[] = [
+  { price: '12', quantity: 4, sold: 1 },
+  { price: '9.90', quantity: 5, sold: 2 },
+  { price: '10.5', quantity: 3, sold: 0 },
+];
+
+/** A list item with variations: no item-level price, an item-level quantity to ignore. */
+const variationItemXml = (n: number, variations = DEFAULT_VARIATIONS) => `<Item>
+  <ItemID>11055321234${n}</ItemID><Title>Lamp ${n}</Title>
+  <Quantity>99</Quantity>
+  <SellingStatus><QuantitySold>77</QuantitySold></SellingStatus>
+  <ListingDetails><ViewItemURL>https://www.ebay.fr/itm/11055321234${n}</ViewItemURL></ListingDetails>
+  <PictureDetails><GalleryURL>https://i.ebayimg.com/lamp${n}.jpg</GalleryURL></PictureDetails>
+  ${variationsXml(variations)}
+</Item>`;
+
+const tradingResponseOf = (itemsXml: string, total: number) =>
+  `<?xml version="1.0" encoding="UTF-8"?><GetMyeBaySellingResponse xmlns="urn:ebay:apis:eBLBaseComponents"><Ack>Success</Ack><ActiveList><ItemArray>${itemsXml}</ItemArray><PaginationResult><TotalNumberOfEntries>${total}</TotalNumberOfEntries></PaginationResult></ActiveList></GetMyeBaySellingResponse>`;
+
+/** GetItem answer for a variation listing: item-level price and quantities are to be ignored. */
+const getVariationItemResponse = (options: { seller?: string; status?: string } = {}) =>
+  getItemResponse(options)
+    .replace('<Quantity>3</Quantity>', '<Quantity>99</Quantity>')
+    .replace('<QuantitySold>1</QuantitySold>', '<QuantitySold>77</QuantitySold>')
+    .replace('</Item>', `${variationsXml(DEFAULT_VARIATIONS)}</Item>`);
 
 const ITEM_ID = '110553212345';
 
@@ -163,6 +201,11 @@ class ListingsPage {
   /** eBay answers GetMyeBaySelling with one listing, after `change` rewrote its XML. */
   ebayAnswersOneListing(change: (xml: string) => string) {
     this.ebayRequest.post.mockResolvedValue({ data: change(tradingResponse(1)) });
+  }
+
+  /** eBay answers with the raw `<Item>` XML fragments. */
+  ebayAnswersItems(itemsXml: string, total: number) {
+    this.ebayRequest.post.mockResolvedValue({ data: tradingResponseOf(itemsXml, total) });
   }
 
   get(query = '', id = ACCOUNT_ID) {
@@ -403,6 +446,62 @@ describe('GET /accounts/:id/listings', () => {
       // Then
       expect(res.status).toBe(502);
       expect(res.body.error.code).toBe('EBAY_API_ERROR');
+    });
+  });
+
+  describe('listings with variations', () => {
+    it('should answer 200 with the lowest variation price and summed quantities', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersItems(variationItemXml(1), 1);
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.items).toEqual([
+        {
+          ...listing(1),
+          price: { amount: '9.90', currency: 'EUR' },
+          quantityAvailable: 9,
+          quantitySold: 3,
+          hasVariations: true,
+        },
+      ]);
+    });
+
+    it('should answer 200 with both a variation listing and a normal one on the same page', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersItems(`${variationItemXml(1)}${itemXml(2)}`, 2);
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.items).toHaveLength(2);
+      expect(res.body.items[0]).toMatchObject({ id: '110553212341', hasVariations: true });
+      expect(res.body.items[1]).toEqual(listing(2));
+    });
+
+    it('should handle a single Variation like several', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersItems(variationItemXml(1, [{ price: '7.25', quantity: 6, sold: 2 }]), 1);
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.items[0]).toMatchObject({
+        price: { amount: '7.25', currency: 'EUR' },
+        quantityAvailable: 4,
+        quantitySold: 2,
+        hasVariations: true,
+      });
     });
   });
 
@@ -663,6 +762,7 @@ describe('GET /accounts/:id/listings/:itemId', () => {
         url: `https://www.sandbox.ebay.fr/itm/${ITEM_ID}`,
         imageUrl: 'https://i.ebayimg.com/lamp.jpg',
         status: 'ACTIVE',
+        hasVariations: false,
       });
       expect(res.body).not.toHaveProperty('quantity');
     });
@@ -755,6 +855,27 @@ describe('GET /accounts/:id/listings/:itemId', () => {
       // Then
       expect(res.status).toBe(502);
       expect(res.body.error.code).toBe('EBAY_API_ERROR');
+    });
+  });
+
+  describe('listing with variations', () => {
+    it('should answer 200 with the lowest variation price and summed quantities', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersItem(getVariationItemResponse());
+
+      // When
+      const res = await page.getItem();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({
+        id: ITEM_ID,
+        price: { amount: '9.90', currency: 'EUR' },
+        quantityAvailable: 9,
+        quantitySold: 3,
+        hasVariations: true,
+      });
     });
   });
 
@@ -857,6 +978,7 @@ describe('PATCH /accounts/:id/listings/:itemId', () => {
         url: `https://www.sandbox.ebay.fr/itm/${ITEM_ID}`,
         imageUrl: 'https://i.ebayimg.com/lamp.jpg',
         status: 'ACTIVE',
+        hasVariations: false,
       });
       expect(res.body).not.toHaveProperty('quantity');
     });
@@ -1039,6 +1161,33 @@ describe('PATCH /accounts/:id/listings/:itemId', () => {
       expect(res.body.error.code).toBe('LISTING_ENDED');
       expect(page.tradingBodies('ReviseInventoryStatus')).toHaveLength(0);
     });
+    it('should answer 409 LISTING_HAS_VARIATIONS, without writing, when the listing has variations', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersRevision({ reads: [getVariationItemResponse()] });
+
+      // When
+      const res = await page.patchItem();
+
+      // Then
+      expect(res.status).toBe(409);
+      expect(res.body.error.code).toBe('LISTING_HAS_VARIATIONS');
+      expect(page.tradingBodies('ReviseInventoryStatus')).toHaveLength(0);
+    });
+
+    it('should answer 409 LISTING_ENDED when an ended listing has variations', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersRevision({ reads: [getVariationItemResponse({ status: 'Ended' })] });
+
+      // When
+      const res = await page.patchItem();
+
+      // Then
+      expect(res.status).toBe(409);
+      expect(res.body.error.code).toBe('LISTING_ENDED');
+      expect(page.tradingBodies('ReviseInventoryStatus')).toHaveLength(0);
+    });
   });
 
   describe('write replay rule', () => {
@@ -1204,6 +1353,7 @@ describe('POST /accounts/:id/listings/:itemId/end', () => {
         url: `https://www.sandbox.ebay.fr/itm/${ITEM_ID}`,
         imageUrl: 'https://i.ebayimg.com/lamp.jpg',
         status: 'ENDED',
+        hasVariations: false,
       });
     });
 
@@ -1255,6 +1405,36 @@ describe('POST /accounts/:id/listings/:itemId/end', () => {
       const bodies = page.tradingBodies('EndFixedPriceItem');
       expect(bodies).toHaveLength(1);
       expect(bodies[0]).toMatch(new RegExp(`<EndingReason>\\s*${endingReason}\\s*</EndingReason>`));
+    });
+  });
+
+  describe('listing with variations', () => {
+    it('should answer 409 LISTING_HAS_VARIATIONS, without ending, when the listing is active', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersEnding({ reads: [getVariationItemResponse()] });
+
+      // When
+      const res = await page.endItem({});
+
+      // Then
+      expect(res.status).toBe(409);
+      expect(res.body.error.code).toBe('LISTING_HAS_VARIATIONS');
+      expect(page.tradingBodies('EndFixedPriceItem')).toHaveLength(0);
+    });
+
+    it('should answer 200 as is, without ending, when the listing is already ended', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersEnding({ reads: [getVariationItemResponse({ status: 'Ended' })] });
+
+      // When
+      const res = await page.endItem({});
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ status: 'ENDED', hasVariations: true });
+      expect(page.tradingBodies('EndFixedPriceItem')).toHaveLength(0);
     });
   });
 

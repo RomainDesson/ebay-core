@@ -88,7 +88,7 @@ curl http://localhost:3000/accounts -H "Authorization: Bearer $GATEWAY_API_KEY"
 | `POST /accounts/:id/orders/:orderId/shipping` | Déclare l'expédition de toute la commande (toutes les lignes pas encore expédiées) : `{ "carrier": "COLISSIMO", "trackingNumber": "6A12345678901", "shippedAt"?: "2026-12-05T10:00:00Z" }`. `carrier` est le code transporteur eBay. Répond 200 avec la commande relue, sans adresse. Commande déjà expédiée ou annulée → `409 ORDER_NOT_SHIPPABLE`. Jamais rejouée par la gateway : un second appel créerait un second envoi chez eBay, relire la commande avant de relancer |
 | `GET /auth/ebay/callback` | Retour d'eBay après connexion (publique, ouverte par le navigateur) |
 
-Une annonce (`Listing`) : `id`, `title`, `price` (`{ amount, currency }`, montant en chaîne), `quantityAvailable` (quantité encore en vente : quantité mise en vente moins quantité vendue), `quantitySold` (quantité déjà vendue), `url`, `imageUrl` (ou `null`), `status` (`ACTIVE` ou `ENDED` ; la liste ne renvoie que des `ACTIVE`). Dans une commande, `items[].quantity` est la quantité **achetée** sur la ligne, et `items[].lineTotal` le total de la ligne.
+Une annonce (`Listing`) : `id`, `title`, `price` (`{ amount, currency }`, montant en chaîne), `quantityAvailable` (quantité encore en vente : quantité mise en vente moins quantité vendue), `quantitySold` (quantité déjà vendue), `url`, `imageUrl` (ou `null`), `status` (`ACTIVE` ou `ENDED` ; la liste ne renvoie que des `ACTIVE`), `hasVariations` (annonce à variations : prix le plus bas, quantités additionnées). Dans une commande, `items[].quantity` est la quantité **achetée** sur la ligne, et `items[].lineTotal` le total de la ligne.
 
 Erreurs au format `{ "error": { "code", "message", "details"? } }`. Si eBay refuse une écriture dans l'état actuel de la ressource (HTTP 409 chez eBay, ex. commande déjà expédiée entre la lecture et l'écriture), la gateway répond `409 EBAY_CONFLICT` : relire la ressource plutôt que relancer.
 
@@ -101,7 +101,7 @@ curl -s "$GW/accounts/$A/listings?page=1&pageSize=25" -H "Authorization: Bearer 
 ```
 
 ```json
-{"items":[{"id":"123456789012","title":"T-shirt blanc","price":{"amount":"12.00","currency":"USD"},"quantityAvailable":10,"quantitySold":0,"url":"https://www.sandbox.ebay.fr/itm/123456789012","imageUrl":null,"status":"ACTIVE"}],"page":1,"pageSize":25,"total":1}
+{"items":[{"id":"123456789012","title":"T-shirt blanc","price":{"amount":"12.00","currency":"USD"},"quantityAvailable":10,"quantitySold":0,"url":"https://www.sandbox.ebay.fr/itm/123456789012","imageUrl":null,"status":"ACTIVE","hasVariations":false}],"page":1,"pageSize":25,"total":1}
 ```
 
 Les montants sont en chaîne, toujours à deux décimales (`12.00`, `13.50`). `url` est la page de l'annonce sur le marketplace du compte (`https://www.ebay.fr/itm/<itemId>`, `www.sandbox.ebay.fr` en sandbox) ; `imageUrl` vaut `null` quand l'annonce n'a pas de photo. Même règle pour la liste et le détail. `GET $GW/accounts/$A/listings/<itemId>` rend un seul `Listing`, au même format, `ACTIVE` ou `ENDED`.
@@ -114,10 +114,10 @@ curl -s -X PATCH "$GW/accounts/$A/listings/123456789012" -H "Authorization: Bear
 ```
 
 ```json
-{"id":"123456789012","title":"T-shirt blanc","price":{"amount":"13.50","currency":"USD"},"quantityAvailable":7,"quantitySold":0,"url":"https://www.sandbox.ebay.fr/itm/123456789012","imageUrl":null,"status":"ACTIVE"}
+{"id":"123456789012","title":"T-shirt blanc","price":{"amount":"13.50","currency":"USD"},"quantityAvailable":7,"quantitySold":0,"url":"https://www.sandbox.ebay.fr/itm/123456789012","imageUrl":null,"status":"ACTIVE","hasVariations":false}
 ```
 
-Quantité 0 : si le vendeur a activé l'option de rupture de stock d'eBay, l'annonce reste `ACTIVE` à 0 ; sinon eBay refuse et la gateway répond `502` (#70). Annonces à variations : liste et modification non gérées (#69). Annonces à prix fixe seulement : les enchères ne sont pas gérées.
+Quantité 0 : si le vendeur a activé l'option de rupture de stock d'eBay, l'annonce reste `ACTIVE` à 0 ; sinon eBay refuse et la gateway répond `502` (#70). Annonces à variations (`hasVariations: true`) : la liste et le détail donnent le prix de la variation la moins chère et les quantités additionnées sur toutes les variations ; `PATCH` et fin d'annonce répondent `409 LISTING_HAS_VARIATIONS` pour une annonce active, sans écriture (modification par variation à venir, #69). Annonces à prix fixe seulement : les enchères ne sont pas gérées.
 
 Limite du sandbox : un vendeur inscrit dans l'UE ne peut rien mettre en vente tant qu'il n'a pas déclaré s'il est particulier ou professionnel (erreur Trading 21532), et l'interface sandbox ne permet pas toujours de le faire. Pour une recette, un vendeur sandbox inscrit aux États-Unis évite ce blocage (prendre l'identifiant complet, préfixe `TESTUSER_` compris).
 
@@ -129,7 +129,7 @@ curl -s -X POST "$GW/accounts/$A/listings/123456789013/end" -H "Authorization: B
 ```
 
 ```json
-{"id":"123456789013","title":"T-shirt noir","price":{"amount":"9.00","currency":"USD"},"quantityAvailable":3,"quantitySold":0,"url":"https://www.sandbox.ebay.fr/itm/123456789013","imageUrl":null,"status":"ENDED"}
+{"id":"123456789013","title":"T-shirt noir","price":{"amount":"9.00","currency":"USD"},"quantityAvailable":3,"quantitySold":0,"url":"https://www.sandbox.ebay.fr/itm/123456789013","imageUrl":null,"status":"ENDED","hasVariations":false}
 ```
 
 **Commandes** (`status` : `to_ship` ou `shipped` ; `since` : ISO 8601, pas dans le futur) :

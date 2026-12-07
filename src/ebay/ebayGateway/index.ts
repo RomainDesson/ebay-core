@@ -80,6 +80,13 @@ const usernameOf = (user: EbayUser): string => {
 const sellerUsernameOf = (client: EbayApiClient) => async () =>
   usernameOf(await fetchEbayUser(client));
 
+/** Writes need a variation's SKU, not handled yet (#69): refused before any eBay write. */
+const refuseVariations = (listing: Listing): void => {
+  if (listing.hasVariations) {
+    throw new AppError('LISTING_HAS_VARIATIONS', 'Listings with variations cannot be changed yet');
+  }
+};
+
 export function createEbayGateway({ clients }: EbayGatewayDependencies): EbayGateway {
   const getListing = (accountId: string, itemId: string) =>
     clients.withAccount(
@@ -113,6 +120,7 @@ export function createEbayGateway({ clients }: EbayGatewayDependencies): EbayGat
       if (listing.status === 'ENDED') {
         throw new AppError('LISTING_ENDED', 'The listing has ended and cannot be changed');
       }
+      refuseVariations(listing);
       await clients.withAccount(
         accountId,
         (client) => reviseInventoryStatus(client, itemId, revision),
@@ -129,6 +137,7 @@ export function createEbayGateway({ clients }: EbayGatewayDependencies): EbayGat
       const listing = await getListing(accountId, itemId);
       // Already ended: nothing to write, so a client may safely send it again.
       if (listing.status === 'ENDED') return listing;
+      refuseVariations(listing);
       await clients.withAccount(accountId, (client) => endFixedPriceItem(client, itemId, reason), {
         requiredScopes: [INVENTORY_SCOPE],
         write: true,

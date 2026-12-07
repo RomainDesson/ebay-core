@@ -13,6 +13,7 @@ const LISTING: Listing = {
   url: 'https://www.ebay.fr/itm/110553212345',
   imageUrl: null,
   status: 'ACTIVE',
+  hasVariations: false,
 };
 
 const setup = () => {
