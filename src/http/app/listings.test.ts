@@ -1492,18 +1492,27 @@ describe('POST /accounts/:id/listings/:itemId/end', () => {
   });
 
   describe('listing with variations', () => {
-    it('should answer 409 LISTING_HAS_VARIATIONS, without ending, when the listing is active', async () => {
+    it('should answer 200 with the ENDED listing after a single EndFixedPriceItem, when the listing is active', async () => {
       // Given
       const page = new ListingsPage();
-      page.ebayAnswersEnding({ reads: [getVariationItemResponse()] });
+      page.ebayAnswersEnding({
+        reads: [getVariationItemResponse(), getVariationItemResponse({ status: 'Ended' })],
+      });
 
       // When
       const res = await page.endItem({});
 
       // Then
-      expect(res.status).toBe(409);
-      expect(res.body.error.code).toBe('LISTING_HAS_VARIATIONS');
-      expect(page.tradingBodies('EndFixedPriceItem')).toHaveLength(0);
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({
+        id: ITEM_ID,
+        price: { amount: '9.90', currency: 'EUR' },
+        quantityAvailable: 9,
+        quantitySold: 3,
+        status: 'ENDED',
+        hasVariations: true,
+      });
+      expect(page.tradingBodies('EndFixedPriceItem')).toHaveLength(1);
     });
 
     it('should answer 200 as is, without ending, when the listing is already ended', async () => {
