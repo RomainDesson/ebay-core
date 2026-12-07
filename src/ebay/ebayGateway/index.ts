@@ -7,6 +7,7 @@ import {
   fetchActiveListings,
   fetchListing,
   type Listing,
+  type ListingDetails,
   type ListingPagination,
   type ListingRevision,
   reviseInventoryStatus,
@@ -24,7 +25,7 @@ import {
 } from '../ebayOrders';
 import { FULFILLMENT_SCOPE, INVENTORY_READ_SCOPE, INVENTORY_SCOPE } from '../scopes';
 
-export type { Listing } from '../ebayListings';
+export type { Listing, ListingDetails, ListingVariation } from '../ebayListings';
 export type { Order, OrderDetails, OrderQuery, Shipment } from '../ebayOrders';
 
 /** Identity of the seller behind an account, in the gateway's own format. */
@@ -44,18 +45,32 @@ export interface EbayGateway {
     accountId: string,
     pagination: ListingPagination,
   ): Promise<{ items: Listing[]; total: number }>;
-  /** A listing of the account's seller; NOT_FOUND when unknown or another seller's. */
-  getListing(accountId: string, itemId: string): Promise<Listing>;
+  /** A listing of the account's seller, with its variations; NOT_FOUND when unknown or another seller's. */
+  getListing(accountId: string, itemId: string): Promise<ListingDetails>;
   /**
    * Changes a listing of the account's seller, then reads it again. Ownership is checked first
    * (NOT_FOUND), an ended listing is LISTING_ENDED; the write itself is never replayed.
    */
-  reviseListing(accountId: string, itemId: string, revision: ListingRevision): Promise<Listing>;
+  reviseListing(
+    accountId: string,
+    itemId: string,
+    revision: ListingRevision,
+  ): Promise<ListingDetails>;
+  /**
+   * Changes one variation (by SKU) of a listing of the account's seller, then reads it again:
+   * same checks as reviseListing, an unknown SKU is NOT_FOUND; never replayed.
+   */
+  reviseVariation(
+    accountId: string,
+    itemId: string,
+    sku: string,
+    revision: ListingRevision,
+  ): Promise<ListingDetails>;
   /**
    * Ends a listing of the account's seller, then reads it again. Ownership is checked first
    * (NOT_FOUND); an already ended listing is returned as is, without any write.
    */
-  endListing(accountId: string, itemId: string, reason: EndReason): Promise<Listing>;
+  endListing(accountId: string, itemId: string, reason: EndReason): Promise<ListingDetails>;
   /** Orders of the account's seller, one page; EBAY_AUTH_REQUIRED without sell.fulfillment. */
   listOrders(accountId: string, query: OrderQuery): Promise<{ items: Order[]; total: number }>;
   /** An order of the account's seller, with its shipping address; NOT_FOUND when unknown. */
@@ -88,6 +103,31 @@ export function createEbayGateway({ clients }: EbayGatewayDependencies): EbayGat
       { requiredScopes: [INVENTORY_READ_SCOPE] },
     );
 
+  /** Read before any write: ownership (NOT_FOUND) and status (LISTING_ENDED). */
+  const changeableListing = async (accountId: string, itemId: string) => {
+    const listing = await getListing(accountId, itemId);
+    if (listing.status === 'ENDED') {
+      throw new AppError('LISTING_ENDED', 'The listing has ended and cannot be changed');
+    }
+    return listing;
+  };
+
+  /** One ReviseInventoryStatus, never replayed, then the listing read again. */
+  const revise = async (
+    accountId: string,
+    itemId: string,
+    revision: ListingRevision,
+    sku?: string,
+  ) => {
+    await clients.withAccount(
+      accountId,
+      (client) => reviseInventoryStatus(client, itemId, revision, sku),
+      { requiredScopes: [INVENTORY_SCOPE], write: true },
+    );
+    // eBay may have applied the change from here: if this read fails, the client gets an error anyway.
+    return getListing(accountId, itemId);
+  };
+
   return {
     async getSellerIdentity(accountId) {
       const user = await clients.withAccount(accountId, fetchEbayUser);
@@ -109,27 +149,23 @@ export function createEbayGateway({ clients }: EbayGatewayDependencies): EbayGat
     getListing,
 
     async reviseListing(accountId, itemId, revision) {
-      const listing = await getListing(accountId, itemId);
-      if (listing.status === 'ENDED') {
-        throw new AppError('LISTING_ENDED', 'The listing has ended and cannot be changed');
-      }
-      // ReviseInventoryStatus needs a variation's SKU, not handled yet (#69).
+      const listing = await changeableListing(accountId, itemId);
+      // ReviseInventoryStatus needs the SKU of a variation: changed one at a time (reviseVariation).
       if (listing.hasVariations) {
         throw new AppError(
           'LISTING_HAS_VARIATIONS',
-          'Listings with variations cannot be changed yet',
+          'Listings with variations are changed one variation at a time',
         );
       }
-      await clients.withAccount(
-        accountId,
-        (client) => reviseInventoryStatus(client, itemId, revision),
-        {
-          requiredScopes: [INVENTORY_SCOPE],
-          write: true,
-        },
-      );
-      // eBay may have applied the change from here: if this read fails, the client gets an error anyway.
-      return getListing(accountId, itemId);
+      return revise(accountId, itemId, revision);
+    },
+
+    async reviseVariation(accountId, itemId, sku, revision) {
+      const listing = await changeableListing(accountId, itemId);
+      if (!listing.variations.some((variation) => variation.sku === sku)) {
+        throw new AppError('NOT_FOUND', 'Variation not found');
+      }
+      return revise(accountId, itemId, revision, sku);
     },
 
     async endListing(accountId, itemId, reason) {

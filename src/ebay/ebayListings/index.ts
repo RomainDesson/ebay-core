@@ -22,20 +22,44 @@ export interface Listing {
   hasVariations: boolean;
 }
 
+/** One variation of a multi-variation listing (detail only). */
+export interface ListingVariation {
+  /** null when the seller created the variation without SKU: it cannot be changed then. */
+  sku: string | null;
+  /** Variation specifics, e.g. { Size: 'M', Color: 'Blue' }. */
+  attributes: Record<string, string>;
+  price: Listing['price'];
+  quantityAvailable: number;
+  quantitySold: number;
+}
+
+/** A listing with its variations (empty for a single-variation listing). */
+export interface ListingDetails extends Listing {
+  variations: ListingVariation[];
+}
+
 export interface ListingPagination {
   page: number;
   pageSize: number;
 }
 
-/** Parsed XML (values kept as strings); ebay-api always gives arrays under `*Array` tags. */
+/** The XML parser gives one element as an object, several as an array. */
+type OneOrMany<T> = T | T[];
+
+const asArray = <T>(value: OneOrMany<T> | undefined): T[] =>
+  value === undefined ? [] : Array.isArray(value) ? value : [value];
+
 type TradingPrice = { value?: string; currencyID?: string };
 
 interface TradingVariation {
+  SKU?: string;
+  VariationSpecifics?: { NameValueList?: OneOrMany<{ Name?: string; Value?: OneOrMany<string> }> };
   StartPrice?: TradingPrice;
   Quantity?: string;
   SellingStatus?: { QuantitySold?: string };
 }
 
+/** Parsed XML (values kept as strings); ebay-api always gives arrays under `*Array` tags. */
 interface TradingItem {
   ItemID?: string;
   Title?: string;
@@ -47,8 +71,7 @@ interface TradingItem {
     ListingStatus?: string;
   };
   PictureDetails?: { GalleryURL?: string };
-  /** One Variation is parsed as an object, several as an array. */
-  Variations?: { Variation?: TradingVariation | TradingVariation[] };
+  Variations?: { Variation?: OneOrMany<TradingVariation> };
 }
 
 interface GetMyeBaySellingResponse {
@@ -121,10 +144,21 @@ const stockOf = (quantity: string | undefined, sold: string | undefined): Stock 
   return { quantityAvailable, quantitySold };
 };
 
-const variationsOf = (item: TradingItem): TradingVariation[] => {
-  const variations = item.Variations?.Variation ?? [];
-  return Array.isArray(variations) ? variations : [variations];
-};
+const variationsOf = (item: TradingItem): TradingVariation[] => asArray(item.Variations?.Variation);
+
+/** Same rules as the listing: two-decimal price, available = quantity - sold. */
+const toVariation = (variation: TradingVariation): ListingVariation => ({
+  sku: variation.SKU ?? null,
+  attributes: Object.fromEntries(
+    asArray(variation.VariationSpecifics?.NameValueList).map((specific) => [
+      required(specific.Name, 'variation attribute'),
+      // Several values (repeated <Value>) are joined, in eBay order: attributes stay strings.
+      required(asArray(specific.Value).join(', '), 'variation attribute value'),
+    ]),
+  ),
+  price: priceOf(variation.StartPrice),
+  ...stockOf(variation.Quantity, variation.SellingStatus?.QuantitySold),
+});
 
 /** Price and stock of the listing; a multi-variation one ignores the item-level values. */
 const offerOf = (item: TradingItem): Pick<Listing, 'price' | 'hasVariations'> & Stock => {
@@ -198,7 +232,7 @@ export async function fetchListing(
   client: EbayApiClient,
   itemId: string,
   sellerUsername: () => Promise<string>,
-): Promise<Listing> {
+): Promise<ListingDetails> {
   const data = await callTrading(client, async (): Promise<GetItemResponse> => {
     try {
       // ebay-api types numbers, but STRING_VALUES keeps every value a string.
@@ -221,7 +255,7 @@ export async function fetchListing(
   }
   const status = LISTING_STATUSES.get(item.SellingStatus?.ListingStatus);
   if (!status) throw invalidResponse('listing status unknown');
-  return toListing(client, item, status);
+  return { ...toListing(client, item, status), variations: variationsOf(item).map(toVariation) };
 }
 
 /** A listing change: at least one field; only the fields given are sent to eBay. */
@@ -232,17 +266,21 @@ export interface ListingRevision {
 }
 
 /**
- * Changes the price and/or quantity of one listing in a single Trading ReviseInventoryStatus:
+ * Changes the price and/or quantity of one listing (of one of its variations when `sku` is given)
+ * in a single Trading ReviseInventoryStatus:
  * eBay applies both or none, and leaves the rest of the listing as is.
  */
 export async function reviseInventoryStatus(
   client: EbayApiClient,
   itemId: string,
   { price, quantityAvailable }: ListingRevision,
+  sku?: string,
 ): Promise<void> {
   // No currency: eBay keeps the listing's own. Quantity here is the quantity available.
   const InventoryStatus = {
     ItemID: itemId,
+    // A variation is addressed by its SKU (eBay refuses a variation listing without it).
+    ...(sku === undefined ? {} : { SKU: sku }),
     ...(price === undefined ? {} : { StartPrice: price }),
     ...(quantityAvailable === undefined ? {} : { Quantity: quantityAvailable }),
   };

@@ -30,6 +30,7 @@ const SECRETS = [ACCESS_TOKEN, REFRESH_TOKEN, API_KEY, CERT_ID, STATE_SECRET];
 
 const UUID = '11111111-2222-4333-8444-555555555555';
 const ITEM_ID = '110553212345';
+const VARIATION_SKU = 'SKU-1';
 const ORDER_ID = '27-12345-67890';
 const HTTP: AppConfig['http'] = {
   apiKey: API_KEY,
@@ -139,7 +140,11 @@ const urlFor = (entry: RouteEntry): string => {
       `Cannot build a URL for "${describeRoute(entry)}" (${entry.unsupported}): the leak test cannot reach it`,
     );
   }
-  return entry.path.replace(':itemId', ITEM_ID).replace(':orderId', ORDER_ID).replace(PARAM, UUID);
+  return entry.path
+    .replace(':itemId', ITEM_ID)
+    .replace(':orderId', ORDER_ID)
+    .replace(':sku', VARIATION_SKU)
+    .replace(PARAM, UUID);
 };
 
 // ---------------------------------------------------------------------------
@@ -249,6 +254,15 @@ const tradingAnswer = (
   options?: { headers?: Record<string, unknown> },
 ) => Promise.resolve({ data: tradingData(_url, options?.headers?.['X-EBAY-API-CALL-NAME']) });
 
+/** Set by callRoute: the variation write route needs a listing that has variations, the others one without. */
+let variationListing = false;
+
+/** GetItem answer for a listing with one variation (a marker in a field the gateway does not map). */
+const TRADING_VARIATION_ITEM_XML = TRADING_ITEM_XML.replace(
+  '</Item>',
+  `<Variations><Variation><SKU>${VARIATION_SKU}</SKU><StartPrice currencyID="EUR">12.50</StartPrice><Quantity>3</Quantity><SellingStatus><QuantitySold>1</QuantitySold></SellingStatus><VariationSpecifics><NameValueList><Name>Size</Name><Value>M</Value></NameValueList></VariationSpecifics><VariationProductListingDetails>${ACCESS_TOKEN}</VariationProductListingDetails></Variation></Variations></Item>`,
+);
+
 const tradingData = (url: string, call: unknown) => {
   if (url.includes(SHIPPING_FULFILLMENT_URL)) {
     return { fulfillmentId: 'F1', trackingNote: CERT_ID };
@@ -256,7 +270,8 @@ const tradingData = (url: string, call: unknown) => {
   if (call === 'ReviseInventoryStatus' || call === 'EndFixedPriceItem') {
     return tradingWriteXml(call);
   }
-  return call === 'GetItem' ? TRADING_ITEM_XML : TRADING_LISTINGS_XML;
+  if (call === 'GetItem') return variationListing ? TRADING_VARIATION_ITEM_XML : TRADING_ITEM_XML;
+  return TRADING_LISTINGS_XML;
 };
 
 /** Sell Fulfillment getOrders answer: personal data of the buyer, and a marker in each field not mapped. */
@@ -424,6 +439,7 @@ const WRITE_BODIES: Record<string, object> = {
   'PATCH /accounts/:id': { label: 'x' },
   'POST /accounts/:id/reauth': {},
   'PATCH /accounts/:id/listings/:itemId': { price: '12.50', quantityAvailable: 3 },
+  'PATCH /accounts/:id/listings/:itemId/variations/:sku': { price: '12.50', quantityAvailable: 3 },
   'POST /accounts/:id/listings/:itemId/end': {},
   'POST /accounts/:id/orders/:orderId/shipping': {
     carrier: 'COLISSIMO',
@@ -438,6 +454,7 @@ const callRoute = (app: Express, entry: RouteEntry, withKey: boolean) => {
     entry.path === '/auth/ebay/callback'
       ? `${entry.path}?code=${ACCESS_TOKEN}&state=${stateSigner.sign(UUID)}`
       : urlFor(entry);
+  variationListing = entry.path.includes('/variations/');
   const verb = (entry.method === 'USE' ? 'get' : entry.method.toLowerCase()) as Verb;
   const call = request(app)[verb](url);
   if (withKey) call.set('Authorization', `Bearer ${API_KEY}`);

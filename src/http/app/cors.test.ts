@@ -23,6 +23,7 @@ const makeListingService = (): jest.Mocked<ListingServicePort> => ({
   listListings: jest.fn(),
   getListing: jest.fn(),
   updateListing: jest.fn(),
+  updateVariation: jest.fn(),
   endListing: jest.fn(),
 });
 

@@ -1,4 +1,4 @@
-import type { EbayGateway, Listing } from '../../ebay';
+import type { EbayGateway, Listing, ListingDetails } from '../../ebay';
 import { parseAccountId, parseId, parseWith } from '../../validation';
 import type { Page } from '../pagination';
 import {
@@ -8,11 +8,17 @@ import {
   listListingsQuerySchema,
   MAX_PRICE,
   MAX_QUANTITY,
+  skuSchema,
   updateListingSchema,
 } from './schemas';
 
+const INVALID_REVISION = `Invalid body: price (a decimal string above 0 and at most ${MAX_PRICE}, with at most 2 decimals) and/or quantityAvailable (an integer from 0 to ${MAX_QUANTITY}), and nothing else`;
+
 export interface ListingServiceDependencies {
-  ebay: Pick<EbayGateway, 'listActiveListings' | 'getListing' | 'reviseListing' | 'endListing'>;
+  ebay: Pick<
+    EbayGateway,
+    'listActiveListings' | 'getListing' | 'reviseListing' | 'reviseVariation' | 'endListing'
+  >;
 }
 
 /** Listing use cases, per account; eBay is called on each request (no cache). */
@@ -32,26 +38,36 @@ export class ListingService {
   }
 
   /** NOT_FOUND for a malformed account or item id, without calling eBay. */
-  async getListing(accountId: string, itemId: string): Promise<Listing> {
+  async getListing(accountId: string, itemId: string): Promise<ListingDetails> {
     parseAccountId(accountId);
     parseId(itemIdSchema, itemId, 'Listing not found');
     return this.deps.ebay.getListing(accountId, itemId);
   }
 
   /** Price and/or quantity in one eBay write, then read again; bad input fails before any call. */
-  async updateListing(accountId: string, itemId: string, body: unknown): Promise<Listing> {
+  async updateListing(accountId: string, itemId: string, body: unknown): Promise<ListingDetails> {
     parseAccountId(accountId);
     parseId(itemIdSchema, itemId, 'Listing not found');
-    const revision = parseWith(
-      updateListingSchema,
-      body,
-      `Invalid body: price (a decimal string above 0 and at most ${MAX_PRICE}, with at most 2 decimals) and/or quantityAvailable (an integer from 0 to ${MAX_QUANTITY}), and nothing else`,
-    );
+    const revision = parseWith(updateListingSchema, body, INVALID_REVISION);
     return this.deps.ebay.reviseListing(accountId, itemId, revision);
   }
 
+  /** One variation (by SKU) in one eBay write, then read again; bad input fails before any call. */
+  async updateVariation(
+    accountId: string,
+    itemId: string,
+    sku: string,
+    body: unknown,
+  ): Promise<ListingDetails> {
+    parseAccountId(accountId);
+    parseId(itemIdSchema, itemId, 'Listing not found');
+    parseId(skuSchema, sku, 'Variation not found');
+    const revision = parseWith(updateListingSchema, body, INVALID_REVISION);
+    return this.deps.ebay.reviseVariation(accountId, itemId, sku, revision);
+  }
+
   /** Ends a listing early, then reads it again; an ended one is returned without any write. */
-  async endListing(accountId: string, itemId: string, body: unknown): Promise<Listing> {
+  async endListing(accountId: string, itemId: string, body: unknown): Promise<ListingDetails> {
     parseAccountId(accountId);
     parseId(itemIdSchema, itemId, 'Listing not found');
     const { reason } = parseWith(
