@@ -4,7 +4,7 @@ Feuille de route. Le détail de chaque phase vit dans les [milestones GitHub](ht
 
 ## Objectif
 
-Une **gateway eBay** auto-hébergée (hébergement à choisir) qui :
+Une **gateway eBay** auto-hébergée (VPS Hetzner dans l'UE, décision 14 de [DECISIONS.md](DECISIONS.md)) qui :
 
 - gère l'authentification OAuth d'**un ou plusieurs comptes vendeur** eBay (connexion, stockage, rafraîchissement des tokens) ;
 - expose une **API REST simple et stable** pour agir sur ces comptes sans connaître les détails d'eBay (Trading API XML, Fulfillment, scopes…) ;

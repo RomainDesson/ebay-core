@@ -60,6 +60,8 @@ const EBAY_READ: ErrorCode[] = [
   'EBAY_API_ERROR',
   'EBAY_RATE_LIMIT',
 ];
+// Trading answers a refused request in HTTP 200 + Ack Failure: reads included (listings).
+const TRADING_READ: ErrorCode[] = [...EBAY_READ, 'EBAY_REQUEST_REJECTED'];
 const EBAY_WRITE: ErrorCode[] = [...EBAY_READ, 'EBAY_CONFLICT', 'EBAY_REQUEST_REJECTED'];
 const BODY_ERRORS: ErrorCode[] = [
   'VALIDATION_ERROR',
@@ -167,7 +169,7 @@ const ROUTES: RouteSpec[] = [
     summary: 'One page of active listings',
     query: listListingsQuerySchema,
     response: pageSchema(listingSchema),
-    errors: ['VALIDATION_ERROR', ...EBAY_READ],
+    errors: ['VALIDATION_ERROR', ...TRADING_READ],
   },
   {
     method: 'get',
@@ -175,7 +177,7 @@ const ROUTES: RouteSpec[] = [
     operationId: 'getListing',
     summary: "One listing of the seller, active or ended; another seller's is NOT_FOUND",
     response: listingDetailsSchema,
-    errors: EBAY_READ,
+    errors: TRADING_READ,
   },
   {
     method: 'patch',

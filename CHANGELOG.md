@@ -47,4 +47,4 @@ Ce que l'outil ne voit pas (sens d'un champ, nouvelle règle métier sur une mê
 
 ## 1.0.0
 
-Premier contrat publié : comptes et connexion OAuth, identité du vendeur, annonces (liste, détail, prix et quantité, variations, fin d'annonce), commandes (liste, détail, envoi du suivi). Le corps de `POST /accounts/{id}/listings/{itemId}/end` est facultatif.
+Premier contrat publié : comptes et connexion OAuth, identité du vendeur, annonces (liste, détail, prix et quantité, variations, fin d'annonce), commandes (liste, détail, envoi du suivi). Le corps de `POST /accounts/{id}/listings/{itemId}/end` est facultatif. Les lectures d'annonces (`GET /accounts/{id}/listings` et `GET /accounts/{id}/listings/{itemId}`, servies par la Trading API) déclarent `422 EBAY_REQUEST_REJECTED`, comme les écritures sur les annonces.

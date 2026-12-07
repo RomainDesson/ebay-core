@@ -228,6 +228,24 @@ describe('OpenAPI document', () => {
   describe('error responses', () => {
     const all = OPERATIONS.map((op) => [op.label, op] as const);
 
+    const TRADING_ROUTES = [
+      LISTINGS,
+      'GET /accounts/{id}/listings/{itemId}',
+      PATCH_VARIATION,
+      'POST /accounts/{id}/listings/{itemId}/end',
+    ];
+
+    it.each(TRADING_ROUTES)('should list EBAY_REQUEST_REJECTED under 422 on %s', (label) => {
+      // Given
+      const [, response] = responsesOf(find(label)).find(([status]) => status === '422') ?? [];
+
+      // When
+      const codes = get(response, 'x-error-codes');
+
+      // Then
+      expect(codes).toContain('EBAY_REQUEST_REJECTED');
+    });
+
     it.each(all)('should have a 2xx response on %s', (_label, op) => {
       // Given / When / Then
       expect(responsesOf(op).some(([status]) => isSuccess(status))).toBe(true);
