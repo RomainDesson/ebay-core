@@ -3,10 +3,11 @@ import { paginationSchema } from '../pagination';
 
 /** `status`: to_ship or shipped (absent: all); `since`: ISO 8601 date, not in the future. */
 export const listOrdersQuerySchema = paginationSchema.extend({
-  status: z.enum(['to_ship', 'shipped']).optional(),
+  status: z.enum(['to_ship', 'shipped']).describe('Absent: all orders').optional(),
   since: z.iso
     .datetime({ offset: true })
     .refine((since) => Date.parse(since) <= Date.now(), 'since must not be in the future')
+    .describe('ISO 8601 date, not in the future; absent: the last 90 days')
     .optional(),
 });
 
@@ -21,7 +22,10 @@ export const orderIdSchema = z.string().regex(/^\d{2}-\d{5}-\d{5}$/);
  * itself: no closed list here), `shippedAt` an ISO 8601 UTC date not in the future.
  */
 export const shipOrderSchema = z.strictObject({
-  carrier: z.string().regex(/^[A-Za-z0-9_-]{1,50}$/),
+  carrier: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]{1,50}$/)
+    .describe('eBay shippingCarrierCode, e.g. COLISSIMO; validated by eBay'),
   trackingNumber: z.string().regex(/^[A-Za-z0-9]{1,50}$/),
   shippedAt: z.iso
     .datetime()
@@ -29,5 +33,6 @@ export const shipOrderSchema = z.strictObject({
       (shippedAt) => Date.parse(shippedAt) <= Date.now(),
       'shippedAt must not be in the future',
     )
+    .describe('ISO 8601 UTC date, not in the future; absent: now')
     .optional(),
 });

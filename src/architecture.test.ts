@@ -14,6 +14,8 @@ const EBAY_DIR = path.join(SRC_DIR, 'ebay');
 const ERRORS_DIR = path.join(SRC_DIR, 'errors');
 const VALIDATION_DIR = path.join(SRC_DIR, 'validation');
 const LOGGING_DIR = path.join(SRC_DIR, 'logging');
+// The only non-TypeScript file of src: the OpenAPI contract written by `npm run openapi`.
+const OPENAPI_JSON = path.join(SRC_DIR, 'http', 'openapi.json');
 
 /** Production .ts files under `dir` (tests and src/generated excluded). */
 const listSourceFiles = (dir: string): string[] =>
@@ -154,6 +156,14 @@ const forbiddenInValidation = (specifier: string, file: string): boolean => {
   const target = resolveRelative(file, specifier);
   return target !== undefined && !isInside(target, ERRORS_DIR) && !isInside(target, VALIDATION_DIR);
 };
+
+/** src/contract holds the response schemas: packages only, nothing internal. */
+const forbiddenInContract = (specifier: string, file: string): boolean =>
+  isInternalImport(specifier, file);
+
+/** Files of src that are not TypeScript, except the generated OpenAPI contract. */
+const nonTypeScriptFiles = (files: string[]): string[] =>
+  files.filter((file) => !file.endsWith('.ts') && file !== OPENAPI_JSON);
 
 /** A service folder never imports another service folder, except the shared modules. */
 const SHARED_SERVICE_MODULES = ['pagination', 'oauthState'];
@@ -317,11 +327,18 @@ describe('architecture', () => {
   });
 
   it('should only contain TypeScript files in src (no .js, src/generated excluded)', () => {
-    const offenders = listAllFiles(SRC_DIR)
-      .filter((file) => !file.endsWith('.ts'))
-      .map((file) => path.relative(SRC_DIR, file));
+    const offenders = nonTypeScriptFiles(listAllFiles(SRC_DIR)).map((file) =>
+      path.relative(SRC_DIR, file),
+    );
 
     expect(offenders).toEqual([]);
+  });
+
+  it('should only import packages from src/contract', () => {
+    const files = sourceFilesIn('contract');
+    expect(files.length).toBeGreaterThan(0);
+
+    expect(forbiddenImports(files, forbiddenInContract)).toEqual([]);
   });
 
   it('should only read process.env inside src/config/env (src/generated excluded)', () => {
@@ -507,6 +524,24 @@ describe('architecture', () => {
       expect(forbiddenInValidation('../errors', file)).toBe(false);
       expect(forbiddenInValidation('./helpers', file)).toBe(false);
       expect(forbiddenInValidation('zod', file)).toBe(false);
+    });
+
+    it('should detect an internal import from src/contract', () => {
+      const file = fileIn('contract');
+
+      expect(forbiddenInContract('../errors', file)).toBe(true);
+      expect(forbiddenInContract('@/services/pagination', file)).toBe(true);
+      expect(forbiddenInContract('./account', file)).toBe(true);
+      expect(forbiddenInContract('zod', file)).toBe(false);
+    });
+
+    it('should accept only src/http/openapi.json as a non-TypeScript file', () => {
+      const other = path.join(SRC_DIR, 'http', 'other.json');
+      const script = path.join(SRC_DIR, 'index.js');
+
+      expect(nonTypeScriptFiles([OPENAPI_JSON])).toEqual([]);
+      expect(nonTypeScriptFiles([other, script])).toEqual([other, script]);
+      expect(nonTypeScriptFiles([path.join(SRC_DIR, 'config', 'openapi.json')])).toHaveLength(1);
     });
 
     it('should detect a service folder imported from another one', () => {

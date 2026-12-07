@@ -1,9 +1,9 @@
-import type { EbayGateway, EbayOAuthClient, SellerIdentity } from '../../ebay';
+import type { AccountDetailsView, AccountSummary, SellerIdentity } from '../../contract';
+import type { EbayGateway, EbayOAuthClient } from '../../ebay';
 import { AppError } from '../../errors';
 import {
   type Account,
   AccountNotConnectableError,
-  type AccountStatus,
   type AccountStore,
   EbayAccountAlreadyLinkedError,
   EbayAccountMismatchError,
@@ -48,21 +48,6 @@ const toSummary = (account: Account): AccountSummary => ({
   marketplaceId: account.marketplaceId,
   createdAt: account.createdAt,
 });
-
-/** An account as exposed to clients: never its tokens nor its scopes. */
-export interface AccountSummary {
-  id: string;
-  label: string;
-  ebayUserId: string | null;
-  status: AccountStatus;
-  marketplaceId: string;
-  createdAt: Date;
-}
-
-/** Summary plus the refresh token expiry, to know when the seller must reconnect. */
-export interface AccountDetailsView extends AccountSummary {
-  refreshTokenExpiresAt: Date | null;
-}
 
 /** Seller account use cases: creation and connection through eBay OAuth. */
 export class AccountService {
