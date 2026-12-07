@@ -37,7 +37,7 @@ const itemXml = (n: number) => `<Item>
   <ItemID>11055321234${n}</ItemID><Title>Lamp ${n}</Title>
   <Quantity>${2 * n + 1}</Quantity>
   <SellingStatus><CurrentPrice currencyID="EUR">${n}.50</CurrentPrice><QuantitySold>${n}</QuantitySold></SellingStatus>
-  <ListingDetails><ViewItemURL>https://www.ebay.fr/itm/11055321234${n}</ViewItemURL></ListingDetails>
+  <ListingDetails><ViewItemURL>https://www.ebay.com/itm/11055321234${n}</ViewItemURL></ListingDetails>
   <PictureDetails><GalleryURL>https://i.ebayimg.com/lamp${n}.jpg</GalleryURL></PictureDetails>
 </Item>`;
 
@@ -47,7 +47,7 @@ const listing = (n: number) => ({
   price: { amount: `${n}.50`, currency: 'EUR' },
   quantityAvailable: n + 1,
   quantitySold: n,
-  url: `https://www.ebay.fr/itm/11055321234${n}`,
+  url: `https://www.sandbox.ebay.fr/itm/11055321234${n}`,
   imageUrl: `https://i.ebayimg.com/lamp${n}.jpg`,
   status: 'ACTIVE',
 });
@@ -87,7 +87,7 @@ const tradingFailure = (code: string, root = 'GetItemResponse') =>
   `<?xml version="1.0" encoding="UTF-8"?><${root} xmlns="urn:ebay:apis:eBLBaseComponents"><Ack>Failure</Ack><Errors><ShortMessage>secret-ebay-message</ShortMessage><ErrorCode>${code}</ErrorCode></Errors></${root}>`;
 
 /** Real listing service and eBay layer in the real app; only the stores and the HTTP layer are fake. */
-const setup = (account: Account | null = connectedAccount()) => {
+const setup = (account: Account | null = connectedAccount(), config = EBAY_CONFIG) => {
   const fakeHttp = {
     instance: {},
     get: jest.fn().mockRejectedValue(new Error('unexpected get')),
@@ -112,7 +112,7 @@ const setup = (account: Account | null = connectedAccount()) => {
   };
   const ebay = createEbayGateway({
     clients: createEbayClientFactory({
-      config: EBAY_CONFIG,
+      config,
       tokenStore,
       accountStore,
       request: ebayRequest,
@@ -148,8 +148,8 @@ class ListingsPage {
   readonly tokenStore: ReturnType<typeof setup>['tokenStore'];
   private readonly app: ReturnType<typeof setup>['app'];
 
-  constructor(account: Account | null = connectedAccount()) {
-    const { app, ebayRequest, tokenStore } = setup(account);
+  constructor(account: Account | null = connectedAccount(), config = EBAY_CONFIG) {
+    const { app, ebayRequest, tokenStore } = setup(account, config);
     this.app = app;
     this.ebayRequest = ebayRequest;
     this.tokenStore = tokenStore;
@@ -158,6 +158,11 @@ class ListingsPage {
   /** eBay answers with `itemCount` listings out of `total`. */
   ebayAnswers(itemCount: number, total = itemCount) {
     this.ebayRequest.post.mockResolvedValue({ data: tradingResponse(itemCount, total) });
+  }
+
+  /** eBay answers GetMyeBaySelling with one listing, after `change` rewrote its XML. */
+  ebayAnswersOneListing(change: (xml: string) => string) {
+    this.ebayRequest.post.mockResolvedValue({ data: change(tradingResponse(1)) });
   }
 
   get(query = '', id = ACCOUNT_ID) {
@@ -314,6 +319,90 @@ describe('GET /accounts/:id/listings', () => {
       expect(res.body).toEqual({ items: [], page: 2, pageSize: 10, total: 3 });
       expect(page.ebayBody).toMatch(/<PageNumber>\s*2\s*<\/PageNumber>/);
       expect(page.ebayBody).toMatch(/<EntriesPerPage>\s*10\s*<\/EntriesPerPage>/);
+    });
+  });
+
+  describe('url, image and price rules', () => {
+    it('should build the url from the sandbox marketplace host, not from ViewItemURL', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersOneListing((xml) => xml);
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.body.items[0].url).toBe('https://www.sandbox.ebay.fr/itm/110553212341');
+    });
+
+    it('should build the url from the production marketplace host', async () => {
+      // Given
+      const page = new ListingsPage(connectedAccount(), { ...EBAY_CONFIG, sandbox: false });
+      page.ebayAnswersOneListing((xml) => xml);
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.body.items[0].url).toBe('https://www.ebay.fr/itm/110553212341');
+    });
+
+    it('should accept a listing without ViewItemURL', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersOneListing((xml) => xml.replace(/<ViewItemURL>.*?<\/ViewItemURL>/, ''));
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.items[0].url).toBe('https://www.sandbox.ebay.fr/itm/110553212341');
+    });
+
+    it('should return imageUrl null when GalleryURL is the eBay stock image', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersOneListing((xml) =>
+        xml.replace(
+          'https://i.ebayimg.com/lamp1.jpg',
+          'https://pics.ebaystatic.com/aw/pics/stockimage1.jpg',
+        ),
+      );
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.body.items[0].imageUrl).toBeNull();
+    });
+
+    it.each([
+      ['13.5', '13.50'],
+      ['12', '12.00'],
+    ])('should normalize the price %s to %s', async (sent, expected) => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersOneListing((xml) => xml.replace('>1.50<', `>${sent}<`));
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.body.items[0].price).toEqual({ amount: expected, currency: 'EUR' });
+    });
+
+    it.each(['abc', '1.234'])('should answer 502 EBAY_API_ERROR for the price %s', async (sent) => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersOneListing((xml) => xml.replace('>1.50<', `>${sent}<`));
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(502);
+      expect(res.body.error.code).toBe('EBAY_API_ERROR');
     });
   });
 
@@ -571,7 +660,7 @@ describe('GET /accounts/:id/listings/:itemId', () => {
         price: { amount: '12.50', currency: 'EUR' },
         quantityAvailable: 2,
         quantitySold: 1,
-        url: `https://www.ebay.fr/itm/${ITEM_ID}`,
+        url: `https://www.sandbox.ebay.fr/itm/${ITEM_ID}`,
         imageUrl: 'https://i.ebayimg.com/lamp.jpg',
         status: 'ACTIVE',
       });
@@ -589,6 +678,83 @@ describe('GET /accounts/:id/listings/:itemId', () => {
       // Then
       expect(res.status).toBe(200);
       expect(res.body.status).toBe('ENDED');
+    });
+  });
+
+  describe('url, image and price rules', () => {
+    it('should build the url from the sandbox marketplace host, not from ViewItemURL', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersItem(
+        getItemResponse().replace(
+          `https://www.ebay.fr/itm/${ITEM_ID}`,
+          'https://www.ebay.com/itm/1',
+        ),
+      );
+
+      // When
+      const res = await page.getItem();
+
+      // Then
+      expect(res.body.url).toBe(`https://www.sandbox.ebay.fr/itm/${ITEM_ID}`);
+    });
+
+    it('should accept a listing without ViewItemURL', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersItem(getItemResponse().replace(/<ViewItemURL>.*?<\/ViewItemURL>/, ''));
+
+      // When
+      const res = await page.getItem();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.url).toBe(`https://www.sandbox.ebay.fr/itm/${ITEM_ID}`);
+    });
+
+    it('should return imageUrl null when GalleryURL is the eBay stock image', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersItem(
+        getItemResponse().replace(
+          'https://i.ebayimg.com/lamp.jpg',
+          'https://pics.ebaystatic.com/aw/pics/stockimage1.jpg',
+        ),
+      );
+
+      // When
+      const res = await page.getItem();
+
+      // Then
+      expect(res.body.imageUrl).toBeNull();
+    });
+
+    it.each([
+      ['13.5', '13.50'],
+      ['12', '12.00'],
+    ])('should normalize the price %s to %s', async (sent, expected) => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersItem(getItemAtPrice(sent));
+
+      // When
+      const res = await page.getItem();
+
+      // Then
+      expect(res.body.price).toEqual({ amount: expected, currency: 'EUR' });
+    });
+
+    it.each(['abc', '1.234'])('should answer 502 EBAY_API_ERROR for the price %s', async (sent) => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersItem(getItemAtPrice(sent));
+
+      // When
+      const res = await page.getItem();
+
+      // Then
+      expect(res.status).toBe(502);
+      expect(res.body.error.code).toBe('EBAY_API_ERROR');
     });
   });
 
@@ -688,7 +854,7 @@ describe('PATCH /accounts/:id/listings/:itemId', () => {
         price: { amount: '15.00', currency: 'EUR' },
         quantityAvailable: 2,
         quantitySold: 1,
-        url: `https://www.ebay.fr/itm/${ITEM_ID}`,
+        url: `https://www.sandbox.ebay.fr/itm/${ITEM_ID}`,
         imageUrl: 'https://i.ebayimg.com/lamp.jpg',
         status: 'ACTIVE',
       });
@@ -1035,7 +1201,7 @@ describe('POST /accounts/:id/listings/:itemId/end', () => {
         price: { amount: '12.50', currency: 'EUR' },
         quantityAvailable: 2,
         quantitySold: 1,
-        url: `https://www.ebay.fr/itm/${ITEM_ID}`,
+        url: `https://www.sandbox.ebay.fr/itm/${ITEM_ID}`,
         imageUrl: 'https://i.ebayimg.com/lamp.jpg',
         status: 'ENDED',
       });

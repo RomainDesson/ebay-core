@@ -101,10 +101,10 @@ curl -s "$GW/accounts/$A/listings?page=1&pageSize=25" -H "Authorization: Bearer 
 ```
 
 ```json
-{"items":[{"id":"123456789012","title":"T-shirt blanc","price":{"amount":"12.0","currency":"USD"},"quantityAvailable":10,"quantitySold":0,"url":"https://www.ebay.com/itm/T-shirt-blanc-/123456789012","imageUrl":"https://pics.ebaystatic.com/aw/pics/stockimage1.jpg","status":"ACTIVE"}],"page":1,"pageSize":25,"total":1}
+{"items":[{"id":"123456789012","title":"T-shirt blanc","price":{"amount":"12.00","currency":"USD"},"quantityAvailable":10,"quantitySold":0,"url":"https://www.sandbox.ebay.fr/itm/123456789012","imageUrl":null,"status":"ACTIVE"}],"page":1,"pageSize":25,"total":1}
 ```
 
-Les montants sont ceux d'eBay, en chaîne, avec une ou deux décimales (`12.0`, `13.5`). `GET $GW/accounts/$A/listings/<itemId>` rend un seul `Listing`, au même format, `ACTIVE` ou `ENDED`.
+Les montants sont en chaîne, toujours à deux décimales (`12.00`, `13.50`). `url` est la page de l'annonce sur le marketplace du compte (`https://www.ebay.fr/itm/<itemId>`, `www.sandbox.ebay.fr` en sandbox) ; `imageUrl` vaut `null` quand l'annonce n'a pas de photo. Même règle pour la liste et le détail. `GET $GW/accounts/$A/listings/<itemId>` rend un seul `Listing`, au même format, `ACTIVE` ou `ENDED`.
 
 **Changer le prix et/ou la quantité** (`price` : chaîne, 2 décimales au plus, > 0 et ≤ 1 000 000 ; `quantityAvailable` : entier de 0 à 100 000, ventes exclues) :
 
@@ -114,7 +114,7 @@ curl -s -X PATCH "$GW/accounts/$A/listings/123456789012" -H "Authorization: Bear
 ```
 
 ```json
-{"id":"123456789012","title":"T-shirt blanc","price":{"amount":"13.5","currency":"USD"},"quantityAvailable":7,"quantitySold":0,"url":"https://www.sandbox.ebay.fr/itm/T-shirt-blanc-/123456789012","imageUrl":null,"status":"ACTIVE"}
+{"id":"123456789012","title":"T-shirt blanc","price":{"amount":"13.50","currency":"USD"},"quantityAvailable":7,"quantitySold":0,"url":"https://www.sandbox.ebay.fr/itm/123456789012","imageUrl":null,"status":"ACTIVE"}
 ```
 
 Quantité 0 : si le vendeur a activé l'option de rupture de stock d'eBay, l'annonce reste `ACTIVE` à 0 ; sinon eBay refuse et la gateway répond `502` (#70). Annonces à variations : liste et modification non gérées (#69). Annonces à prix fixe seulement : les enchères ne sont pas gérées.
@@ -129,7 +129,7 @@ curl -s -X POST "$GW/accounts/$A/listings/123456789013/end" -H "Authorization: B
 ```
 
 ```json
-{"id":"123456789013","title":"T-shirt noir","price":{"amount":"9.0","currency":"USD"},"quantityAvailable":3,"quantitySold":0,"url":"https://www.sandbox.ebay.fr/itm/T-shirt-noir-/123456789013","imageUrl":null,"status":"ENDED"}
+{"id":"123456789013","title":"T-shirt noir","price":{"amount":"9.00","currency":"USD"},"quantityAvailable":3,"quantitySold":0,"url":"https://www.sandbox.ebay.fr/itm/123456789013","imageUrl":null,"status":"ENDED"}
 ```
 
 **Commandes** (`status` : `to_ship` ou `shipped` ; `since` : ISO 8601, pas dans le futur) :

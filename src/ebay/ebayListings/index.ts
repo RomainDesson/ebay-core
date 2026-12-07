@@ -1,18 +1,21 @@
 import { AppError } from '../../errors';
 import { type EbayApiClient, invalidResponse, required } from '../ebayApi';
 import { isTradingQuotaError, tradingErrorCodes } from '../ebayErrors';
+import { listingUrl } from '../tradingSites';
 
 /** A listing of the seller, in the gateway's own format. */
 export interface Listing {
   id: string;
   title: string;
-  /** Decimal string as eBay gives it ("12.50"), never a float. */
+  /** Decimal string with two decimals ("12.50"), never a float. */
   price: { amount: string; currency: string };
   /** Quantity still available for sale: listed quantity minus quantity sold. */
   quantityAvailable: number;
   /** Quantity already sold on this listing. */
   quantitySold: number;
+  /** Listing page on the account's marketplace. */
   url: string;
+  /** Gallery photo; null when the listing has none (eBay's stock image is dropped). */
   imageUrl: string | null;
   status: 'ACTIVE' | 'ENDED';
 }
@@ -33,7 +36,6 @@ interface TradingItem {
     QuantitySold?: string;
     ListingStatus?: string;
   };
-  ListingDetails?: { ViewItemURL?: string };
   PictureDetails?: { GalleryURL?: string };
 }
 
@@ -81,32 +83,56 @@ const LISTING_STATUSES: ReadonlyMap<string | undefined, Listing['status']> = new
   ['Completed', 'ENDED'],
 ]);
 
+/** Two decimals by string handling ("13.5" → "13.50"); anything else rejects the answer. */
+const toAmount = (value: string | undefined): string => {
+  const match = /^(\d+)(?:\.(\d{1,2}))?$/.exec(required(value, 'price'));
+  if (!match) throw invalidResponse('listing price invalid');
+  return `${match[1]}.${(match[2] ?? '').padEnd(2, '0')}`;
+};
+
+/** eBay's placeholder for a listing without photo (e.g. pics.ebaystatic.com/aw/pics/stockimage1.jpg). */
+const STOCK_IMAGE = /^https:\/\/[^/]*ebaystatic\.com\/.*\/stockimage\d*\.\w+$/;
+
+const imageOf = (item: TradingItem): string | null => {
+  const url = item.PictureDetails?.GalleryURL;
+  return url === undefined || STOCK_IMAGE.test(url) ? null : url;
+};
+
 /** Missing required fields reject the whole answer: a Listing never holds placeholders. */
 const toListing = (
+  client: EbayApiClient,
   item: TradingItem,
   quantityAvailable: number,
   quantitySold: number,
   status: Listing['status'],
-): Listing => ({
-  id: required(item.ItemID, 'id'),
-  title: required(item.Title, 'title'),
-  price: {
-    amount: required(item.SellingStatus?.CurrentPrice?.value, 'price'),
-    currency: required(item.SellingStatus?.CurrentPrice?.currencyID, 'currency'),
-  },
-  quantityAvailable,
-  quantitySold,
-  url: required(item.ListingDetails?.ViewItemURL, 'url'),
-  imageUrl: item.PictureDetails?.GalleryURL ?? null,
-  status,
-});
+): Listing => {
+  const id = required(item.ItemID, 'id');
+  return {
+    id,
+    title: required(item.Title, 'title'),
+    price: {
+      amount: toAmount(item.SellingStatus?.CurrentPrice?.value),
+      currency: required(item.SellingStatus?.CurrentPrice?.currencyID, 'currency'),
+    },
+    quantityAvailable,
+    quantitySold,
+    // Built, not eBay's ViewItemURL: the list gives the listing site's domain, not the account's.
+    url: listingUrl(client.config.marketplaceId, Boolean(client.config.sandbox), id),
+    imageUrl: imageOf(item),
+    status,
+  };
+};
 
 /** One rule for the list and the detail: still available = listed quantity - quantity sold. */
-const toListingWith = (item: TradingItem, status: Listing['status']): Listing => {
+const toListingWith = (
+  client: EbayApiClient,
+  item: TradingItem,
+  status: Listing['status'],
+): Listing => {
   const quantitySold = count(item.SellingStatus?.QuantitySold ?? '0', 'quantity sold');
   const quantityAvailable = count(item.Quantity, 'quantity') - quantitySold;
   if (quantityAvailable < 0) throw invalidResponse('listing quantity sold above quantity');
-  return toListing(item, quantityAvailable, quantitySold, status);
+  return toListing(client, item, quantityAvailable, quantitySold, status);
 };
 
 /** `total` is required as soon as eBay sends an ActiveList (absent: no active listing). */
@@ -126,7 +152,7 @@ export async function fetchActiveListings(
   );
   const activeList = data.ActiveList;
   return {
-    items: (activeList?.ItemArray?.Item ?? []).map((item) => toListingWith(item, 'ACTIVE')),
+    items: (activeList?.ItemArray?.Item ?? []).map((item) => toListingWith(client, item, 'ACTIVE')),
     total: totalOf(activeList),
   };
 }
@@ -162,7 +188,7 @@ export async function fetchListing(
   }
   const status = LISTING_STATUSES.get(item.SellingStatus?.ListingStatus);
   if (!status) throw invalidResponse('listing status unknown');
-  return toListingWith(item, status);
+  return toListingWith(client, item, status);
 }
 
 /** A listing change: at least one field; only the fields given are sent to eBay. */
