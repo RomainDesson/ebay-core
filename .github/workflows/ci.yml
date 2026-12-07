@@ -203,3 +203,64 @@ jobs:
             docker push "$IMAGE:$tag"
           done
           docker logout ghcr.io
+
+  # Updates the VPS with the image just published: deploy/vps/deploy.sh, through a dedicated SSH key
+  # whose only allowed command is that script. Setup, secrets and emergency stop: OPERATIONS.md,
+  # "Déploiement automatique".
+  deploy:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'RomainDesson/ebay-core'
+    needs: [publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: vps-sandbox
+    # One deploy at a time, never cancelled halfway (the next one waits).
+    concurrency:
+      group: deploy-vps
+      cancel-in-progress: false
+    permissions: {}
+    steps:
+      - name: Check the environment secrets
+        id: config
+        env:
+          TS_OAUTH_CLIENT_ID: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          TS_OAUTH_SECRET: ${{ secrets.TS_OAUTH_SECRET }}
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+        run: |
+          missing=""
+          for name in TS_OAUTH_CLIENT_ID TS_OAUTH_SECRET VPS_HOST VPS_SSH_KEY VPS_KNOWN_HOSTS; do
+            [ -n "${!name}" ] || missing="$missing $name"
+          done
+          if [ "$missing" = " TS_OAUTH_CLIENT_ID TS_OAUTH_SECRET VPS_HOST VPS_SSH_KEY VPS_KNOWN_HOSTS" ]; then
+            echo "::warning::Automatic deployment is not configured (no secret in the vps-sandbox environment): skipped."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          elif [ -n "$missing" ]; then
+            echo "::error::Missing secrets in the vps-sandbox environment:$missing"
+            exit 1
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Join the tailnet (ephemeral node, tag:ci-deploy)
+        if: steps.config.outputs.enabled == 'true'
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci-deploy
+          log-mode: quiet
+      - name: Deploy the commit image on the VPS
+        if: steps.config.outputs.enabled == 'true'
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+        run: |
+          dir="$(mktemp -d)"
+          trap 'rm -rf "$dir"' EXIT
+          (umask 077 && printf '%s\n' "$VPS_SSH_KEY" > "$dir/key" && printf '%s\n' "$VPS_KNOWN_HOSTS" > "$dir/known_hosts")
+          # The key only runs deploy.sh on the VPS (forced command), which reads the SHA from SSH_ORIGINAL_COMMAND.
+          ssh -i "$dir/key" -o IdentitiesOnly=yes -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$dir/known_hosts" \
+            -o ConnectTimeout=30 -o LogLevel=ERROR \
+            "deploy@$VPS_HOST" "$GITHUB_SHA"
