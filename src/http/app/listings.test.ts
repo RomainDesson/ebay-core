@@ -67,8 +67,8 @@ type VariationSpec = {
   size?: string;
   /** `null`: the Variation has no SKU element. */
   sku?: string | null;
-  /** Adds a second NameValueList. */
-  color?: string;
+  /** Adds a second NameValueList; several values give a repeated `Value`. */
+  color?: string | string[];
 };
 
 /** The Variations block of a multi-variation item (currency EUR). */
@@ -76,7 +76,14 @@ const variationsXml = (variations: VariationSpec[]) =>
   `<Variations>${variations
     .map(
       (v, i) =>
-        `<Variation>${v.sku === null ? '' : `<SKU>${v.sku ?? `TS-${i}`}</SKU>`}<StartPrice currencyID="EUR">${v.price}</StartPrice><Quantity>${v.quantity}</Quantity><SellingStatus><QuantitySold>${v.sold}</QuantitySold></SellingStatus><VariationSpecifics><NameValueList><Name>Size</Name><Value>${v.size ?? `S${i}`}</Value></NameValueList>${v.color ? `<NameValueList><Name>Color</Name><Value>${v.color}</Value></NameValueList>` : ''}</VariationSpecifics></Variation>`,
+        `<Variation>${v.sku === null ? '' : `<SKU>${v.sku ?? `TS-${i}`}</SKU>`}<StartPrice currencyID="EUR">${v.price}</StartPrice><Quantity>${v.quantity}</Quantity><SellingStatus><QuantitySold>${v.sold}</QuantitySold></SellingStatus><VariationSpecifics><NameValueList><Name>Size</Name><Value>${v.size ?? `S${i}`}</Value></NameValueList>${
+          v.color
+            ? `<NameValueList><Name>Color</Name>${[v.color]
+                .flat()
+                .map((c) => `<Value>${c}</Value>`)
+                .join('')}</NameValueList>`
+            : ''
+        }</VariationSpecifics></Variation>`,
     )
     .join('')}</Variations>`;
 
@@ -1011,6 +1018,23 @@ describe('GET /accounts/:id/listings/:itemId', () => {
       expect(res.body.variations[0].attributes).toEqual({ Size: 'XL' });
     });
 
+    it('should join the repeated values of a NameValueList with a comma, in eBay order', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersItem(
+        getVariationItemResponse({
+          variations: [{ price: '7', quantity: 1, sold: 0, size: 'XL', color: ['Blue', 'White'] }],
+        }),
+      );
+
+      // When
+      const res = await page.getItem();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.variations[0].attributes).toEqual({ Size: 'XL', Color: 'Blue, White' });
+    });
+
     it('should answer sku null for a Variation without SKU', async () => {
       // Given
       const page = new ListingsPage();
@@ -1933,6 +1957,28 @@ describe('PATCH /accounts/:id/listings/:itemId/variations/:sku', () => {
       expect(bodies[0]).toMatch(/<SKU>\s*TS-0\s*<\/SKU>/);
       expect(bodies[0]).toMatch(/<Quantity>\s*5\s*<\/Quantity>/);
       expect(bodies[0]).not.toMatch(/StartPrice/);
+    });
+  });
+
+  describe('SKU with special characters', () => {
+    it('should send the decoded SKU to eBay when it is URL-encoded in the path', async () => {
+      // Given
+      const sku = 'TS M/Bleu#1';
+      const page = new ListingsPage();
+      page.ebayAnswersRevision({
+        reads: [
+          getVariationItemResponse({ variations: [{ price: '12', quantity: 4, sold: 1, sku }] }),
+        ],
+      });
+
+      // When
+      const res = await page.patchVariation({ price: '15.00' }, encodeURIComponent(sku));
+
+      // Then
+      const bodies = page.tradingBodies('ReviseInventoryStatus');
+      expect(res.status).toBe(200);
+      expect(bodies).toHaveLength(1);
+      expect(bodies[0]).toMatch(/<SKU>\s*TS M\/Bleu#1\s*<\/SKU>/);
     });
   });
 

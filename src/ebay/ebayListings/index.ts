@@ -43,7 +43,6 @@ export interface ListingPagination {
   pageSize: number;
 }
 
-/** Parsed XML (values kept as strings); ebay-api always gives arrays under `*Array` tags. */
 /** The XML parser gives one element as an object, several as an array. */
 type OneOrMany<T> = T | T[];
 
@@ -54,12 +53,13 @@ type TradingPrice = { value?: string; currencyID?: string };
 
 interface TradingVariation {
   SKU?: string;
-  VariationSpecifics?: { NameValueList?: OneOrMany<{ Name?: string; Value?: string }> };
+  VariationSpecifics?: { NameValueList?: OneOrMany<{ Name?: string; Value?: OneOrMany<string> }> };
   StartPrice?: TradingPrice;
   Quantity?: string;
   SellingStatus?: { QuantitySold?: string };
 }
 
+/** Parsed XML (values kept as strings); ebay-api always gives arrays under `*Array` tags. */
 interface TradingItem {
   ItemID?: string;
   Title?: string;
@@ -152,7 +152,8 @@ const toVariation = (variation: TradingVariation): ListingVariation => ({
   attributes: Object.fromEntries(
     asArray(variation.VariationSpecifics?.NameValueList).map((specific) => [
       required(specific.Name, 'variation attribute'),
-      required(specific.Value, 'variation attribute value'),
+      // Several values (repeated <Value>) are joined, in eBay order: attributes stay strings.
+      required(asArray(specific.Value).join(', '), 'variation attribute value'),
     ]),
   ),
   price: priceOf(variation.StartPrice),
