@@ -1,5 +1,5 @@
 import { AppError } from '../../errors';
-import { type EbayApiClient, invalidResponse, required } from '../ebayApi';
+import { decimalAmount, type EbayApiClient, invalidResponse, required } from '../ebayApi';
 import { ebayStatusOf } from '../ebayErrors';
 
 type Amount = { amount: string; currency: string };
@@ -122,7 +122,7 @@ const filterOf = ({ status, since }: OrderQuery): string | undefined => {
 };
 
 const amountOf = (amount: EbayAmount | undefined, what: string): Amount => ({
-  amount: required(amount?.value, what),
+  amount: decimalAmount(amount?.value, what),
   currency: required(amount?.currency, `${what} currency`),
 });
 

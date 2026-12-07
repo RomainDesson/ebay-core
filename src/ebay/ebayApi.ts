@@ -65,6 +65,13 @@ export const required = (value: string | undefined, what: string): string => {
   return value;
 };
 
+/** An eBay amount with two decimals, by string handling ("13.5" → "13.50"), never a float. */
+export const decimalAmount = (value: string | undefined, what: string): string => {
+  const match = /^(\d+)(?:\.(\d{1,2}))?$/.exec(required(value, what));
+  if (!match) throw invalidResponse(`${what} invalid`);
+  return `${match[1]}.${(match[2] ?? '').padEnd(2, '0')}`;
+};
+
 export function parseTokenResponse(data: unknown): TokenResponse {
   const token = (typeof data === 'object' && data !== null ? data : {}) as Record<string, unknown>;
   if (!isFilledString(token.access_token)) throw invalidResponse('no access token');
