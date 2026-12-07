@@ -108,6 +108,9 @@ const forbiddenInEbay = (specifier: string, file: string): boolean =>
 
 const CONSOLE_CALL = /\bconsole\s*\./;
 
+/** Code is TypeScript only; Markdown is the documentation next to the code. */
+const ALLOWED_SRC_EXTENSIONS = ['.ts', '.md'];
+
 /** pino is reserved to src/logging. */
 const isPinoOutsideLogging = (specifier: string, file: string): boolean =>
   !isInside(file, LOGGING_DIR) && isPackage(specifier, 'pino');
@@ -161,9 +164,11 @@ const forbiddenInValidation = (specifier: string, file: string): boolean => {
 const forbiddenInContract = (specifier: string, file: string): boolean =>
   isInternalImport(specifier, file);
 
-/** Files of src that are not TypeScript, except the generated OpenAPI contract. */
-const nonTypeScriptFiles = (files: string[]): string[] =>
-  files.filter((file) => !file.endsWith('.ts') && file !== OPENAPI_JSON);
+/** Files of src that are neither TypeScript nor Markdown, except the generated OpenAPI contract. */
+const disallowedSrcFiles = (files: string[]): string[] =>
+  files.filter(
+    (file) => !ALLOWED_SRC_EXTENSIONS.includes(path.extname(file)) && file !== OPENAPI_JSON,
+  );
 
 /** A service folder never imports another service folder, except the shared modules. */
 const SHARED_SERVICE_MODULES = ['pagination', 'oauthState'];
@@ -326,8 +331,8 @@ describe('architecture', () => {
     expect(offenders).toEqual([]);
   });
 
-  it('should only contain TypeScript files in src (no .js, src/generated excluded)', () => {
-    const offenders = nonTypeScriptFiles(listAllFiles(SRC_DIR)).map((file) =>
+  it('should only contain TypeScript and Markdown files in src (no .js, src/generated excluded)', () => {
+    const offenders = disallowedSrcFiles(listAllFiles(SRC_DIR)).map((file) =>
       path.relative(SRC_DIR, file),
     );
 
@@ -539,9 +544,9 @@ describe('architecture', () => {
       const other = path.join(SRC_DIR, 'http', 'other.json');
       const script = path.join(SRC_DIR, 'index.js');
 
-      expect(nonTypeScriptFiles([OPENAPI_JSON])).toEqual([]);
-      expect(nonTypeScriptFiles([other, script])).toEqual([other, script]);
-      expect(nonTypeScriptFiles([path.join(SRC_DIR, 'config', 'openapi.json')])).toHaveLength(1);
+      expect(disallowedSrcFiles([OPENAPI_JSON])).toEqual([]);
+      expect(disallowedSrcFiles([other, script])).toEqual([other, script]);
+      expect(disallowedSrcFiles([path.join(SRC_DIR, 'config', 'openapi.json')])).toHaveLength(1);
     });
 
     it('should detect a service folder imported from another one', () => {
