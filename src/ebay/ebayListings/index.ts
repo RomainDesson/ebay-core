@@ -1,6 +1,6 @@
 import { AppError } from '../../errors';
 import { type EbayApiClient, invalidResponse, required } from '../ebayApi';
-import { isTradingQuotaError, tradingErrorCodes } from '../ebayErrors';
+import { isTradingQuotaError, tradingErrorCode } from '../ebayErrors';
 import { listingUrl } from '../tradingSites';
 
 /** A listing of the seller, in the gateway's own format. */
@@ -175,7 +175,7 @@ export async function fetchListing(
       )) as unknown as GetItemResponse;
     } catch (error) {
       // An exhausted quota wins: the item may well exist.
-      if (!isTradingQuotaError(error) && tradingErrorCodes(error)[0] === ITEM_NOT_FOUND_CODE) {
+      if (!isTradingQuotaError(error) && tradingErrorCode(error) === ITEM_NOT_FOUND_CODE) {
         throw listingNotFound();
       }
       throw error;
@@ -242,7 +242,7 @@ export async function endFixedPriceItem(
       );
     } catch (error) {
       // Ended between our read and this write: the goal is reached, the caller reads it again.
-      if (tradingErrorCodes(error)[0] === LISTING_CLOSED_CODE) return;
+      if (tradingErrorCode(error) === LISTING_CLOSED_CODE) return;
       throw error;
     }
   });

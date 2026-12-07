@@ -269,6 +269,78 @@ describe('fromEbayError with Trading quota errors', () => {
   });
 });
 
+describe('fromEbayError with Trading warnings', () => {
+  const warning = {
+    ErrorCode: '10001',
+    SeverityCode: 'Warning',
+    ErrorClassification: 'RequestError',
+  };
+
+  it('should map a refused token to EBAY_AUTH_EXPIRED when a Warning comes before the Error', () => {
+    // Given
+    const original = new EBayApiError(
+      'Trading failure',
+      'Trading failure',
+      {
+        Ack: 'Failure',
+        Errors: [warning, { ErrorCode: '931', SeverityCode: 'Error' }],
+      } as never,
+      10001,
+      {} as never,
+    );
+
+    // When
+    const error = fromEbayError(original);
+
+    // Then
+    expect(error.code).toBe('EBAY_AUTH_EXPIRED');
+  });
+
+  it('should map the first Error to EBAY_REQUEST_REJECTED when a Warning comes before it', () => {
+    // Given
+    const original = tradingFailure([
+      warning,
+      { ErrorCode: '21916736', SeverityCode: 'Error', ErrorClassification: 'RequestError' },
+    ]);
+
+    // When
+    const error = fromEbayError(original);
+
+    // Then
+    expect(error.code).toBe('EBAY_REQUEST_REJECTED');
+    expect(error.details).toEqual({ ebayErrorCode: 21916736 });
+  });
+
+  it('should map to EBAY_API_ERROR when a Warning comes before an Error that is a SystemError', () => {
+    // Given
+    const original = tradingFailure([
+      warning,
+      { ErrorCode: '10007', SeverityCode: 'Error', ErrorClassification: 'SystemError' },
+    ]);
+
+    // When
+    const error = fromEbayError(original);
+
+    // Then
+    expect(error.code).toBe('EBAY_API_ERROR');
+  });
+
+  it('should let the first Error decide when a later Error is a SystemError', () => {
+    // Given
+    const original = tradingFailure([
+      { ErrorCode: '515', SeverityCode: 'Error', ErrorClassification: 'RequestError' },
+      { ErrorCode: '10007', SeverityCode: 'Error', ErrorClassification: 'SystemError' },
+    ]);
+
+    // When
+    const error = fromEbayError(original);
+
+    // Then
+    expect(error.code).toBe('EBAY_REQUEST_REJECTED');
+    expect(error.details).toEqual({ ebayErrorCode: 515 });
+  });
+});
+
 describe('isInvalidGrant', () => {
   const invalidGrantAxios = () => {
     const error = secretAxiosError(400);

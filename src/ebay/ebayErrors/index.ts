@@ -36,32 +36,48 @@ export function ebayStatusOf(error: unknown): number | undefined {
  */
 const TRADING_TOKEN_REFUSED_CODES = new Set(['21917053', '21916984', '931', '932']);
 
+type TradingErrorEntry = {
+  ErrorCode?: unknown;
+  SeverityCode?: unknown;
+  ErrorClassification?: unknown;
+};
+
+/** Every `<Errors>` entry of a Trading failure (ebay-api keeps the parsed answer in `meta`). */
+const tradingErrorsOf = (error: unknown): TradingErrorEntry[] => {
+  const errors = (Object(error).meta as { Errors?: unknown } | undefined)?.Errors;
+  return (Array.isArray(errors) ? errors : [errors]).filter(
+    (entry): entry is TradingErrorEntry => typeof entry === 'object' && entry !== null,
+  );
+};
+
+/** Codes of every `<Errors>` entry, warnings included (the quota check reads them all). */
+const tradingErrorCodes = (error: unknown): string[] =>
+  tradingErrorsOf(error)
+    .map((entry) => entry.ErrorCode)
+    .filter((code) => code !== undefined)
+    .map(String);
+
+/** The entry that decides: the first one that is not a Warning. */
+const firstTradingError = (error: unknown): TradingErrorEntry | undefined =>
+  tradingErrorsOf(error).find((entry) => entry.SeverityCode !== 'Warning');
+
+/** Code of the first Trading error, warnings skipped (e.g. 17 on GetItem, 1047 on End…). */
+export const tradingErrorCode = (error: unknown): string | undefined => {
+  const code = firstTradingError(error)?.ErrorCode;
+  return code === undefined ? undefined : String(code);
+};
+
 /** True when eBay refused the access token: an HTTP 401, or its Trading equivalent. */
 const isTokenRefused = (error: unknown): boolean =>
   ebayStatusOf(error) === 401 ||
-  (isLibError(error) && TRADING_TOKEN_REFUSED_CODES.has(String(error.errorCode)));
+  (isLibError(error) && TRADING_TOKEN_REFUSED_CODES.has(String(tradingErrorCode(error))));
 
-/** Codes of every `<Errors>` of a Trading failure (ebay-api keeps the parsed answer in `meta`). */
-export const tradingErrorCodes = (error: unknown): string[] => {
-  const meta: { Errors?: unknown } | undefined = Object(error).meta;
-  const errors = meta?.Errors;
-  return (Array.isArray(errors) ? errors : [errors])
-    .map((entry) => (entry as { ErrorCode?: unknown } | undefined)?.ErrorCode)
-    .filter((code) => code !== undefined)
-    .map(String);
-};
-
-type TradingErrorEntry = { ErrorCode?: unknown; ErrorClassification?: unknown };
-
-/** First `<Errors>` entry of a Trading failure (Ack Failure), if it is one. */
+/** First Trading error of an Ack Failure, warnings skipped; undefined for any other error. */
 const tradingFailureOf = (error: unknown): TradingErrorEntry | undefined => {
-  if (!isLibError(error)) return undefined;
-  const meta = (error.meta ?? {}) as {
-    Ack?: unknown;
-    Errors?: TradingErrorEntry | TradingErrorEntry[];
-  };
-  if (meta.Ack !== 'Failure') return undefined;
-  return Array.isArray(meta.Errors) ? meta.Errors[0] : meta.Errors;
+  if (!isLibError(error) || (error.meta as { Ack?: unknown } | undefined)?.Ack !== 'Failure') {
+    return undefined;
+  }
+  return firstTradingError(error);
 };
 
 /** Trading error codes for an exhausted call quota (HTTP 200 + Ack Failure). */
