@@ -244,6 +244,9 @@ const toSchema = (schema: z.ZodType, io: 'input' | 'output'): JsonSchema => {
         jsonSchema.type = 'string';
         jsonSchema.format = 'date-time';
       }
+      // z.int() adds the safe-integer range: noise for a client, not a rule of the API.
+      if (jsonSchema.maximum === Number.MAX_SAFE_INTEGER) delete jsonSchema.maximum;
+      if (jsonSchema.minimum === Number.MIN_SAFE_INTEGER) delete jsonSchema.minimum;
     },
   });
   return json;
@@ -327,7 +330,8 @@ const operationOf = (route: RouteSpec): JsonSchema => {
     ...(route.body
       ? {
           requestBody: {
-            required: true,
+            // express.json() leaves {} without a body: optional when {} is a valid body.
+            required: !route.body.safeParse({}).success,
             content: { 'application/json': { schema: toSchema(route.body, 'input') } },
           },
         }
