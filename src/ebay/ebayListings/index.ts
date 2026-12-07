@@ -18,6 +18,8 @@ export interface Listing {
   /** Gallery photo; null when the listing has none (eBay's stock image is dropped). */
   imageUrl: string | null;
   status: 'ACTIVE' | 'ENDED';
+  /** Multi-variation listing: lowest variation price, quantities summed over the variations. */
+  hasVariations: boolean;
 }
 
 export interface ListingPagination {
@@ -26,17 +28,27 @@ export interface ListingPagination {
 }
 
 /** Parsed XML (values kept as strings); ebay-api always gives arrays under `*Array` tags. */
+type TradingPrice = { value?: string; currencyID?: string };
+
+interface TradingVariation {
+  StartPrice?: TradingPrice;
+  Quantity?: string;
+  SellingStatus?: { QuantitySold?: string };
+}
+
 interface TradingItem {
   ItemID?: string;
   Title?: string;
   Quantity?: string;
   Seller?: { UserID?: string };
   SellingStatus?: {
-    CurrentPrice?: { value?: string; currencyID?: string };
+    CurrentPrice?: TradingPrice;
     QuantitySold?: string;
     ListingStatus?: string;
   };
   PictureDetails?: { GalleryURL?: string };
+  /** One Variation is parsed as an object, several as an array. */
+  Variations?: { Variation?: TradingVariation | TradingVariation[] };
 }
 
 interface GetMyeBaySellingResponse {
@@ -91,41 +103,69 @@ const imageOf = (item: TradingItem): string | null => {
   return url === undefined || STOCK_IMAGE.test(url) ? null : url;
 };
 
-/** Missing required fields reject the whole answer: a Listing never holds placeholders. */
+const priceOf = (price: TradingPrice | undefined): Listing['price'] => ({
+  amount: decimalAmount(price?.value, 'price'),
+  currency: required(price?.currencyID, 'currency'),
+});
+
+/** Comparable without floats: amounts always carry two decimals. */
+const cents = ({ amount }: Listing['price']): bigint => BigInt(amount.replace('.', ''));
+
+type Stock = Pick<Listing, 'quantityAvailable' | 'quantitySold'>;
+
+/** One rule everywhere: still available = listed quantity - quantity sold. */
+const stockOf = (quantity: string | undefined, sold: string | undefined): Stock => {
+  const quantitySold = count(sold ?? '0', 'quantity sold');
+  const quantityAvailable = count(quantity, 'quantity') - quantitySold;
+  if (quantityAvailable < 0) throw invalidResponse('listing quantity sold above quantity');
+  return { quantityAvailable, quantitySold };
+};
+
+const variationsOf = (item: TradingItem): TradingVariation[] => {
+  const variations = item.Variations?.Variation ?? [];
+  return Array.isArray(variations) ? variations : [variations];
+};
+
+/** Price and stock of the listing; a multi-variation one ignores the item-level values. */
+const offerOf = (item: TradingItem): Pick<Listing, 'price' | 'hasVariations'> & Stock => {
+  const variations = variationsOf(item);
+  if (variations.length === 0) {
+    return {
+      price: priceOf(item.SellingStatus?.CurrentPrice),
+      ...stockOf(item.Quantity, item.SellingStatus?.QuantitySold),
+      hasVariations: false,
+    };
+  }
+  const prices = variations.map((variation) => priceOf(variation.StartPrice));
+  const stocks = variations.map((variation) =>
+    stockOf(variation.Quantity, variation.SellingStatus?.QuantitySold),
+  );
+  return {
+    price: prices.reduce((lowest, price) => (cents(price) < cents(lowest) ? price : lowest)),
+    quantityAvailable: stocks.reduce((sum, stock) => sum + stock.quantityAvailable, 0),
+    quantitySold: stocks.reduce((sum, stock) => sum + stock.quantitySold, 0),
+    hasVariations: true,
+  };
+};
+
+/** One rule for the list and the detail; missing required fields reject the whole answer. */
 const toListing = (
   client: EbayApiClient,
   item: TradingItem,
-  quantityAvailable: number,
-  quantitySold: number,
   status: Listing['status'],
 ): Listing => {
   const id = required(item.ItemID, 'id');
+  const { hasVariations, ...offer } = offerOf(item);
   return {
     id,
     title: required(item.Title, 'title'),
-    price: {
-      amount: decimalAmount(item.SellingStatus?.CurrentPrice?.value, 'price'),
-      currency: required(item.SellingStatus?.CurrentPrice?.currencyID, 'currency'),
-    },
-    quantityAvailable,
-    quantitySold,
+    ...offer,
     // Built, not eBay's ViewItemURL: the list gives the listing site's domain, not the account's.
     url: listingUrl(client.config.marketplaceId, Boolean(client.config.sandbox), id),
     imageUrl: imageOf(item),
     status,
+    hasVariations,
   };
-};
-
-/** One rule for the list and the detail: still available = listed quantity - quantity sold. */
-const toListingWith = (
-  client: EbayApiClient,
-  item: TradingItem,
-  status: Listing['status'],
-): Listing => {
-  const quantitySold = count(item.SellingStatus?.QuantitySold ?? '0', 'quantity sold');
-  const quantityAvailable = count(item.Quantity, 'quantity') - quantitySold;
-  if (quantityAvailable < 0) throw invalidResponse('listing quantity sold above quantity');
-  return toListing(client, item, quantityAvailable, quantitySold, status);
 };
 
 /** `total` is required as soon as eBay sends an ActiveList (absent: no active listing). */
@@ -145,7 +185,7 @@ export async function fetchActiveListings(
   );
   const activeList = data.ActiveList;
   return {
-    items: (activeList?.ItemArray?.Item ?? []).map((item) => toListingWith(client, item, 'ACTIVE')),
+    items: (activeList?.ItemArray?.Item ?? []).map((item) => toListing(client, item, 'ACTIVE')),
     total: totalOf(activeList),
   };
 }
@@ -181,7 +221,7 @@ export async function fetchListing(
   }
   const status = LISTING_STATUSES.get(item.SellingStatus?.ListingStatus);
   if (!status) throw invalidResponse('listing status unknown');
-  return toListingWith(client, item, status);
+  return toListing(client, item, status);
 }
 
 /** A listing change: at least one field; only the fields given are sent to eBay. */

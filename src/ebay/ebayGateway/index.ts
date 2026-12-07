@@ -113,6 +113,13 @@ export function createEbayGateway({ clients }: EbayGatewayDependencies): EbayGat
       if (listing.status === 'ENDED') {
         throw new AppError('LISTING_ENDED', 'The listing has ended and cannot be changed');
       }
+      // ReviseInventoryStatus needs a variation's SKU, not handled yet (#69).
+      if (listing.hasVariations) {
+        throw new AppError(
+          'LISTING_HAS_VARIATIONS',
+          'Listings with variations cannot be changed yet',
+        );
+      }
       await clients.withAccount(
         accountId,
         (client) => reviseInventoryStatus(client, itemId, revision),
