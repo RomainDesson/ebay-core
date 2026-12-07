@@ -17,6 +17,7 @@ const SHA = 'a'.repeat(39) + '1';
 const PREVIOUS_SHA = 'b'.repeat(39) + '2';
 const SECRETS = ['secret-marker-gateway', 'secret-marker-pg'];
 const HEALTH_URL = 'http://127.0.0.1:3000/health';
+const WAIT_TIMEOUT = /--wait-timeout[ =][1-9][0-9]*(\s|$)/;
 
 const FAKE_DOCKER = `#!/bin/bash
 kind=other
@@ -46,6 +47,12 @@ echo "backup" >> "$CALL_LOG"
 exit 0
 `;
 
+const FAKE_FLOCK = `#!/bin/bash
+echo "flock" >> "$CALL_LOG"
+[ -n "\${FAKE_LOCK_BUSY-}" ] && exit 1
+exit 0
+`;
+
 type Result = { status: number | null; stdout: string; stderr: string };
 
 /** A scratch VPS directory with the real deploy.sh, fake docker/curl/backup and a call log. */
@@ -68,6 +75,7 @@ class DeployHarness {
     this.writeExecutable('backup.sh', FAKE_BACKUP);
     this.writeExecutable('bin/docker', FAKE_DOCKER);
     this.writeExecutable('bin/curl', FAKE_CURL);
+    this.writeExecutable('bin/flock', FAKE_FLOCK);
     const tagLine = previousTag ? `EBAY_CORE_TAG=${previousTag}\n` : '';
     this.initialEnv =
       `GATEWAY_API_KEY=${SECRETS[0]}\n${tagLine}POSTGRES_PASSWORD=${SECRETS[1]}\nLOG_LEVEL=info\n`;
@@ -107,10 +115,11 @@ class DeployHarness {
       : [];
   }
 
-  /** Calls reduced to `backup`, `pull:<tag>`, `up:<tag>`, `prune`, `curl`. */
+  /** Calls reduced to `flock`, `backup`, `pull:<tag>`, `up:<tag>`, `prune`, `curl`. */
   steps(): string[] {
     return this.calls().map((line) => {
       const tag = /tag=(\S*)/.exec(line)?.[1] ?? '';
+      if (line === 'flock') return 'flock';
       if (line === 'backup') return 'backup';
       if (line.startsWith('curl')) return 'curl';
       if (line.startsWith('docker pull')) return `pull:${tag}`;
@@ -164,6 +173,7 @@ describe('deploy.sh', () => {
       ['a 39-character sha', SHA.slice(1), SHA.slice(1)],
       ['a 41-character sha', `${SHA}0`, `${SHA}0`],
       ['an empty command', '', '\u0000'],
+      ['a sha followed by a newline and a command', `${SHA}\nid`, 'id'],
     ])('should refuse %s and do nothing', (_name, input, leak) => {
       // Given
       const vps = start(PREVIOUS_SHA);
@@ -217,13 +227,21 @@ describe('deploy.sh', () => {
 
       // Then
       expect(result.status).toBe(0);
-      expect(vps.steps()).toEqual(['backup', `pull:${SHA}`, `up:${SHA}`, 'curl', 'prune']);
+      expect(vps.steps()).toEqual([
+        'flock',
+        'backup',
+        `pull:${SHA}`,
+        `up:${SHA}`,
+        'curl',
+        'prune',
+      ]);
       const calls = vps.calls();
-      expect(calls[1]).toContain('compose --env-file .env.production');
       expect(calls[2]).toContain('compose --env-file .env.production');
-      expect(calls[2]).toContain('up -d --wait');
-      expect(calls[3]).toContain(HEALTH_URL);
-      expect(calls[4]).toContain('image prune');
+      expect(calls[3]).toContain('compose --env-file .env.production');
+      expect(calls[3]).toContain('up -d --wait');
+      expect(calls[3]).toMatch(WAIT_TIMEOUT);
+      expect(calls[4]).toContain(HEALTH_URL);
+      expect(calls[5]).toContain('image prune');
       expect(result.stdout).toContain(SHA);
       expectNoSecrets(result);
     });
@@ -284,6 +302,23 @@ describe('deploy.sh', () => {
     });
   });
 
+  describe('lock', () => {
+    it('should refuse and do nothing when another deploy holds the lock', () => {
+      // Given
+      const vps = start(PREVIOUS_SHA);
+
+      // When
+      const result = vps.run({ ssh: SHA, fake: { FAKE_LOCK_BUSY: '1' } });
+
+      // Then
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toMatch(/another deploy/i);
+      expect(vps.steps()).toEqual(['flock']);
+      expect(vps.env()).toBe(vps.initialEnv);
+      expectNoSecrets(result);
+    });
+  });
+
   describe('failures before the new version runs', () => {
     it('should stop when the backup fails', () => {
       // Given
@@ -294,7 +329,7 @@ describe('deploy.sh', () => {
 
       // Then
       expect(result.status).not.toBe(0);
-      expect(vps.steps()).toEqual(['backup']);
+      expect(vps.steps()).toEqual(['flock', 'backup']);
       expect(vps.env()).toBe(vps.initialEnv);
       expectNoSecrets(result);
     });
@@ -308,27 +343,26 @@ describe('deploy.sh', () => {
 
       // Then
       expect(result.status).not.toBe(0);
-      expect(vps.steps()).toEqual(['backup', `pull:${SHA}`]);
+      expect(vps.steps()).toEqual(['flock', 'backup', `pull:${SHA}`]);
       expect(vps.env()).toBe(vps.initialEnv);
       expectNoSecrets(result);
     });
   });
 
   describe('rollback', () => {
-    it.each([
-      ['a sha from the file', PREVIOUS_SHA],
-      ['main when the file has no tag', undefined],
-    ])('should restart the previous version when up fails (previous: %s)', (_name, previous) => {
+    it('should restart the previous sha when up fails', () => {
       // Given
-      const vps = start(previous);
+      const vps = start(PREVIOUS_SHA);
 
       // When
       const result = vps.run({ ssh: SHA, fake: { FAKE_UP_FAIL_TAGS: SHA } });
 
       // Then
       expect(result.status).not.toBe(0);
-      expect(vps.steps()).toEqual(['backup', `pull:${SHA}`, `up:${SHA}`, `up:${previous ?? 'main'}`]);
-      expect(vps.calls()[3]).toContain('up -d --wait');
+      expect(vps.steps()).toEqual(['flock', 'backup', `pull:${SHA}`, `up:${SHA}`, `up:${PREVIOUS_SHA}`]);
+      expect(vps.calls()[4]).toContain('up -d --wait');
+      expect(vps.calls()[3]).toMatch(WAIT_TIMEOUT);
+      expect(vps.calls()[4]).toMatch(WAIT_TIMEOUT);
       expect(vps.env()).toBe(vps.initialEnv);
       expect(result.stdout + result.stderr).toMatch(/rolled back/i);
       expectNoSecrets(result);
@@ -347,6 +381,7 @@ describe('deploy.sh', () => {
       // Then
       expect(result.status).not.toBe(0);
       expect(vps.steps()).toEqual([
+        'flock',
         'backup',
         `pull:${SHA}`,
         `up:${SHA}`,
@@ -370,8 +405,46 @@ describe('deploy.sh', () => {
 
       // Then
       expect(result.status).not.toBe(0);
-      expect(vps.steps()).toEqual(['backup', `pull:${SHA}`, `up:${SHA}`, `up:${PREVIOUS_SHA}`]);
+      expect(vps.steps()).toEqual(['flock', 'backup', `pull:${SHA}`, `up:${SHA}`, `up:${PREVIOUS_SHA}`]);
       expect(result.stdout + result.stderr).toMatch(/rollback failed/i);
+      expectNoSecrets(result);
+    });
+  });
+
+  describe('first deploy without a reliable previous version', () => {
+    it.each([
+      ['no tag line', undefined],
+      ['EBAY_CORE_TAG=main', 'main'],
+    ])('should not start another version when up fails (%s)', (_name, previous) => {
+      // Given
+      const vps = start(previous);
+
+      // When
+      const result = vps.run({ ssh: SHA, fake: { FAKE_UP_FAIL_TAGS: SHA } });
+
+      // Then
+      expect(result.status).not.toBe(0);
+      expect(vps.steps()).toEqual(['flock', 'backup', `pull:${SHA}`, `up:${SHA}`]);
+      expect(vps.env()).toBe(vps.initialEnv);
+      expect(result.stdout + result.stderr).toMatch(/no previous version/i);
+      expectNoSecrets(result);
+    });
+
+    it.each([
+      ['no tag line', undefined],
+      ['EBAY_CORE_TAG=main', 'main'],
+    ])('should not start another version when the health check fails (%s)', (_name, previous) => {
+      // Given
+      const vps = start(previous);
+
+      // When
+      const result = vps.run({ ssh: SHA, fake: { FAKE_CURL_FAIL_TAG: SHA } });
+
+      // Then
+      expect(result.status).not.toBe(0);
+      expect(vps.steps()).toEqual(['flock', 'backup', `pull:${SHA}`, `up:${SHA}`, 'curl']);
+      expect(vps.env()).toBe(vps.initialEnv);
+      expect(result.stdout + result.stderr).toMatch(/no previous version/i);
       expectNoSecrets(result);
     });
   });

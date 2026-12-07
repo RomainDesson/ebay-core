@@ -205,6 +205,14 @@ Après un `publish` réussi sur `main`, le job `deploy` de la CI lance `deploy.s
 
 `deploy.sh` (dans `/opt/ebay-core`) : refuse tout ce qui n'est pas un SHA de 40 caractères hexadécimaux, sauvegarde (`backup.sh`), `pull` de l'image `:<sha>`, `up -d --wait`, contrôle de `/health`, puis supprime les images ebay-core inutilisées. Si `up` ou `/health` échoue, il remet la version d'avant (ligne `EBAY_CORE_TAG` de `.env.production`) et sort en erreur : le job est rouge. Il n'affiche aucun secret.
 
+Délai : `up --wait` est borné (`--wait-timeout`) ; un dépassement est un échec comme un autre. Verrou : `deploy.sh` prend un verrou `flock` (`.deploy.lock`) ; un second déploiement lancé pendant le premier (à la main ou par la CI) échoue tout de suite, sans rien toucher.
+
+**Premier déploiement** : sans ligne `EBAY_CORE_TAG` (ou avec `main`), il n'y a pas de version précédente fiable (l'image `main` locale peut être n'importe laquelle). Si ce déploiement échoue, `deploy.sh` remet `.env.production` tel quel, ne relance rien et sort en erreur (`no previous version`) : déployer alors à la main un SHA connu (`./deploy.sh <sha>`).
+
+**Mises en garde**
+- Le retour arrière ne défait pas une migration : si la version en échec a migré la base, restaurer la sauvegarde faite juste avant par `deploy.sh` (« Restaurer en place »).
+- **Ne jamais activer Tailscale SSH** (`tailscale up --ssh` / `tailscale set --ssh`) sur le VPS : Tailscale répondrait lui-même sur le port 22 du tailnet, sans `authorized_keys`, et la clé limitée à `deploy.sh` ne s'appliquerait plus.
+
 Tant que l'environnement GitHub `vps-sandbox` n'a aucun secret, le job est ignoré (avertissement, job vert). S'il n'en a qu'une partie, il échoue.
 
 #### Mise en place (une fois)
@@ -223,12 +231,12 @@ Tant que l'environnement GitHub `vps-sandbox` n'a aucun secret, le job est ignor
 3. **Clé SSH de déploiement**, générée sur le VPS (la clé privée ne sert qu'au secret GitHub, puis est effacée) :
    ```bash
    cd ~ && ssh-keygen -t ed25519 -N '' -C ebay-core-ci-deploy -f ci-deploy
-   echo "from=\"100.64.0.0/10,fd7a:115c:a1e0::/48\",command=\"/opt/ebay-core/deploy.sh\",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-user-rc $(cat ci-deploy.pub)" >> ~/.ssh/authorized_keys
+   echo "restrict,from=\"100.64.0.0/10,fd7a:115c:a1e0::/48\",command=\"/opt/ebay-core/deploy.sh\",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-user-rc $(cat ci-deploy.pub)" >> ~/.ssh/authorized_keys
    ssh -i ci-deploy -o IdentitiesOnly=yes deploy@<hote> id   # doit être refusé par deploy.sh, sans rien lancer
    cat ci-deploy        # à copier dans le secret VPS_SSH_KEY, puis :
    rm ci-deploy ci-deploy.pub
    ```
-   `from=` : la clé n'est acceptée que depuis une adresse du tailnet. `command=` : quoi que demande le client, sshd lance `deploy.sh` (la commande demandée arrive dans `SSH_ORIGINAL_COMMAND`) ; pas de shell, de `scp`, de tunnel.
+   `restrict` (OpenSSH ≥ 7.2 ; Ubuntu 24.04 a la 9.6) coupe tout ce qui n'est pas réautorisé, y compris les options ajoutées par les futures versions ; la liste `no-*` le redit pour la lecture. `from=` : la clé n'est acceptée que depuis une adresse du tailnet. `command=` : quoi que demande le client, sshd lance `deploy.sh` (la commande demandée arrive dans `SSH_ORIGINAL_COMMAND`) ; pas de shell, de `scp`, de tunnel.
 4. **Clé d'hôte du VPS** pour `known_hosts` (vérifiée par le job, jamais ignorée) :
    ```bash
    echo "<hote> $(cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)"
