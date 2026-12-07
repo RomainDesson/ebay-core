@@ -137,10 +137,10 @@ La CI publie l'image sur GHCR à chaque push sur `main`, une fois tous les jobs 
 6. **Fichiers de déploiement** dans `/opt/ebay-core`.
    ```bash
    sudo mkdir -p /opt/ebay-core && sudo chown deploy:deploy /opt/ebay-core && cd /opt/ebay-core
-   for f in compose.yaml backup.sh restore-check.sh ebay-core-backup.service ebay-core-backup.timer; do
+   for f in compose.yaml backup.sh restore-check.sh deploy.sh ebay-core-backup.service ebay-core-backup.timer; do
      curl -fsSLO "https://raw.githubusercontent.com/RomainDesson/ebay-core/main/deploy/vps/$f"
    done
-   chmod +x backup.sh restore-check.sh
+   chmod +x backup.sh restore-check.sh deploy.sh
    ```
 7. **`.env.production`** (`chmod 600`). Les secrets sont générés sur le serveur, jamais affichés, et **différents** de ceux du poste de dev. Puis compléter avec un éditeur : `EBAY_APP_ID`, `EBAY_CERT_ID`, `EBAY_DEV_ID`, `EBAY_RUNAME` (clés **sandbox**), `EBAY_MARKETPLACE_ID` si besoin. Pas de `DATABASE_URL` (construite par le compose) ni de `DEBUG`.
    ```bash
@@ -191,10 +191,77 @@ La CI publie l'image sur GHCR à chaque push sur `main`, une fois tous les jobs 
 
 Depuis `/opt/ebay-core`, avec `C="docker compose --env-file .env.production"`.
 
-- **Mettre à jour** (nouvelle image publiée par `main`) : `$C pull && $C up -d --wait`, puis `docker image prune -f`. Les migrations s'appliquent au démarrage. Faire une sauvegarde avant (`./backup.sh`).
-- **Revenir à une version** : ajouter `EBAY_CORE_TAG=<sha du commit>` dans `.env.production`, puis `$C up -d --wait` (retirer la ligne pour revenir à `main`). Un tag peut être repoussé ; un digest, non. En production (#38), épingler l'image par digest : relever `docker image inspect --format '{{index .RepoDigests 0}}' ghcr.io/romaindesson/ebay-core:<sha>` puis mettre `EBAY_CORE_TAG=<sha>@sha256:<digest>` (Docker utilise alors le digest et ignore le tag). Les migrations ne se défont pas : si la version cible est antérieure à une migration, restaurer la sauvegarde faite avant la mise à jour.
+- **Mettre à jour** : automatique après chaque merge sur `main` (voir « Déploiement automatique »). À la main, une version précise : `./deploy.sh <sha du commit>` (sauvegarde, `pull`, `up -d --wait`, contrôle de `/health`, nettoyage des images ; retour à la version précédente si l'un échoue). Les migrations s'appliquent au démarrage.
+- **Revenir à une version** : `./deploy.sh <sha du commit>`. La version en place est la ligne `EBAY_CORE_TAG=<sha>` de `.env.production`, écrite par `deploy.sh` (sans cette ligne : `main`) ; `$C up -d` la relit. Un tag peut être repoussé ; un digest, non. En production (#38), épingler l'image par digest : relever `docker image inspect --format '{{index .RepoDigests 0}}' ghcr.io/romaindesson/ebay-core:<sha>` puis mettre `EBAY_CORE_TAG=<sha>@sha256:<digest>` (Docker utilise alors le digest et ignore le tag). Les migrations ne se défont pas : si la version cible est antérieure à une migration, restaurer la sauvegarde faite avant la mise à jour.
 - **Mettre à jour les fichiers de `deploy/vps/`** : les retélécharger comme à l'étape 6 (et recopier les unités systemd si elles ont changé).
 - **Logs** : `$C logs -f app` (JSON, 3 × 10 Mo gardés par conteneur). Ils disparaissent avec le conteneur : une mise à jour ou un `up --force-recreate` repart de zéro ; un simple `restart` les garde. Sauvegardes : `systemctl list-timers ebay-core-backup.timer` et `sudo journalctl -u ebay-core-backup`.
 - **Restaurer en place** : `$C stop app`, puis `$C exec -T postgres pg_restore -U ebay -d ebay_core --clean --if-exists --no-owner < /mnt/ebay-core/backups/<fichier>.dump`, puis `$C up -d --wait` et vérifier `GET /accounts`. Toujours `./restore-check.sh <fichier>` d'abord.
 - **Limites mémoire** : app 384 Mo (tas Node 192 Mo), Postgres 256 Mo (`shared_buffers` 64 Mo, 20 connexions), 2 Go de swap. `docker stats --no-stream` pour surveiller.
 - Les sauvegardes sont sur le même volume que la base : elles protègent d'une erreur ou d'une corruption, pas de la perte du volume. Une copie hors du serveur viendra avec la production (#38).
+
+### Déploiement automatique
+
+Après un `publish` réussi sur `main`, le job `deploy` de la CI lance `deploy.sh` sur le VPS avec le SHA du commit. Chemin : le runner rejoint le tailnet comme nœud **éphémère** tagué `tag:ci-deploy`, puis se connecte en SSH avec une clé qui ne peut lancer que `deploy.sh`. Aucun port public de plus.
+
+`deploy.sh` (dans `/opt/ebay-core`) : refuse tout ce qui n'est pas un SHA de 40 caractères hexadécimaux, sauvegarde (`backup.sh`), `pull` de l'image `:<sha>`, `up -d --wait`, contrôle de `/health`, puis supprime les images ebay-core inutilisées. Si `up` ou `/health` échoue, il remet la version d'avant (ligne `EBAY_CORE_TAG` de `.env.production`) et sort en erreur : le job est rouge. Il n'affiche aucun secret.
+
+Délai : `up --wait` est borné (`--wait-timeout`) ; un dépassement est un échec comme un autre. Verrou : `deploy.sh` prend un verrou `flock` (`.deploy.lock`) ; un second déploiement lancé pendant le premier (à la main ou par la CI) échoue tout de suite, sans rien toucher.
+
+**Premier déploiement** : sans ligne `EBAY_CORE_TAG` (ou avec `main`), il n'y a pas de version précédente fiable (l'image `main` locale peut être n'importe laquelle). Si ce déploiement échoue, `deploy.sh` remet `.env.production` tel quel, ne relance rien et sort en erreur (`no previous version`) : déployer alors à la main un SHA connu (`./deploy.sh <sha>`).
+
+**Mises en garde**
+- Le retour arrière ne défait pas une migration : si la version en échec a migré la base, restaurer la sauvegarde faite juste avant par `deploy.sh` (« Restaurer en place »).
+- **Ne jamais activer Tailscale SSH** (`tailscale up --ssh` / `tailscale set --ssh`) sur le VPS : Tailscale répondrait lui-même sur le port 22 du tailnet, sans `authorized_keys`, et la clé limitée à `deploy.sh` ne s'appliquerait plus.
+
+Tant que l'environnement GitHub `vps-sandbox` n'a aucun secret, le job est ignoré (avertissement, job vert). S'il n'en a qu'une partie, il échoue.
+
+#### Mise en place (une fois)
+
+1. **Client OAuth Tailscale** (console Tailscale > Settings > Trust credentials > OAuth client) : scope **Auth Keys : Write** seulement, tag `tag:ci-deploy`. Noter l'id et le secret (affiché une seule fois).
+2. **Politique du tailnet** (Access controls). Le tag n'atteint que le port 22 du VPS. `<ip-tailscale-du-vps>` : `tailscale ip -4` sur le VPS, à n'écrire que dans la console.
+   ```jsonc
+   "tagOwners": { "tag:ci-deploy": ["autogroup:admin"] },
+   "hosts": { "ebay-vps": "<ip-tailscale-du-vps>" },
+   "grants": [
+     { "src": ["tag:ci-deploy"], "dst": ["ebay-vps"], "ip": ["tcp:22"] }
+     // + les règles existantes
+   ]
+   ```
+   **Une règle `"src": ["*"]` donne tout aux tags** : la politique par défaut (`*` → `*`) doit devenir `"src": ["autogroup:member"]`. Sinon le runner atteint tout le tailnet, API (8443) comprise. Vérifier dans l'onglet « Preview rules » de la console : pour `tag:ci-deploy`, seul `ebay-vps:22`.
+3. **Clé SSH de déploiement**, générée sur le VPS (la clé privée ne sert qu'au secret GitHub, puis est effacée) :
+   ```bash
+   cd ~ && ssh-keygen -t ed25519 -N '' -C ebay-core-ci-deploy -f ci-deploy
+   echo "restrict,from=\"100.64.0.0/10,fd7a:115c:a1e0::/48\",command=\"/opt/ebay-core/deploy.sh\",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-user-rc $(cat ci-deploy.pub)" >> ~/.ssh/authorized_keys
+   ssh -i ci-deploy -o IdentitiesOnly=yes deploy@<hote> id   # doit être refusé par deploy.sh, sans rien lancer
+   cat ci-deploy        # à copier dans le secret VPS_SSH_KEY, puis :
+   rm ci-deploy ci-deploy.pub
+   ```
+   `restrict` (OpenSSH ≥ 7.2 ; Ubuntu 24.04 a la 9.6) coupe tout ce qui n'est pas réautorisé, y compris les options ajoutées par les futures versions ; la liste `no-*` le redit pour la lecture. `from=` : la clé n'est acceptée que depuis une adresse du tailnet. `command=` : quoi que demande le client, sshd lance `deploy.sh` (la commande demandée arrive dans `SSH_ORIGINAL_COMMAND`) ; pas de shell, de `scp`, de tunnel.
+4. **Clé d'hôte du VPS** pour `known_hosts` (vérifiée par le job, jamais ignorée) :
+   ```bash
+   echo "<hote> $(cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)"
+   ```
+5. **Environnement GitHub** (Settings > Environments > New environment `vps-sandbox`, branche `main` seulement), avec ses secrets :
+
+   | Secret | Valeur |
+   |---|---|
+   | `TS_OAUTH_CLIENT_ID` / `TS_OAUTH_SECRET` | client OAuth de l'étape 1 |
+   | `VPS_HOST` | `<hote>` (nom MagicDNS complet) |
+   | `VPS_SSH_KEY` | clé privée de l'étape 3 |
+   | `VPS_KNOWN_HOSTS` | ligne de l'étape 4 |
+6. **Premier déploiement** : relancer le job `deploy` du dernier run de `main` (ou fusionner un petit commit). Puis `https://<hote>:8443/health` → 200, et sur le VPS `grep EBAY_CORE_TAG /opt/ebay-core/.env.production` = SHA du commit.
+
+#### Rotation des secrets
+
+- **Clé SSH** : refaire l'étape 3, mettre à jour `VPS_SSH_KEY`, puis retirer l'ancienne ligne `ebay-core-ci-deploy` de `~/.ssh/authorized_keys`.
+- **Client OAuth Tailscale** : en créer un nouveau (étape 1), mettre à jour les deux secrets, puis révoquer l'ancien dans la console.
+- **Clé d'hôte** (VPS réinstallé) : refaire l'étape 4 et mettre à jour `VPS_KNOWN_HOSTS`.
+
+#### Désactivation d'urgence
+
+Une seule de ces actions suffit :
+- **Révoquer la clé SSH** : retirer sa ligne de `~/.ssh/authorized_keys` sur le VPS (effet immédiat).
+- **Couper l'accès réseau** : retirer la règle `tag:ci-deploy` de la politique du tailnet, ou révoquer le client OAuth.
+- **Bloquer le job** : dans l'environnement `vps-sandbox`, ajouter un relecteur obligatoire (chaque déploiement attend une approbation), ou supprimer ses secrets (job ignoré).
+
+Ensuite, déployer à la main une version connue : `./deploy.sh <sha>`.
