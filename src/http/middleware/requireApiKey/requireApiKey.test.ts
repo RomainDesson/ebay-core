@@ -8,6 +8,8 @@ import { type PublicRoute, requireApiKey } from '.';
 
 const API_KEY = 'test-gateway-api-key-0123456789abcdef';
 
+const READONLY_KEY = 'test-readonly-api-key-0123456789abcd';
+
 const PUBLIC: readonly PublicRoute[] = [
   { method: 'GET', path: '/health' },
   { method: 'GET', path: '/open/callback' },
@@ -17,9 +19,10 @@ const PUBLIC: readonly PublicRoute[] = [
 const makeApp = (
   publicRoutes: readonly PublicRoute[] = PUBLIC,
   logger: HttpLogger = makeTestLogger().logger,
+  readOnlyApiKey?: string,
 ): Express => {
   const app = express();
-  app.use(requireApiKey({ apiKey: API_KEY, publicRoutes }));
+  app.use(requireApiKey({ apiKey: API_KEY, readOnlyApiKey, publicRoutes }));
   app.get('/health', (_req, res) => {
     res.json({ status: 'ok' });
   });
@@ -30,7 +33,10 @@ const makeApp = (
     res.json({ callback: true });
   });
   app.get('/private', (_req, res) => {
-    res.json({ secret: true });
+    res.json({ secret: true, fingerprint: res.locals.apiKeyFingerprint });
+  });
+  app.all('/write', (_req, res) => {
+    res.json({ written: true, fingerprint: res.locals.apiKeyFingerprint });
   });
   // Same wiring as createApp: the 401 is rendered by the central error handler.
   app.use(createErrorHandler(logger));
@@ -84,7 +90,7 @@ describe('requireApiKey', () => {
         .set('Authorization', `Bearer ${API_KEY}`);
 
       expect(res.status).toBe(200);
-      expect(res.body).toEqual({ secret: true });
+      expect(res.body).toMatchObject({ secret: true });
     });
 
     it('should accept the Bearer scheme case-insensitively', async () => {
@@ -166,6 +172,123 @@ describe('requireApiKey', () => {
       const res = await request(makeApp([])).get('/health');
 
       expect(res.status).toBe(401);
+    });
+  });
+
+  describe('read-only key', () => {
+    const asReadOnly = { Authorization: `Bearer ${READONLY_KEY}` };
+    const makeReadOnlyApp = () => makeApp(PUBLIC, makeTestLogger().logger, READONLY_KEY);
+
+    it.each(['get', 'head'] as const)(
+      'should let %s through with the read-only key',
+      async (verb) => {
+        // Given
+        const app = makeReadOnlyApp();
+        app.get('/other', (_req, res) => {
+          res.json({});
+        });
+
+        // When
+        const res = await request(app)[verb]('/private').set(asReadOnly);
+
+        // Then
+        expect(res.status).toBe(200);
+      },
+    );
+
+    it.each(['post', 'put', 'patch', 'delete', 'options'] as const)(
+      'should answer 403 API_KEY_READ_ONLY to %s with the read-only key',
+      async (verb) => {
+        // Given
+        const app = makeReadOnlyApp();
+
+        // When
+        const res = await request(app)[verb]('/write').set(asReadOnly);
+
+        // Then
+        expect(res.status).toBe(403);
+        if (verb !== 'options') {
+          expect(res.body.error.code).toBe('API_KEY_READ_ONLY');
+          expect(res.body.error.message.length).toBeGreaterThan(0);
+        }
+        expect(res.headers['www-authenticate']).toBeUndefined();
+        expect(res.body.written).toBeUndefined();
+      },
+    );
+
+    it('should never reach the handler on a refused write', async () => {
+      // Given
+      const app = makeReadOnlyApp();
+      const handler = jest.fn();
+      app.post('/spy', handler);
+
+      // When
+      await request(app).post('/spy').set(asReadOnly);
+
+      // Then
+      expect(handler).not.toHaveBeenCalled();
+    });
+
+    it('should let every method through with the main key', async () => {
+      // Given
+      const app = makeReadOnlyApp();
+
+      // When
+      const res = await request(app).post('/write').set('Authorization', `Bearer ${API_KEY}`);
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.written).toBe(true);
+    });
+
+    it('should answer 401, not 403, to a write with a wrong key', async () => {
+      // Given
+      const app = makeReadOnlyApp();
+
+      // When
+      const res = await request(app).post('/write').set('Authorization', 'Bearer wrong');
+
+      // Then
+      expect(res.status).toBe(401);
+      expect(res.body.error.code).toBe('UNAUTHORIZED');
+    });
+
+    it('should set a different fingerprint for each key', async () => {
+      // Given
+      const app = makeReadOnlyApp();
+
+      // When
+      const main = await request(app).get('/private').set('Authorization', `Bearer ${API_KEY}`);
+      const readOnly = await request(app).get('/private').set(asReadOnly);
+
+      // Then
+      expect(typeof main.body.fingerprint).toBe('string');
+      expect(typeof readOnly.body.fingerprint).toBe('string');
+      expect(readOnly.body.fingerprint).not.toBe(main.body.fingerprint);
+    });
+
+    it('should compare the read-only key with crypto.timingSafeEqual', async () => {
+      // Given
+      const spy = jest.spyOn(crypto, 'timingSafeEqual');
+
+      // When
+      await request(makeReadOnlyApp()).get('/private').set(asReadOnly);
+
+      // Then
+      expect(spy).toHaveBeenCalled();
+    });
+
+    it('should never log anything', async () => {
+      // Given
+      const { logger, text } = makeTestLogger();
+      const app = makeApp(PUBLIC, logger, READONLY_KEY);
+
+      // When
+      await request(app).get('/private').set(asReadOnly);
+      await request(app).post('/write').set(asReadOnly);
+
+      // Then
+      expect(text()).toBe('');
     });
   });
 

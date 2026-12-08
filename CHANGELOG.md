@@ -45,6 +45,10 @@ Contrôle automatique : le job CI `contract` ([.github/workflows/ci.yml](.github
 
 Ce que l'outil ne voit pas (sens d'un champ, nouvelle règle métier sur une même forme) reste à juger en revue.
 
+## 1.1.0
+
+- Clé en lecture seule : toute opération authentifiée qui n'est pas un `GET` peut répondre `403 API_KEY_READ_ONLY` (nouveau code), quand le client utilise la clé en lecture seule.
+
 ## 1.0.0
 
 Premier contrat publié : comptes et connexion OAuth, identité du vendeur, annonces (liste, détail, prix et quantité, variations, fin d'annonce), commandes (liste, détail, envoi du suivi). Le corps de `POST /accounts/{id}/listings/{itemId}/end` est facultatif. Les lectures d'annonces (`GET /accounts/{id}/listings` et `GET /accounts/{id}/listings/{itemId}`, servies par la Trading API) déclarent `422 EBAY_REQUEST_REJECTED`, comme les écritures sur les annonces.

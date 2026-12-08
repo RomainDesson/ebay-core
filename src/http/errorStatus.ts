@@ -3,6 +3,7 @@ import type { ErrorCode } from '../errors';
 /** Single place mapping error codes to HTTP statuses. 401 is reserved for the gateway key. */
 export const HTTP_STATUS_BY_CODE: Record<ErrorCode, number> = {
   UNAUTHORIZED: 401,
+  API_KEY_READ_ONLY: 403,
   EBAY_AUTH_REQUIRED: 409,
   ACCOUNT_ALREADY_CONNECTED: 409,
   EBAY_ACCOUNT_MISMATCH: 409,
