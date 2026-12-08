@@ -9,7 +9,7 @@ cd "$(dirname "$0")"
 
 BACKUP_DIR="${EBAY_CORE_DATA_DIR:-/mnt/ebay-core}/backups"
 KEEP="${BACKUP_KEEP:-14}"
-compose() { docker compose --env-file .env.production "$@"; }
+compose() { docker compose "$@"; }
 # The Postgres superuser is read inside the container: never hard-coded here.
 in_postgres() { compose exec -T postgres sh -c "$1" sh "${@:2}"; }
 
