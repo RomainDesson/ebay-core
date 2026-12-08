@@ -228,6 +228,29 @@ describe('OpenAPI document', () => {
   describe('error responses', () => {
     const all = OPERATIONS.map((op) => [op.label, op] as const);
 
+    it.each(
+      OPERATIONS.filter((op) => !isPublic(op) && op.method !== 'get').map(
+        (op) => [op.label, op] as const,
+      ),
+    )('should list API_KEY_READ_ONLY under 403 on %s', (_label, op) => {
+      // Given
+      const forbidden = responsesOf(op).find(([status]) => status === '403');
+
+      // When
+      const codes = get(forbidden?.[1], 'x-error-codes');
+
+      // Then
+      expect(codes).toContain('API_KEY_READ_ONLY');
+    });
+
+    it.each(OPERATIONS.filter((op) => op.method === 'get').map((op) => [op.label, op] as const))(
+      'should not list API_KEY_READ_ONLY on %s',
+      (_label, op) => {
+        // Given / When / Then
+        expect(errorCodes(op)).not.toContain('API_KEY_READ_ONLY');
+      },
+    );
+
     const TRADING_ROUTES = [
       LISTINGS,
       'GET /accounts/{id}/listings/{itemId}',

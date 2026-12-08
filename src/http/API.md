@@ -45,6 +45,8 @@ Routes publiques (sans clé), et seulement celles-ci :
 | `GET /health`, `HEAD /health` | Sonde de vie : `{"status":"ok"}`, aucune donnée      |
 | `GET /auth/ebay/callback`     | Retour d'eBay après connexion du vendeur (page HTML) |
 
+Une gateway peut aussi avoir une **clé en lecture seule** (`GATEWAY_READONLY_API_KEY`), donnée aux clients qui ne font que lire (ex. une app hébergée chez un tiers). Elle s'envoie de la même façon. Elle n'ouvre que `GET` et `HEAD` : toute autre méthode répond `403 API_KEY_READ_ONLY`, sans rien écrire. `POST /accounts` et toutes les écritures restent réservés à la clé principale.
+
 Clé absente, mal formée ou fausse : même réponse `401 UNAUTHORIZED`, avec l'en-tête `WWW-Authenticate: Bearer`. 401 ne sert qu'à la clé de la gateway : un problème d'autorisation eBay n'est jamais un 401 (voir `EBAY_AUTH_REQUIRED`).
 
 Les refus de clé sont comptés par IP : après 20 échecs en 15 min (réglage par défaut), l'IP reçoit `429 RATE_LIMITED`.
@@ -80,10 +82,10 @@ Réponse :
 
 Deux limites, sur une fenêtre de 15 min (réglages par défaut de la gateway) :
 
-| Compteur    | Limite par défaut | S'applique à                                      |
-| ----------- | ----------------- | ------------------------------------------------- |
-| Par clé API | 100 requêtes      | toutes les requêtes authentifiées                 |
-| Par IP      | 20 requêtes       | routes publiques (sauf `/health`) et refus de clé |
+| Compteur    | Limite par défaut | S'applique à                                                                          |
+| ----------- | ----------------- | ------------------------------------------------------------------------------------- |
+| Par clé API | 100 requêtes      | toutes les requêtes authentifiées (un compteur par clé : principale et lecture seule) |
+| Par IP      | 20 requêtes       | routes publiques (sauf `/health`) et refus de clé                                     |
 
 Dépassement : `429 RATE_LIMITED`, avec `Retry-After` (secondes). Chaque réponse comptée porte aussi `RateLimit-Limit`, `RateLimit-Remaining` et `RateLimit-Reset` : le client peut ralentir avant d'atteindre la limite.
 
@@ -114,6 +116,7 @@ Seule exception : le callback OAuth répond par une page HTML (ouverte dans le n
 | Code                          | HTTP | Sens                                                                                                                                        | Que faire                                                                                        |
 | ----------------------------- | ---- | ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
 | `UNAUTHORIZED`                | 401  | Clé de la gateway absente ou fausse                                                                                                         | Corriger la clé. Ne pas relancer en boucle (compté par IP)                                       |
+| `API_KEY_READ_ONLY`           | 403  | Écriture (méthode autre que `GET` / `HEAD`) avec la clé en lecture seule. Rien n'a été écrit                                                | Utiliser la clé principale, ou ne pas faire cette écriture. Ne pas relancer                      |
 | `VALIDATION_ERROR`            | 400  | Entrée invalide (query, corps, `state` OAuth). Pour la query et le corps, `details.issues` : `[{ path, message }]`                          | Corriger la requête. Aucun appel eBay n'a eu lieu                                                |
 | `INVALID_JSON`                | 400  | Corps qui n'est pas du JSON                                                                                                                 | Corriger le corps                                                                                |
 | `BAD_REQUEST`                 | 400  | Autre requête mal formée (rejet du lecteur de corps)                                                                                        | Corriger la requête                                                                              |

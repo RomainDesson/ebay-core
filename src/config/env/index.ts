@@ -86,6 +86,14 @@ const envSchema = z.object({
   GATEWAY_API_KEY: z
     .string({ error: 'required, must not be empty' })
     .min(32, 'must be at least 32 characters long (generate one: openssl rand -base64 32)'),
+  // Optional; empty means no read-only key. Never echo the value in error messages.
+  GATEWAY_READONLY_API_KEY: z
+    .string()
+    .optional()
+    .transform((value) => (value === '' ? undefined : value))
+    .refine((value) => value === undefined || value.length >= 32, {
+      error: 'must be at least 32 characters long (generate one: openssl rand -base64 32)',
+    }),
   DATABASE_URL: databaseUrl,
   TOKEN_ENCRYPTION_KEY: tokenEncryptionKey,
   // Never echo the value in error messages: only its length requirement.
@@ -106,6 +114,8 @@ export interface EbayConfig {
 export interface HttpConfig {
   /** Gateway API key expected in `Authorization: Bearer <key>` (GATEWAY_API_KEY). */
   apiKey: string;
+  /** Optional read-only key (GATEWAY_READONLY_API_KEY): opens GET and HEAD only. */
+  readOnlyApiKey?: string;
   /**
    * Rate limit window and maximums: `max` per API key on authenticated routes, `publicMax`
    * (stricter) per client IP on public routes and rejected (401) requests.
@@ -190,6 +200,11 @@ export function parseConfig(
     }
   }
 
+  // Compared on the raw values; the value is never echoed.
+  if (env.GATEWAY_READONLY_API_KEY && env.GATEWAY_READONLY_API_KEY === env.GATEWAY_API_KEY) {
+    issues.push('GATEWAY_READONLY_API_KEY: must differ from GATEWAY_API_KEY');
+  }
+
   if (!result.success || issues.length > 0) throw new ConfigError(issues);
 
   const vars = result.data;
@@ -197,6 +212,7 @@ export function parseConfig(
     server: { port: vars.PORT },
     http: {
       apiKey: vars.GATEWAY_API_KEY,
+      readOnlyApiKey: vars.GATEWAY_READONLY_API_KEY,
       rateLimit: {
         windowMs: vars.RATE_LIMIT_WINDOW_MS,
         max: vars.RATE_LIMIT_MAX,

@@ -50,7 +50,13 @@ export function createApp({ services, http, logger, logSerializer }: AppDependen
   app.use(requestLogger(logger));
   app.use(helmet());
   app.use(createCors(http.corsOrigins));
-  app.use(requireApiKey({ apiKey: http.apiKey, publicRoutes: PUBLIC_ROUTES }));
+  app.use(
+    requireApiKey({
+      apiKey: http.apiKey,
+      readOnlyApiKey: http.readOnlyApiKey,
+      publicRoutes: PUBLIC_ROUTES,
+    }),
+  );
   // Before the limiters: a probe every few seconds must never hit the per-IP limit.
   app.use(healthRouter());
   app.use(limiters.byRejection);

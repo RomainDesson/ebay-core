@@ -268,6 +268,54 @@ describe('parseConfig', () => {
     });
   });
 
+  describe('GATEWAY_READONLY_API_KEY', () => {
+    const readOnly = 'r'.repeat(32);
+
+    it.each([
+      ['absent', undefined],
+      ['empty', ''],
+    ])('should leave http.readOnlyApiKey undefined when %s', (_label, value) => {
+      // Given / When
+      const config = parseConfig(validEnv({ GATEWAY_READONLY_API_KEY: value }));
+
+      // Then
+      expect(config.http.readOnlyApiKey).toBeUndefined();
+    });
+
+    it('should expose the key as http.readOnlyApiKey', () => {
+      // Given / When
+      const config = parseConfig(validEnv({ GATEWAY_READONLY_API_KEY: readOnly }));
+
+      // Then
+      expect(config.http.readOnlyApiKey).toBe(readOnly);
+      expect(config.http.apiKey).toBe(GATEWAY_API_KEY);
+    });
+
+    it('should reject a key shorter than 32 characters without echoing it', () => {
+      // Given
+      const tooShort = 'short-readonly-MARKER';
+
+      // When
+      const error = captureConfigError(validEnv({ GATEWAY_READONLY_API_KEY: tooShort }));
+
+      // Then
+      expect(error.issues).toHaveLength(1);
+      expect(error.issues[0].startsWith('GATEWAY_READONLY_API_KEY:')).toBe(true);
+      expect(error.message).not.toContain(tooShort);
+    });
+
+    it('should reject a key equal to GATEWAY_API_KEY without echoing it', () => {
+      // Given / When
+      const error = captureConfigError(validEnv({ GATEWAY_READONLY_API_KEY: GATEWAY_API_KEY }));
+
+      // Then
+      expect(error.issues).toHaveLength(1);
+      expect(error.issues[0].startsWith('GATEWAY_READONLY_API_KEY:')).toBe(true);
+      expect(error.issues[0]).toContain('GATEWAY_API_KEY');
+      expect(error.message).not.toContain(GATEWAY_API_KEY);
+    });
+  });
+
   it('should never include the TOKEN_ENCRYPTION_KEY value in the error message', () => {
     const shortKey = Buffer.alloc(16, 9).toString('base64');
 

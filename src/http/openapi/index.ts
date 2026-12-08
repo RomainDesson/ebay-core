@@ -260,6 +260,8 @@ const isPublic = ({ method, path }: RouteSpec): boolean =>
 const commonErrors = (route: RouteSpec): ErrorCode[] => [
   'INTERNAL_ERROR',
   ...(isPublic(route) ? [] : (['UNAUTHORIZED'] as const)),
+  // The read-only key opens GET (and HEAD) only.
+  ...(isPublic(route) || route.method === 'get' ? [] : (['API_KEY_READ_ONLY'] as const)),
   // /health is mounted before the rate limiters.
   ...(route.path === '/health' ? [] : (['RATE_LIMITED'] as const)),
   ...(route.body ? BODY_ERRORS : []),

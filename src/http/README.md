@@ -33,7 +33,7 @@ Les services sont reçus par des **ports** ([routes/types.ts](routes/types.ts)) 
 | [routes/auth.ts](routes/auth.ts)                              | Callback OAuth `GET /auth/ebay/callback`, rendu HTML                                                |
 | [routes/health.ts](routes/health.ts)                          | `GET /health` → `{ status: 'ok' }`                                                                  |
 | [routes/types.ts](routes/types.ts)                            | Ports des services                                                                                  |
-| [middleware/requireApiKey](middleware/requireApiKey/index.ts) | Clé `Bearer`, comparée en temps constant (empreintes SHA-256)                                       |
+| [middleware/requireApiKey](middleware/requireApiKey/index.ts) | Clé `Bearer` en temps constant (SHA-256) ; clé en lecture seule : `GET`/`HEAD`, sinon 403           |
 | [middleware/security.ts](middleware/security.ts)              | Rate limit (par clé, par IP, sur rejet), CORS, helmet                                               |
 | [middleware/requestLogger](middleware/requestLogger/index.ts) | Une ligne de log par requête                                                                        |
 | [middleware/errorHandler](middleware/errorHandler/index.ts)   | Format `{ error: { code, message, details? } }`, log des 5xx, page HTML du callback                 |
