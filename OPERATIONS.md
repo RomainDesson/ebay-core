@@ -289,13 +289,30 @@ ids="$(docker ps -aq --filter label=com.docker.compose.project=ebay-core)"
 cd / && sudo rm -rf /opt/ebay-core && sudo mv /opt/ebay-core.before-95 /opt/ebay-core && cd /opt/ebay-core
 C="docker compose --env-file .env.production"
 $C up -d --wait postgres
-# Seulement si l'étape 6 a renommé la base :
-$C exec -T postgres dropdb -U ebay --if-exists ebay_core
-$C exec -T postgres psql -U ebay -d postgres -c 'ALTER DATABASE ebay_core_before_95 RENAME TO ebay_core'
-$C exec -T postgres psql -U ebay -d postgres -c 'DROP ROLE IF EXISTS ebay_sandbox'
-# Puis :
+# La base neuve n'est supprimée que si l'originale a bien été mise de côté (étape 6) :
+# avant l'étape 6, ebay_core EST l'originale et rien n'est touché.
+if [ "$($C exec -T postgres psql -U ebay -d postgres -Atc "select 1 from pg_database where datname = 'ebay_core_before_95'")" = 1 ]; then
+  $C exec -T postgres dropdb -U ebay --if-exists ebay_core
+  $C exec -T postgres psql -U ebay -d postgres -c 'ALTER DATABASE ebay_core_before_95 RENAME TO ebay_core'
+  $C exec -T postgres psql -U ebay -d postgres -c 'DROP ROLE IF EXISTS ebay_sandbox'
+else
+  echo "ebay_core_before_95 absente : ebay_core est l'originale, laissée telle quelle"
+fi
+$C exec -T postgres psql -U ebay -d ebay_core -Atc 'select (select count(*) from "Account"), (select count(*) from "Token")'
 $C up -d --wait && curl -s 127.0.0.1:3000/health
 sudo systemctl start ebay-core-backup.timer
+```
+Les deux nombres doivent être ceux de l'étape 3.
+
+**En dernier recours** (base `ebay_core` absente ou nombres faux), restaurer la sauvegarde de l'étape 3 dans l'ancienne disposition, application arrêtée :
+```bash
+C="docker compose --env-file .env.production"
+$C stop app
+$C exec -T postgres dropdb -U ebay --if-exists ebay_core
+$C exec -T postgres createdb -U ebay ebay_core
+$C exec -T postgres pg_restore -U ebay -d ebay_core --no-owner --exit-on-error < /mnt/ebay-core/backups/before-95.dump
+$C exec -T postgres psql -U ebay -d ebay_core -Atc 'select (select count(*) from "Account"), (select count(*) from "Token")'
+$C up -d --wait && curl -s 127.0.0.1:3000/health
 ```
 Le verrou de l'étape 1 tombe avec le terminal. Migration et retour arrière ont été joués en local sur l'image actuelle (deux comptes retrouvés dans les deux sens).
 

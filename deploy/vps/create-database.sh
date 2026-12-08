@@ -30,12 +30,26 @@ if grep -q '^DATABASE_URL=' "$env_file"; then
   exit 1
 fi
 
+psql() { docker compose exec -T postgres psql -U ebay -d postgres -v ON_ERROR_STOP=1 -q "$@"; }
+
+# A leftover (e.g. from an interrupted run) is never reused: its password is unknown.
+leftovers="$(psql -Atc "select (select count(*) from pg_roles where rolname = '$role') + (select count(*) from pg_database where datname = '$db')")"
+if [ "$leftovers" != 0 ]; then
+  echo "refused: role $role or database $db already exists (drop it first, see OPERATIONS.md)" >&2
+  exit 1
+fi
+
 # Hex only: it goes into a URL.
 password="$(openssl rand -hex 24)"
-docker compose exec -T postgres psql -U ebay -d postgres -v ON_ERROR_STOP=1 -q <<SQL
+if ! psql <<SQL; then
 CREATE ROLE "$role" LOGIN PASSWORD '$password';
 CREATE DATABASE "$db" OWNER "$role";
 REVOKE ALL ON DATABASE "$db" FROM PUBLIC;
 SQL
+  # Neither existed before: undo the half-done creation, so that a rerun starts clean.
+  psql -c "DROP DATABASE IF EXISTS \"$db\"" -c "DROP ROLE IF EXISTS \"$role\"" || true
+  echo "failed: nothing kept for $role / $db, $env_file unchanged" >&2
+  exit 1
+fi
 echo "DATABASE_URL=postgresql://$role:$password@postgres:5432/$db" >>"$env_file"
 echo "database ok: $db (role $role), DATABASE_URL added to $env_file"

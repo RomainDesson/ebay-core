@@ -213,6 +213,22 @@ jobs:
 
           # Production next to it: its own key and database.
           app_env false "$PRODUCTION_KEY" > .env.production
+          # A leftover role or database makes the script refuse before creating anything.
+          pg() { docker compose exec -T postgres psql -U ebay -d postgres -Atc "$1"; }
+          refuses_production() {
+            if ./create-database.sh production 2> refusal.txt; then exit 1; fi
+            grep -q 'already exists' refusal.txt
+            if grep -q '^DATABASE_URL=' .env.production; then exit 1; fi
+          }
+          pg 'CREATE ROLE ebay_production'
+          refuses_production
+          test "$(pg "SELECT count(*) FROM pg_database WHERE datname = 'ebay_production'")" = 0
+          pg 'DROP ROLE ebay_production'
+          pg 'CREATE DATABASE ebay_production OWNER ebay'
+          refuses_production
+          test "$(pg "SELECT count(*) FROM pg_roles WHERE rolname = 'ebay_production'")" = 0
+          pg 'DROP DATABASE ebay_production'
+          rm refusal.txt
           ./create-database.sh production
           docker compose --profile production up -d --wait
           health 3000
