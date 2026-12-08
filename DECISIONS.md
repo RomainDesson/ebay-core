@@ -26,6 +26,7 @@ Ajouter une entrée quand une décision est prise. Ne jamais réécrire une entr
 18. [Sauvegardes chiffrées hors serveur, sur une Storage Box](#18-sauvegardes-chiffrées-hors-serveur-sur-une-storage-box)
 19. [Le VPS lance l'image par son digest](#19-le-vps-lance-limage-par-son-digest)
 20. [Clé d'API en lecture seule pour une app hébergée chez un tiers](#20-clé-dapi-en-lecture-seule-pour-une-app-hébergée-chez-un-tiers)
+21. [L'API de production est joignable depuis Internet](#21-lapi-de-production-est-joignable-depuis-internet)
 
 ---
 
@@ -168,3 +169,10 @@ Ajouter une entrée quand une décision est prise. Ne jamais réécrire une entr
 - **Choix** : une seconde clé facultative, `GATEWAY_READONLY_API_KEY`, qui n'ouvre que `GET` et `HEAD`. Toute autre méthode répond `403 API_KEY_READ_ONLY` avant la route. La clé principale garde tous les droits. Pas de système de rôles ni de clés multiples : une seule clé de plus, dans la config.
 - **Pourquoi** : une fuite chez le tiers ne doit permettre ni d'écrire sur eBay ni de créer, modifier ou supprimer un compte. Décision de Romain du 2026-12-08.
 - **Source** : #105, OPERATIONS.md (« Rotation des secrets »), [src/http/API.md](src/http/API.md) (« Authentification »).
+
+## 21. L'API de production est joignable depuis Internet
+
+- **Contexte** : la décision 14 réservait les API au tailnet ; seuls les callbacks OAuth étaient publics. L'app de facturation tourne sur Vercel, hors du tailnet, et doit lire l'API de production.
+- **Choix** : remplace la décision 14 pour l'accès à la production. Toute l'API de production est en Funnel sur le port 10000 (callback compris), et le `serve` 9443 est retiré : une seule porte. Elle reste protégée par les clés (la clé en lecture seule de la décision 20 pour l'app de facturation) et par les limites de débit, qui voient l'IP réelle du client (`TRUST_PROXY=1`). La sandbox ne change pas : son callback seul en Funnel sur 443, son API en tailnet sur 8443. Jamais de Funnel sur 8443, jamais `--ssh`.
+- **Pourquoi** : Vercel ne peut pas rejoindre le tailnet simplement, et une clé en lecture seule limite une fuite à la lecture. La sandbox, qui n'a pas de client hors tailnet, n'a aucune raison de s'ouvrir. Décision de Romain du 2026-12-08.
+- **Source** : #106, OPERATIONS.md (« Ce qui est exposé », « Ouvrir l'API de production sur Internet »).
