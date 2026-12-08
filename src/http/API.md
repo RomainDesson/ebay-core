@@ -590,6 +590,8 @@ Format d'une commande :
 | `items`     | tableau                                                | Lignes : `listingId`, `title`, `sku` (ou `null`), `quantity` (quantité achetée), `lineTotal` (prix de la ligne, quantité comprise) |
 | `shipTo`    | objet ou `null`                                        | **Détail seulement** : adresse de livraison                                                                                        |
 
+Le détail ajoute aussi les champs de facturation (voir plus bas).
+
 Une commande d'un autre vendeur répond `404 NOT_FOUND`, comme une commande inconnue.
 
 #### `GET /accounts/:id/orders` — commandes
@@ -633,7 +635,20 @@ curl -s "$GW/accounts/$ACCOUNT/orders?status=to_ship&since=2026-11-01T00:00:00Z"
 
 #### `GET /accounts/:id/orders/:orderId` — détail d'une commande
 
-Même format, plus `shipTo` (seule route qui expose nom et adresse de l'acheteur ; jamais téléphone ni e-mail).
+Même format, plus l'adresse de livraison et les champs utiles à une facture. Seule route qui expose le nom, l'e-mail et les adresses de l'acheteur ; jamais son téléphone. ebay-core ne stocke rien.
+
+| Champ                        | Type                                  | Sens                                                                                                                                                                                                               |
+| ---------------------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `shipTo`                     | objet ou `null`                       | Adresse de livraison                                                                                                                                                                                               |
+| `buyer.email`                | chaîne ou `null`                      | Adresse **relais** fournie par eBay, pas la vraie. eBay ne l'envoie plus 14 jours après la commande                                                                                                                |
+| `buyer.fullName`             | chaîne ou `null`                      | Nom de l'acheteur                                                                                                                                                                                                  |
+| `buyer.address`              | objet ou `null`                       | Adresse d'inscription eBay de l'acheteur (pas celle de son moyen de paiement), mêmes champs que `shipTo` sans `fullName`. Son `countryCode` est le pays de l'acheteur ; le pays de livraison est celui de `shipTo` |
+| `deliveryCost`               | `{ amount, currency }` ou `null`      | Frais de port de la commande, avant remise                                                                                                                                                                         |
+| `paidAt`                     | date ISO UTC ou `null`                | Date du paiement ; `null` tant que la commande n'est pas payée                                                                                                                                                     |
+| `shippedAt`                  | date ISO UTC ou `null`                | Date de la dernière expédition ; `null` si rien n'est expédié                                                                                                                                                      |
+| `shippingService`            | chaîne ou `null`                      | Service d'expédition choisi (`shippingServiceCode` d'eBay)                                                                                                                                                         |
+| `items[].deliveryCost`       | `{ amount, currency }` ou `null`      | Frais de port de la ligne                                                                                                                                                                                          |
+| `items[].ebayCollectedTaxes` | tableau de `{ type, amount, method }` | Taxes collectées et reversées par eBay (ex. `VAT`, méthode `NET`) ; `[]` sans taxe                                                                                                                                 |
 
 ```bash
 curl -s $GW/accounts/$ACCOUNT/orders/12-34567-89012 -H "$AUTH"
@@ -644,7 +659,19 @@ curl -s $GW/accounts/$ACCOUNT/orders/12-34567-89012 -H "$AUTH"
   "id": "12-34567-89012",
   "createdAt": "2026-11-30T09:15:00.000Z",
   "status": "TO_SHIP",
-  "buyer": { "username": "acheteur_exemple" },
+  "buyer": {
+    "username": "acheteur_exemple",
+    "email": "relais-exemple@members.ebay.fr",
+    "fullName": "Camille Exemple",
+    "address": {
+      "addressLine1": "1 rue de l'Exemple",
+      "addressLine2": null,
+      "city": "Exempleville",
+      "postalCode": "00000",
+      "stateOrProvince": null,
+      "countryCode": "FR"
+    }
+  },
   "total": { "amount": "44.80", "currency": "EUR" },
   "items": [
     {
@@ -652,9 +679,15 @@ curl -s $GW/accounts/$ACCOUNT/orders/12-34567-89012 -H "$AUTH"
       "title": "T-shirt coton bio",
       "sku": "TSHIRT-M-BLEU",
       "quantity": 2,
-      "lineTotal": { "amount": "39.80", "currency": "EUR" }
+      "lineTotal": { "amount": "39.80", "currency": "EUR" },
+      "deliveryCost": { "amount": "5.00", "currency": "EUR" },
+      "ebayCollectedTaxes": []
     }
   ],
+  "deliveryCost": { "amount": "5.00", "currency": "EUR" },
+  "paidAt": "2026-11-30T09:16:00.000Z",
+  "shippedAt": null,
+  "shippingService": "FR_ColiposteColissimo",
   "shipTo": {
     "fullName": "Camille Exemple",
     "addressLine1": "1 rue de l'Exemple",
@@ -667,7 +700,9 @@ curl -s $GW/accounts/$ACCOUNT/orders/12-34567-89012 -H "$AUTH"
 }
 ```
 
-Chaque champ de `shipTo` peut être `null` ; `shipTo` vaut `null` si eBay n'envoie aucune adresse.
+Chaque champ de `shipTo` et de `buyer.address` peut être `null` ; `shipTo` vaut `null` si eBay n'envoie aucune adresse. eBay cesse d'envoyer certaines données de l'acheteur : l'e-mail 14 jours après la commande, le nom et les lignes de rue de l'adresse (`addressLine1`, `addressLine2`) 90 jours après. Ces champs passent alors à `null`. Source : doc eBay Sell Fulfillment `getOrder`, types `ExtendedContact` (`buyer.buyerRegistrationAddress`, champs `email` et `fullName`) et `Address` (`addressLine1`, `addressLine2`).
+
+**Conséquence pour un client de facturation** : lire le détail de la commande peu après la vente, dans les 14 jours pour avoir l'e-mail, et garder de son côté ce dont la facture a besoin. ebay-core ne stocke rien et ne pourra pas les rendre plus tard.
 
 #### `POST /accounts/:id/orders/:orderId/shipping` — envoyer le suivi
 

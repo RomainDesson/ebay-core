@@ -26,7 +26,8 @@ Ajouter une entrée quand une décision est prise. Ne jamais réécrire une entr
 18. [Sauvegardes chiffrées hors serveur, sur une Storage Box](#18-sauvegardes-chiffrées-hors-serveur-sur-une-storage-box)
 19. [Le VPS lance l'image par son digest](#19-le-vps-lance-limage-par-son-digest)
 20. [Clé d'API en lecture seule pour une app hébergée chez un tiers](#20-clé-dapi-en-lecture-seule-pour-une-app-hébergée-chez-un-tiers)
-21. [L'API de production est joignable depuis Internet](#21-lapi-de-production-est-joignable-depuis-internet)
+21. [Le détail d'une commande expose l'e-mail relais et l'adresse de l'acheteur](#21-le-détail-dune-commande-expose-le-mail-relais-et-ladresse-de-lacheteur)
+22. [L'API de production est joignable depuis Internet](#22-lapi-de-production-est-joignable-depuis-internet)
 
 ---
 
@@ -170,7 +171,14 @@ Ajouter une entrée quand une décision est prise. Ne jamais réécrire une entr
 - **Pourquoi** : une fuite chez le tiers ne doit permettre ni d'écrire sur eBay ni de créer, modifier ou supprimer un compte. Décision de Romain du 2026-12-08.
 - **Source** : #105, OPERATIONS.md (« Rotation des secrets »), [src/http/API.md](src/http/API.md) (« Authentification »).
 
-## 21. L'API de production est joignable depuis Internet
+## 21. Le détail d'une commande expose l'e-mail relais et l'adresse de l'acheteur
+
+- **Contexte** : l'app de facturation de Romain (projet séparé) émettait ses factures depuis un export CSV d'eBay. Elle doit maintenant les émettre depuis ebay-core. Le détail d'une commande n'exposait ni e-mail ni adresse de l'acheteur (décision 5 : liste blanche, sans téléphone ni e-mail). Cette entrée remplace la décision 5 sur ce seul point.
+- **Choix** : `GET /accounts/:id/orders/:orderId` ajoute l'e-mail de l'acheteur, son nom et son adresse d'inscription eBay (`buyer.address`, pas celle du moyen de paiement ; son pays sert à la TVA, à côté du pays de livraison de `shipTo`), les frais de port, les dates de paiement et d'expédition, le service d'expédition et la TVA collectée par eBay par ligne. Pas de route séparée. La liste et la réponse de l'envoi du suivi restent sans ces données ; le téléphone n'est jamais exposé ; ebay-core ne stocke rien.
+- **Pourquoi** : une facture a besoin du nom, de l'adresse de l'acheteur, des pays (acheteur et livraison, pour la TVA) et des montants. L'e-mail fourni par eBay est une adresse relais : il ne révèle pas la vraie adresse de l'acheteur. Le détail est déjà la seule route qui expose des données personnelles, derrière la clé de la gateway.
+- **Source** : décision de Romain du 2026-12-08, #104.
+
+## 22. L'API de production est joignable depuis Internet
 
 - **Contexte** : la décision 14 réservait les API au tailnet ; seuls les callbacks OAuth étaient publics. L'app de facturation tourne sur Vercel, hors du tailnet, et doit lire l'API de production.
 - **Choix** : remplace la décision 14 pour l'accès à la production. Toute l'API de production est en Funnel sur le port 10000 (callback compris), et le `serve` 9443 est retiré : une seule porte. Elle reste protégée par les clés (la clé en lecture seule de la décision 20 pour l'app de facturation) et par les limites de débit, qui voient l'IP réelle du client (`TRUST_PROXY=1`). La sandbox ne change pas : son callback seul en Funnel sur 443, son API en tailnet sur 8443. Jamais de Funnel sur 8443, jamais `--ssh`.

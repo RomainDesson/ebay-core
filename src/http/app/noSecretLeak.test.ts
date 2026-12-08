@@ -210,9 +210,19 @@ const EBAY_ORDERS = {
   ],
 };
 
-/** getOrder answer: shipTo name and address are mapped, so the markers sit in phone and email only. */
+/** getOrder answer: shipTo and buyer name, email and address are mapped, so the markers sit in the phones, the company and the shipTo email. */
 const EBAY_ORDER_DETAIL = {
   ...EBAY_ORDERS.orders[0],
+  buyer: {
+    username: 'buyer_one',
+    buyerRegistrationAddress: {
+      fullName: 'Jean Dupont',
+      email: 'jean.dupont@example.com',
+      companyName: CERT_ID,
+      primaryPhone: { phoneNumber: ACCESS_TOKEN },
+      contactAddress: { addressLine1: '12 rue des Lilas', city: 'Paris' },
+    },
+  },
   lineItems: [
     {
       ...EBAY_ORDERS.orders[0].lineItems[0],
@@ -540,6 +550,7 @@ describe('no secret in any response of any route', () => {
     // Then
     expect(res.status).toBe(200);
     expect(res.body.shipTo.fullName).toBe('Marie Martin');
+    expect(res.body.buyer.email).toBe('jean.dupont@example.com');
     assertNoLeak(res);
   });
 
