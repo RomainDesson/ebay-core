@@ -567,8 +567,10 @@ describe('offsite.sh', () => {
       dumpName('ebay_core_production', '20250101T000000Z'),
       dumpName('ebay_core_production', '20250102T000000Z'),
     ];
+    const NEWEST = [LOCAL[1], LOCAL[3]];
+    const OLDER = [LOCAL[0], LOCAL[2]];
 
-    it('should upload every dump encrypted with the age header and the original content', () => {
+    it('should upload only the newest dump of each database, encrypted with the age header and the original content', () => {
       // Given
       const vps = start();
       const contents = Object.fromEntries(LOCAL.map((name) => [name, vps.seedLocal(name)]));
@@ -578,14 +580,36 @@ describe('offsite.sh', () => {
 
       // Then
       expect(result.status).toBe(0);
-      expect(vps.remoteFiles()).toEqual(LOCAL.map((name) => `${name}.age`).sort());
-      for (const name of LOCAL) {
+      expect(vps.remoteFiles()).toEqual(NEWEST.map((name) => `${name}.age`).sort());
+      for (const name of NEWEST) {
         const remote = vps.remoteContent(`${name}.age`);
         expect(remote.startsWith(AGE_HEADER)).toBe(true);
         expect(remote).not.toContain('PGDMP fake dump');
         expect(decrypt(remote)).toBe(contents[name]);
       }
-      expect(result.stdout).toMatch(/^offsite ok: .*4/m);
+      expect(result.stdout).toMatch(/^offsite ok: 2 uploaded/m);
+    });
+
+    it('should never send the older local dumps of a database, nor encrypt them', () => {
+      // Given
+      const vps = start();
+      for (const name of LOCAL) vps.seedLocal(name);
+
+      // When
+      vps.run();
+
+      // Then
+      const remote = vps.remoteFiles();
+      const calls = vps.ageCalls();
+      expect(calls).toHaveLength(2);
+      for (const name of OLDER) {
+        expect(remote).not.toContain(`${name}.age`);
+        expect(calls.filter((call) => call.includes(name))).toEqual([]);
+        expect(vps.putLines().filter((line) => line.includes(name))).toEqual([]);
+      }
+      for (const name of NEWEST) {
+        expect(calls.filter((call) => call.endsWith(`/${name}`))).toHaveLength(1);
+      }
     });
 
     it('should encrypt with age for the recipient only, never with a passphrase', () => {
@@ -598,7 +622,7 @@ describe('offsite.sh', () => {
 
       // Then
       const calls = vps.ageCalls();
-      expect(calls).toHaveLength(4);
+      expect(calls).toHaveLength(2);
       for (const call of calls) {
         expect(call).toContain(`-r ${RECIPIENT}`);
         expect(call).toContain('-o ');
@@ -652,7 +676,7 @@ describe('offsite.sh', () => {
 
       // Then
       const lines = vps.batchLines();
-      for (const name of LOCAL) {
+      for (const name of NEWEST) {
         const put = lines.findIndex((line) =>
           new RegExp(`^put \\S+ ${name}\\.age\\.partial$`).test(line),
         );
@@ -731,14 +755,14 @@ describe('offsite.sh', () => {
       expect(vps.ageCalls()).toEqual([]);
     });
 
-    it('should send only the dumps newer than the newest remote one', () => {
+    it('should send only the newest local dump, and only when newer than the newest remote one', () => {
       // Given
       const vps = start();
+      vps.seedRemote([`${dumpName('ebay_core', '20250102T000000Z')}.age`]);
       vps.seedLocal(dumpName('ebay_core', '20250101T000000Z'));
       vps.seedLocal(dumpName('ebay_core', '20250102T000000Z'));
-      vps.run();
-      vps.resetLogs();
       vps.seedLocal(dumpName('ebay_core', '20250103T000000Z'));
+      vps.seedLocal(dumpName('ebay_core', '20250104T000000Z'));
 
       // When
       const result = vps.run();
@@ -746,7 +770,7 @@ describe('offsite.sh', () => {
       // Then
       expect(result.status).toBe(0);
       expect(vps.putLines()).toHaveLength(1);
-      expect(vps.putLines()[0]).toContain('ebay_core-20250103T000000Z.dump.age.partial');
+      expect(vps.putLines()[0]).toContain('ebay_core-20250104T000000Z.dump.age.partial');
       expect(vps.ageCalls()).toHaveLength(1);
     });
 

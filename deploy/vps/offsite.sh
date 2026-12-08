@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Off-site copy: encrypts the new local dumps with age (public key only: the private key is never on the VPS)
+# Off-site copy: encrypts the newest local dump of each database with age (public key only: the private key is never on the VPS)
 # and sends them by SFTP to the Storage Box, then keeps the REMOTE_KEEP most recent of each database there.
 # Run after backup.sh by ebay-core-backup.service (never by deploy.sh). Never deletes a local file.
 #   /opt/ebay-core/offsite.sh
@@ -86,14 +86,13 @@ newest_remote() {
   printf '%s\n' ${remote[@]+"${remote[@]}"} | sed -n "s/^$1-\\([0-9TZ]*\\)\\.dump\\.age\$/\\1/p" | sort | tail -n 1
 }
 
-# Only the dumps newer than the newest copy of their database: a dump already trimmed remotely is never re-sent.
+# Only the newest local dump of each database, and only if newer than its newest remote copy: the other local
+# dumps (one per deploy) never take a remote slot, so REMOTE_KEEP slots cover REMOTE_KEEP nights.
 to_send=()
-for name in $(printf '%s\n' "${local_dumps[@]}" | sort); do
+for db in $(printf '%s\n' "${local_dumps[@]}" | sed -E "s/$DUMP_RE/\\1/" | sort -u); do
+  name="$(printf '%s\n' "${local_dumps[@]}" | grep -E "^$db-[0-9]{8}T[0-9]{6}Z\\.dump\$" | sort | tail -n 1)"
   [[ "$name" =~ $DUMP_RE ]]
-  db="${BASH_REMATCH[1]}"
-  stamp="${BASH_REMATCH[2]}"
-  newest="$(newest_remote "$db")"
-  if [[ "$stamp" > "$newest" ]]; then to_send+=("$name"); fi
+  if [[ "${BASH_REMATCH[2]}" > "$(newest_remote "$db")" ]]; then to_send+=("$name"); fi
 done
 
 if [ "${#to_send[@]}" -eq 0 ]; then
