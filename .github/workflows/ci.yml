@@ -177,7 +177,7 @@ jobs:
           docker exec -i bk pg_restore -U ebay -d ebay_core --clean --if-exists --no-owner < ebay_core.dump
           test "$(docker exec bk psql -U ebay -d ebay_core -Atc 'select v from t')" = 42
           docker rm -f bk
-      - name: VPS compose, backup and restore scripts (deploy/vps)
+      - name: VPS compose, databases, backup and restore scripts (deploy/vps)
         working-directory: deploy/vps
         env:
           EBAY_CORE_IMAGE: ebay-core
@@ -189,16 +189,65 @@ jobs:
           chmod 700 "$EBAY_CORE_DATA_DIR/backups"
           test "$(id -u)" != 0
           # Throwaway values of the job, not secrets.
-          printf '%s\n' EBAY_SANDBOX=true EBAY_APP_ID=ci EBAY_CERT_ID=ci EBAY_DEV_ID=ci EBAY_RUNAME=ci \
-            GATEWAY_API_KEY=ci-gateway-api-key-0123456789abcdef \
-            TOKEN_ENCRYPTION_KEY=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= \
-            OAUTH_STATE_SECRET=ci-oauth-state-secret-0123456789abcdef POSTGRES_PASSWORD=ci0123456789 > .env.production
-          C="docker compose --env-file .env.production"
-          $C up -d --wait
-          test "$(curl -s 127.0.0.1:3000/health)" = '{"status":"ok"}'
-          test "$(curl -s -o /dev/null -w '%{http_code}' 127.0.0.1:3000/accounts)" = 401
-          curl -sf -X POST -H 'Authorization: Bearer ci-gateway-api-key-0123456789abcdef' \
+          SANDBOX_KEY=ci-sandbox-api-key-0123456789abcdef
+          PRODUCTION_KEY=ci-production-api-key-0123456789abcdef
+          app_env() {
+            printf '%s\n' "EBAY_SANDBOX=$1" EBAY_APP_ID=ci EBAY_CERT_ID=ci EBAY_DEV_ID=ci EBAY_RUNAME=ci \
+              "GATEWAY_API_KEY=$2" TOKEN_ENCRYPTION_KEY=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= \
+              OAUTH_STATE_SECRET=ci-oauth-state-secret-0123456789abcdef
+          }
+          echo POSTGRES_PASSWORD=ci0123456789 > .env
+          app_env true "$SANDBOX_KEY" > .env.sandbox
+          health() { test "$(curl -s "127.0.0.1:$1/health")" = '{"status":"ok"}'; }
+          status() { curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $2" "127.0.0.1:$1/accounts"; }
+
+          # Sandbox alone: no .env.production, the production service is not needed.
+          docker compose up -d --wait postgres
+          ./create-database.sh sandbox
+          if ./create-database.sh sandbox; then exit 1; fi
+          docker compose up -d --wait
+          health 3000
+          test "$(status 3000 wrong-key)" = 401
+          curl -sf -X POST -H "Authorization: Bearer $SANDBOX_KEY" \
             -H 'content-type: application/json' -d '{"label":"ci"}' 127.0.0.1:3000/accounts > /dev/null
+
+          # Production next to it: its own key and database.
+          app_env false "$PRODUCTION_KEY" > .env.production
+          # A leftover role or database makes the script refuse before creating anything.
+          pg() { docker compose exec -T postgres psql -U ebay -d postgres -Atc "$1"; }
+          refuses_production() {
+            if ./create-database.sh production 2> refusal.txt; then exit 1; fi
+            grep -q 'already exists' refusal.txt
+            if grep -q '^DATABASE_URL=' .env.production; then exit 1; fi
+          }
+          pg 'CREATE ROLE ebay_production'
+          refuses_production
+          test "$(pg "SELECT count(*) FROM pg_database WHERE datname = 'ebay_production'")" = 0
+          pg 'DROP ROLE ebay_production'
+          pg 'CREATE DATABASE ebay_production OWNER ebay'
+          refuses_production
+          test "$(pg "SELECT count(*) FROM pg_roles WHERE rolname = 'ebay_production'")" = 0
+          pg 'DROP DATABASE ebay_production'
+          rm refusal.txt
+          ./create-database.sh production
+          docker compose --profile production up -d --wait
+          health 3000
+          health 3001
+          test "$(status 3001 "$PRODUCTION_KEY")" = 200
+          test "$(status 3001 "$SANDBOX_KEY")" = 401
+          test "$(status 3000 "$PRODUCTION_KEY")" = 401
+          test "$(curl -s -H "Authorization: Bearer $PRODUCTION_KEY" 127.0.0.1:3001/accounts | jq .total)" = 0
+          # Each role reaches its own database only.
+          psql_as() {
+            password="$(sed -n "s|^DATABASE_URL=postgresql://ebay_$1:\([0-9a-f]*\)@.*|\1|p" ".env.$1")"
+            test -n "$password"
+            docker compose exec -T -e PGPASSWORD="$password" postgres psql -h 127.0.0.1 -U "ebay_$1" -d "$2" -Atc 'select 1'
+          }
+          psql_as sandbox ebay_core
+          psql_as production ebay_production
+          if psql_as sandbox ebay_production; then exit 1; fi
+          if psql_as production ebay_core; then exit 1; fi
+
           for i in 1 2 3; do BACKUP_KEEP=2 ./backup.sh; sleep 1; done
           test "$(ls "$EBAY_CORE_DATA_DIR"/backups/ebay_core-*.dump | wc -l)" = 2
           for f in "$EBAY_CORE_DATA_DIR"/backups/ebay_core-*.dump; do test "$(stat -c '%U %a' "$f")" = "$(id -un) 600"; done
@@ -206,7 +255,7 @@ jobs:
           test "$(stat -c '%U %a' "$EBAY_CORE_DATA_DIR/backups")" = "$(id -un) 700"
           ./restore-check.sh | tee restore.log
           grep -q 'accounts: 1,' restore.log
-          $C down
+          docker compose --profile production down
       - name: Smoke test against the container
         run: node scripts/smoke.mjs
         env:
@@ -232,22 +281,37 @@ jobs:
     permissions:
       contents: read
       packages: write
+    # Digest of the pushed image: `deploy` runs that exact content (a tag can be overwritten, a digest cannot).
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
     steps:
       - uses: actions/download-artifact@v4
         with:
           name: ebay-core-image
       - name: Push to ghcr.io, tagged with the commit SHA and main
+        id: push
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
           gunzip -c ebay-core-image.tar.gz | docker load
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          digests=""
           for tag in "$GITHUB_SHA" main; do
             docker tag ebay-core:ci "$IMAGE:$tag"
-            docker push "$IMAGE:$tag"
+            # Last line of `docker push`: "<tag>: digest: sha256:<64 hex> size: <n>".
+            out="$(docker push "$IMAGE:$tag")"
+            printf '%s\n' "$out"
+            digests="$digests $(printf '%s\n' "$out" | sed -n 's/^.*digest: \(sha256:[0-9a-f]\{64\}\) .*$/\1/p' | tail -n 1)"
           done
           docker logout ghcr.io
+          read -r digest other <<< "$digests"
+          if ! [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || [ "$digest" != "$other" ]; then
+            echo "::error::Could not read one digest for both tags"
+            exit 1
+          fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "Published \`$IMAGE:$GITHUB_SHA@$digest\`. By hand on the VPS: \`./deploy.sh $GITHUB_SHA $digest\`" >> "$GITHUB_STEP_SUMMARY"
 
   # Updates the VPS with the image just published: deploy/vps/deploy.sh, through a dedicated SSH key
   # whose only allowed command is that script. Setup, secrets and emergency stop: OPERATIONS.md,
@@ -294,18 +358,23 @@ jobs:
           oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
           tags: tag:ci-deploy
           log-mode: quiet
-      - name: Deploy the commit image on the VPS
+      - name: Deploy the commit image on the VPS, by digest
         if: steps.config.outputs.enabled == 'true'
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
           VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
         run: |
+          if ! [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::No valid digest from the publish job"
+            exit 1
+          fi
           dir="$(mktemp -d)"
           trap 'rm -rf "$dir"' EXIT
           (umask 077 && printf '%s\n' "$VPS_SSH_KEY" > "$dir/key" && printf '%s\n' "$VPS_KNOWN_HOSTS" > "$dir/known_hosts")
-          # The key only runs deploy.sh on the VPS (forced command), which reads the SHA from SSH_ORIGINAL_COMMAND.
+          # The key only runs deploy.sh on the VPS (forced command), which reads "<sha> <digest>" from SSH_ORIGINAL_COMMAND.
           ssh -i "$dir/key" -o IdentitiesOnly=yes -o BatchMode=yes \
             -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$dir/known_hosts" \
             -o ConnectTimeout=30 -o LogLevel=ERROR \
-            "deploy@$VPS_HOST" "$GITHUB_SHA"
+            "deploy@$VPS_HOST" "$GITHUB_SHA $DIGEST"

@@ -1,5 +1,5 @@
 [Unit]
-Description=ebay-core: pg_dump to the data volume
+Description=ebay-core: pg_dump to the data volume, then encrypted copy to the Storage Box
 Requires=docker.service
 After=docker.service
 RequiresMountsFor=/mnt/ebay-core
@@ -11,3 +11,5 @@ User=deploy
 Group=docker
 WorkingDirectory=/opt/ebay-core
 ExecStart=/opt/ebay-core/backup.sh
+# Runs only if backup.sh succeeded; its failure fails the unit, the local dumps stay (OPERATIONS.md).
+ExecStart=/opt/ebay-core/offsite.sh

@@ -79,7 +79,19 @@ Les tests unitaires et de routes sont écrits au fil des phases. Faits : tests d
 2. Prêt au déploiement : logs structurés `pino` (#26), garde-fous de configuration (#27), image Docker (#32), documentation d'exploitation (#33, [OPERATIONS.md](OPERATIONS.md)).
 3. Choix de l'hébergeur (#34).
 4. Fait : déploiement sandbox sur un VPS Hetzner avec Tailscale (#36, [OPERATIONS.md](OPERATIONS.md)), RuName et recette sur la gateway déployée (#37).
-5. Ensuite : passage en production eBay (#38).
+5. Ensuite : passage en production eBay (#38), dans la story production ci-dessous.
+
+### Story — Production
+
+> [Milestone « Story — Production »](https://github.com/RomainDesson/ebay-core/milestone/6).
+
+Préparer le VPS pour la production eBay (#38), sans changer le code de l'application :
+
+1. Fait : deux instances sur le même VPS de 1 Go, sandbox et production, un Postgres avec une base et un rôle par instance, budget mémoire, migration de l'existant (#95).
+2. Fait : sauvegardes de toutes les bases, chiffrées avec `age` et copiées sur une Hetzner Storage Box (#96).
+3. Fait : déploiement de l'image par son digest (#97).
+4. Finitions de la revue de la story (#101).
+5. Ensuite : migration du VPS avant le merge dans `main`, release, puis recette de #38 (clés de production, RuName, compte réel, vérifications des commandes reportées).
 
 ### Story — Documentation
 

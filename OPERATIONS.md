@@ -1,10 +1,10 @@
 # Exploitation
 
-Les sections générales valent pour tout hébergement ; la procédure du VPS (sandbox) est dans [« VPS : Hetzner + Tailscale »](#vps--hetzner--tailscale). Variables : [.env.example](.env.example) ; image : section « Image Docker » du [README](README.md).
+Les sections générales valent pour tout hébergement ; la procédure du VPS (instances sandbox et production) est dans [« VPS : Hetzner + Tailscale »](#vps--hetzner--tailscale). Variables : [.env.example](.env.example) ; image : section « Image Docker » du [README](README.md).
 
-## Une seule instance
+## Une seule instance par environnement
 
-Ne lancer **qu'une instance** de l'application (pas de réplicas, pas de déploiement bleu/vert qui chevauche) :
+Ne lancer **qu'une instance** de l'application par environnement eBay (pas de réplicas, pas de déploiement bleu/vert qui chevauche). Sandbox et production sont deux instances distinctes, chacune avec sa base, ses secrets et sa clé : elles ne partagent ni comptes ni tokens. Pour une même base :
 
 - les compteurs de limite de débit sont en mémoire, par processus : N instances = N fois la limite ;
 - le verrou de refresh des tokens est en mémoire : deux instances pourraient rafraîchir le même compte en même temps, et eBay invalide l'ancien refresh token → compte `NEEDS_REAUTH`.
@@ -20,7 +20,7 @@ La clé de la gateway étant unique, sa limite (`RATE_LIMIT_MAX`) est partagée 
 
 ## Sauvegarde et restauration
 
-À sauvegarder : la base Postgres **et** `TOKEN_ENCRYPTION_KEY`, dans un lieu différent (gestionnaire de secrets). Sans la clé, la sauvegarde ne donne que des comptes à reconnecter.
+À sauvegarder : la base Postgres **et** `TOKEN_ENCRYPTION_KEY`, dans un lieu différent (gestionnaire de secrets). Sans la clé, la sauvegarde ne donne que des comptes à reconnecter. Sur le VPS, les sauvegardes sont aussi copiées, chiffrées, sur une Storage Box (voir « Copie hors serveur »).
 
 ```bash
 # sauvegarde (format custom, restaurable table par table)
@@ -69,7 +69,7 @@ JSON sur stdout (pino), une ligne par requête : méthode, chemin sans query str
 
 ## Avant la mise en ligne
 
-- [ ] Une seule instance, port publié sur le proxy seulement (le compose d'exemple écoute sur `127.0.0.1`), HTTPS devant.
+- [ ] Une seule instance par environnement, port publié sur le proxy seulement (le compose d'exemple écoute sur `127.0.0.1`), HTTPS devant.
 - [ ] `EBAY_SANDBOX=false` seulement une fois la recette sandbox faite ; `DEBUG` non défini.
 - [ ] `TRUST_PROXY` réglé selon le nombre de proxys.
 - [ ] Secrets générés, jamais commités ; `TOKEN_ENCRYPTION_KEY` conservée à part.
@@ -79,20 +79,34 @@ JSON sur stdout (pino), une ligne par requête : méthode, chemin sans query str
 
 ## VPS : Hetzner + Tailscale
 
-Instance sandbox : VPS Ubuntu 24.04 (1 vCPU, 1 Go de RAM), volume de données monté sur `/mnt/ebay-core`, HTTPS par Tailscale, sans domaine. Fichiers : [deploy/vps/](deploy/vps/). Les commandes se lancent sur le serveur. `<hote>` = nom Tailscale complet de la machine (`machine.tailnet.ts.net`) : ne jamais l'écrire dans une issue, une PR ou un commit.
+Deux instances sur un VPS Ubuntu 24.04 (1 vCPU, 1 Go de RAM), volume de données monté sur `/mnt/ebay-core`, HTTPS par Tailscale, sans domaine. Fichiers : [deploy/vps/](deploy/vps/). Les commandes se lancent sur le serveur, depuis `/opt/ebay-core`. `<hote>` = nom Tailscale complet de la machine (`machine.tailnet.ts.net`) : ne jamais l'écrire dans une issue, une PR ou un commit.
+
+| Instance | Service Compose | Fichier d'environnement | Base (rôle) | Port local |
+|---|---|---|---|---|
+| sandbox (`EBAY_SANDBOX=true`, développement du client MCP) | `app-sandbox` | `.env.sandbox` | `ebay_core` (`ebay_sandbox`) | `127.0.0.1:3000` |
+| production (`EBAY_SANDBOX=false`) | `app-production` (profil `production`) | `.env.production` | `ebay_production` (`ebay_production`) | `127.0.0.1:3001` |
+
+Un seul Postgres, une base et un rôle par instance : chaque rôle possède sa base, et `CONNECT` est retiré à tous les autres (`create-database.sh`). Le superutilisateur `ebay` ne sert qu'à l'administration (sauvegardes, restaurations). Les fichiers d'environnement (`chmod 600`, jamais commités) :
+
+- `.env` : lu par `docker compose` lui-même (sans option `--env-file`). Mot de passe du superutilisateur (`POSTGRES_PASSWORD`) et ligne `EBAY_CORE_TAG` (version en place, écrite par `deploy.sh`) ;
+- `.env.sandbox` et `.env.production` : les variables de [.env.example](.env.example) de chaque instance, `DATABASE_URL` comprise (écrite par `create-database.sh`). Secrets **différents** d'une instance à l'autre.
+
+Tant que `.env.production` n'existe pas, la production est ignorée : `deploy.sh` ne déploie que la sandbox, avec un message.
 
 ### Ce qui est exposé
 
 | Port | Mode | Chemins | Joignable depuis |
 |---|---|---|---|
-| 443 | `tailscale funnel` | `/auth/ebay/callback` seulement (le reste : 404 de Tailscale) | Internet (retour d'eBay) |
-| 8443 | `tailscale serve` | toute l'API | le tailnet seulement |
+| 443 | `tailscale funnel` | sandbox : `/auth/ebay/callback` seulement (le reste : 404 de Tailscale) | Internet (retour d'eBay) |
+| 8443 | `tailscale serve` | sandbox : toute l'API | le tailnet seulement |
+| 10000 | `tailscale funnel` | production : `/auth/ebay/callback` seulement | Internet (retour d'eBay) |
+| 9443 | `tailscale serve` | production : toute l'API | le tailnet seulement |
 
-Funnel s'active **par port**, pas par chemin : tout chemin monté sur le port 443 devient public. N'y monter que le callback ; l'API va sur 8443. La gateway écoute sur `127.0.0.1:3000` (jamais publiée sur l'IP du serveur) ; Postgres n'est pas publié. `tailscaled` est le seul proxy : il remplace `X-Forwarded-For` par l'IP du client, d'où `TRUST_PROXY=1` (fixé dans le compose). Pas de port 80 : HTTP est fermé. Le certificat est celui de Tailscale (Let's Encrypt) : le nom de la machine figure dans les journaux publics de certificats.
+Funnel s'active **par port**, pas par chemin : tout chemin monté sur un port en Funnel (443, 10000) devient public. N'y monter que le callback ; les API vont sur 8443 et 9443. Funnel n'accepte que les ports 443, 8443 et 10000 : l'API de production, sur 9443, ne peut pas être rendue publique par erreur. Les deux gateways écoutent sur `127.0.0.1:3000` et `127.0.0.1:3001` (jamais publiées sur l'IP du serveur) ; Postgres n'est pas publié. `tailscaled` est le seul proxy : il remplace `X-Forwarded-For` par l'IP du client, d'où `TRUST_PROXY=1` (fixé dans le compose). Pas de port 80 : HTTP est fermé. Le certificat est celui de Tailscale (Let's Encrypt) : le nom de la machine figure dans les journaux publics de certificats.
 
 ### Image
 
-La CI publie l'image sur GHCR à chaque push sur `main`, une fois tous les jobs verts : `ghcr.io/romaindesson/ebay-core:main` et `:<sha du commit>`. Rien n'est construit sur le serveur (1 Go de RAM ne suffit pas). Première publication : passer le paquet en **public** une fois (GitHub > Packages > ebay-core > Package settings), sinon `docker pull` demande une connexion.
+La CI publie l'image sur GHCR à chaque push sur `main`, une fois tous les jobs verts : `ghcr.io/romaindesson/ebay-core:main` et `:<sha du commit>` ; son digest (`sha256:…`) est dans le résumé du job `publish`, et c'est par lui que le VPS tire l'image. Rien n'est construit sur le serveur (1 Go de RAM ne suffit pas). Première publication : passer le paquet en **public** une fois (GitHub > Packages > ebay-core > Package settings), sinon `docker pull` demande une connexion.
 
 ### Installation (une fois)
 
@@ -137,29 +151,31 @@ La CI publie l'image sur GHCR à chaque push sur `main`, une fois tous les jobs 
 6. **Fichiers de déploiement** dans `/opt/ebay-core`.
    ```bash
    sudo mkdir -p /opt/ebay-core && sudo chown deploy:deploy /opt/ebay-core && cd /opt/ebay-core
-   for f in compose.yaml backup.sh restore-check.sh deploy.sh ebay-core-backup.service ebay-core-backup.timer; do
+   for f in compose.yaml backup.sh offsite.sh restore-check.sh deploy.sh create-database.sh ebay-core-backup.service ebay-core-backup.timer; do
      curl -fsSLO "https://raw.githubusercontent.com/RomainDesson/ebay-core/main/deploy/vps/$f"
    done
-   chmod +x backup.sh restore-check.sh deploy.sh
+   chmod +x backup.sh offsite.sh restore-check.sh deploy.sh create-database.sh
    ```
-7. **`.env.production`** (`chmod 600`). Les secrets sont générés sur le serveur, jamais affichés, et **différents** de ceux du poste de dev. Puis compléter avec un éditeur : `EBAY_APP_ID`, `EBAY_CERT_ID`, `EBAY_DEV_ID`, `EBAY_RUNAME` (clés **sandbox**), `EBAY_MARKETPLACE_ID` si besoin. Pas de `DATABASE_URL` (construite par le compose) ni de `DEBUG`.
+7. **`.env` et `.env.sandbox`** (`chmod 600`). Les secrets sont générés sur le serveur, jamais affichés, et **différents** de ceux du poste de dev. Puis compléter `.env.sandbox` avec un éditeur : `EBAY_APP_ID`, `EBAY_CERT_ID`, `EBAY_DEV_ID`, `EBAY_RUNAME` (clés **sandbox**), `EBAY_MARKETPLACE_ID` si besoin. Ni `DATABASE_URL` (écrite à l'étape 8) ni `DEBUG`.
    ```bash
    cd /opt/ebay-core && umask 077
+   echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)" > .env
    { echo EBAY_SANDBOX=true
      echo "GATEWAY_API_KEY=$(openssl rand -base64 32)"
      echo "TOKEN_ENCRYPTION_KEY=$(openssl rand -base64 32)"
      echo "OAUTH_STATE_SECRET=$(openssl rand -base64 32)"
-     echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)"
-   } > .env.production
-   nano .env.production
+   } > .env.sandbox
+   nano .env.sandbox
    ```
    Copier `TOKEN_ENCRYPTION_KEY` et `GATEWAY_API_KEY` dans le gestionnaire de mots de passe (voir « Sauvegarde et restauration »).
-8. **Démarrer et vérifier en local.**
+8. **Base de la sandbox, démarrer et vérifier en local.** `create-database.sh` crée le rôle `ebay_sandbox` et sa base, et ajoute `DATABASE_URL` à `.env.sandbox` sans afficher le mot de passe.
    ```bash
-   cd /opt/ebay-core && C="docker compose --env-file .env.production"
-   $C pull && $C up -d --wait && curl -s 127.0.0.1:3000/health
+   cd /opt/ebay-core
+   docker compose pull && docker compose up -d --wait postgres
+   ./create-database.sh sandbox
+   docker compose up -d --wait && curl -s 127.0.0.1:3000/health
    ```
-9. **Exposer par Tailscale** (voir « Ce qui est exposé »).
+9. **Exposer la sandbox par Tailscale** (voir « Ce qui est exposé »).
    ```bash
    sudo tailscale serve --bg --https=8443 http://127.0.0.1:3000
    sudo tailscale funnel --bg --set-path /auth/ebay/callback http://127.0.0.1:3000/auth/ebay/callback
@@ -177,42 +193,347 @@ La CI publie l'image sur GHCR à chaque push sur `main`, une fois tous les jobs 
    SMOKE_URL=https://<hote>:8443 SMOKE_API_KEY=<clé> npm run test:smoke
    ```
    RuName sandbox (portail eBay Developer > User Tokens) : URL d'acceptation `https://<hote>/auth/ebay/callback`.
-10. **Sauvegardes planifiées** (chaque nuit, 14 dernières gardées sur le volume).
+10. **Sauvegardes planifiées** (chaque nuit, 14 dernières gardées sur le volume, pour chaque base). Le service lance `backup.sh` puis `offsite.sh` : faire d'abord « Copie hors serveur », sinon le service échoue sur `offsite.sh` (la sauvegarde locale est faite quand même).
     ```bash
     sudo cp /opt/ebay-core/ebay-core-backup.{service,timer} /etc/systemd/system/
     sudo systemctl daemon-reload && sudo systemctl enable --now ebay-core-backup.timer
     sudo systemctl start ebay-core-backup.service && sudo journalctl -u ebay-core-backup -n 5
     ls -l /mnt/ebay-core/backups      # dump au nom de deploy, mode 600
     /opt/ebay-core/backup.sh          # à la main, sans sudo
-    /opt/ebay-core/restore-check.sh   # restaure la dernière sauvegarde dans une base jetable, puis la supprime
+    /opt/ebay-core/restore-check.sh   # restaure la dernière sauvegarde de chaque base dans une base jetable, puis la supprime
     ```
+11. **Instance de production** : voir « Mise en service de la production ».
+
+### Mémoire
+
+Le VPS a 1 Go de RAM (environ 960 Mo vus par le système) et 2 Go de swap. Les plafonds des conteneurs (`mem_limit` dans [compose.yaml](deploy/vps/compose.yaml)) totalisent 640 Mo, comme avant le passage à deux instances (app 384 + Postgres 256).
+
+| Conteneur | Plafond | Réglages |
+|---|---|---|
+| `app-production` | 256 Mo | tas Node 160 Mo (`--max-old-space-size`), le reste pour le code, les buffers et le pool Postgres |
+| `app-sandbox` | 192 Mo | tas Node 112 Mo : moins de trafic, on lui donne moins |
+| `postgres` | 192 Mo | `shared_buffers` 48 Mo, `effective_cache_size` 128 Mo, `work_mem` 2 Mo, `maintenance_work_mem` 16 Mo, 30 connexions (deux pools de 10 au plus, plus l'administration) |
+| Système | ~320 Mo hors plafonds | noyau, systemd, sshd, `dockerd` et `containerd` (~100 Mo), `tailscaled` (~50 Mo), cache disque |
+
+Un plafond n'est pas une réservation : c'est la borne au-delà de laquelle le noyau tue le conteneur. Mesuré au repos sur l'image actuelle : ~110 Mo par application et ~35 Mo pour Postgres, soit ~260 Mo en tout. Le démarrage (`prisma migrate deploy` puis Node) reste sous chaque plafond. Pendant un déploiement, Compose arrête l'ancien conteneur avant de lancer le nouveau : pas de doublon en mémoire.
+
+À surveiller après chaque changement de version : `docker stats --no-stream` (une application au-dessus de 80 % de son plafond au repos est à revoir), `free -m` (swap utilisé en continu : mémoire trop juste), et `docker inspect -f '{{.State.OOMKilled}}' ebay-core-app-production-1` (`true` : tuée faute de mémoire). Monter un plafond impose d'en baisser un autre ou de changer d'offre.
+
+### Migration vers deux instances (une fois)
+
+État de départ : une seule instance (la sandbox), service `app`, fichier `.env.production`, base `ebay_core` utilisée par le superutilisateur `ebay`. État d'arrivée : `.env` + `.env.sandbox`, service `app-sandbox`, même base `ebay_core` mais possédée par le rôle `ebay_sandbox`. Mêmes comptes, mêmes tokens, même clé de chiffrement : aucun compte à reconnecter.
+
+À faire **avant** le merge de la story production dans `main` (voir « Ordre de la release de la story production »), avec les fichiers de `story/production` pris à un commit précis. La story ne change pas le code de l'application : la migration garde l'image qui tourne déjà (la ligne `EBAY_CORE_TAG` passe telle quelle dans `.env`). Compter 15 minutes de coupure de la sandbox. Tout se lance sous `deploy`, dans un seul terminal (le verrou de l'étape 1 tient tant qu'il reste ouvert).
+
+1. **Bloquer les déploiements et les sauvegardes automatiques**, puis noter la mémoire actuelle. Un déploiement de la CI pendant la migration échoue alors tout de suite (`another deploy is running`), sans rien toucher : le relancer après.
+   ```bash
+   cd /opt/ebay-core && umask 077
+   exec 9>.deploy.lock && flock -n 9 && echo verrou pris
+   sudo systemctl stop ebay-core-backup.timer
+   docker stats --no-stream
+   ```
+2. **Copie de l'existant** (fichiers et secrets, modes conservés) : c'est le point de retour.
+   ```bash
+   sudo cp -a /opt/ebay-core /opt/ebay-core.before-95
+   ```
+3. **Arrêter l'application et sauvegarder la base**, avec les anciens fichiers. Noter les deux nombres affichés (comptes, tokens).
+   ```bash
+   C="docker compose --env-file .env.production"
+   $C stop app
+   $C exec -T postgres pg_dump -U ebay -d ebay_core --format=custom > /mnt/ebay-core/backups/before-95.dump
+   $C exec -T postgres pg_restore --list > /dev/null < /mnt/ebay-core/backups/before-95.dump && echo sauvegarde lisible
+   $C exec -T postgres psql -U ebay -d ebay_core -Atc 'select (select count(*) from "Account"), (select count(*) from "Token")'
+   $C rm -f app
+   ```
+   (`before-95.dump` ne suit pas le motif `ebay_core-*.dump` : la rotation de `backup.sh` n'y touche pas.)
+4. **Renommer les fichiers d'environnement**, sans rien afficher : `.env.production` devient `.env.sandbox` ; le mot de passe du superutilisateur et la version en place passent dans `.env`.
+   ```bash
+   mv .env.production .env.sandbox
+   grep -E '^(POSTGRES_PASSWORD|EBAY_CORE_TAG)=' .env.sandbox > .env
+   sed -i -E '/^(POSTGRES_PASSWORD|EBAY_CORE_TAG)=/d' .env.sandbox
+   chmod 600 .env .env.sandbox && cut -d= -f1 .env   # POSTGRES_PASSWORD, et EBAY_CORE_TAG s'il y était
+   ```
+5. **Nouveaux fichiers**, pris au **dernier commit** de `story/production`, celui de la tête de la PR de release (`REF` : SHA de 40 caractères, jamais un nom de branche qui peut bouger). `deploy.sh` ne met jamais à jour les fichiers de `deploy/vps/` sur le VPS : si la story reçoit un commit après la migration, retélécharger ces fichiers à ce nouveau commit avant le merge.
+   ```bash
+   REF=<commit de story/production>
+   for f in compose.yaml backup.sh offsite.sh restore-check.sh deploy.sh create-database.sh ebay-core-backup.service ebay-core-backup.timer; do
+     curl -fsSLO "https://raw.githubusercontent.com/RomainDesson/ebay-core/$REF/deploy/vps/$f"
+   done
+   chmod +x backup.sh offsite.sh restore-check.sh deploy.sh create-database.sh
+   ```
+   **Ne pas recopier les unités systemd ici** : `/etc/systemd/system` garde l'ancien service (`backup.sh` seul), qui sauvegarde déjà toutes les bases avec le nouveau `backup.sh`. Le nouveau service (`backup.sh` puis `offsite.sh`) ne se pose qu'à l'étape 4 de « Copie hors serveur (Storage Box) », une fois `offsite.env` en place et un envoi de test réussi. La Storage Box est donc facultative pour la migration : elle peut se configurer plus tard.
+6. **Base de la sandbox au nom de son rôle.** L'ancienne base est renommée (gardée intacte pour le retour arrière), puis une base `ebay_core` neuve, possédée par `ebay_sandbox`, reçoit la sauvegarde de l'étape 3.
+   ```bash
+   docker compose exec -T postgres psql -U ebay -d postgres -c 'ALTER DATABASE ebay_core RENAME TO ebay_core_before_95'
+   ./create-database.sh sandbox
+   docker compose exec -T postgres pg_restore -U ebay -d ebay_core --no-owner --role=ebay_sandbox --exit-on-error < /mnt/ebay-core/backups/before-95.dump
+   docker compose exec -T postgres psql -U ebay -d ebay_core -Atc 'select (select count(*) from "Account"), (select count(*) from "Token")'
+   docker compose exec -T postgres psql -U ebay -d ebay_core -Atc "select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and pg_get_userbyid(c.relowner) <> 'ebay_sandbox'"
+   ```
+   Les deux nombres doivent être ceux de l'étape 3, et le dernier résultat `0` : tables, séquences, index et `_prisma_migrations` appartiennent à `ebay_sandbox` (`--role`), donc `prisma migrate deploy` marche avec ce rôle. Sinon : retour arrière.
+7. **Démarrer et vérifier.** Postgres redémarre avec ses nouveaux réglages, puis `app-sandbox` sur l'image déjà en place (`EBAY_CORE_TAG` de `.env`).
+   ```bash
+   docker compose up -d --wait && curl -s 127.0.0.1:3000/health
+   docker compose ps && docker stats --no-stream
+   ```
+   Depuis le poste de dev : `https://<hote>:8443/accounts` (clé sandbox) liste les mêmes comptes qu'avant, et le test de fumée en lecture seule passe. Les règles Tailscale de la sandbox (443, 8443) ne changent pas.
+8. **Rétablir les automatismes** et vérifier la sauvegarde sur la nouvelle base.
+   ```bash
+   exec 9>&-
+   sudo systemctl start ebay-core-backup.timer
+   ./backup.sh && ./restore-check.sh
+   ```
+9. **Passer au digest avec le nouveau `deploy.sh`**, toujours sur la même image : son digest se lit sur l'image locale. C'est aussi le test du nouveau `deploy.sh` avant le merge.
+   ```bash
+   sha="$(sed -n 's/^EBAY_CORE_TAG=//p' .env)"; echo "$sha"
+   digest="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "ghcr.io/romaindesson/ebay-core:$sha" | sed -n 's|^ghcr.io/romaindesson/ebay-core@||p' | head -n 1)"; echo "$digest"
+   ./deploy.sh "$sha" "$digest"
+   grep '^EBAY_CORE_TAG=' .env   # <sha>@sha256:…
+   ```
+   `sha` doit être un SHA de 40 caractères et `digest` commencer par `sha256:`. Si `sha` est vide ou vaut `main`, prendre le SHA du dernier commit de `main` sur GitHub (son image a été publiée) : `deploy.sh` la tire par son digest, à relever avec `docker pull ghcr.io/romaindesson/ebay-core:<sha>` puis la même commande `digest=…`.
+10. **Nettoyage, après quelques jours sans problème** (la copie contient d'anciens secrets). Tant qu'elle existe, `ebay_core_before_95` est sauvegardée chaque nuit comme les autres bases ; ses dumps ne tournent plus une fois la base supprimée, d'où le dernier `rm` :
+   ```bash
+   docker compose exec -T postgres dropdb -U ebay ebay_core_before_95
+   sudo rm -rf /opt/ebay-core.before-95 && rm /mnt/ebay-core/backups/before-95.dump
+   rm -f /mnt/ebay-core/backups/ebay_core_before_95-*.dump
+   ```
+
+**Retour arrière** (à toute étape après la 3 ; l'ancienne base n'a pas été modifiée depuis l'arrêt de l'application) :
+```bash
+# Arrête les conteneurs du projet sans dépendre des fichiers (en cours de changement).
+ids="$(docker ps -aq --filter label=com.docker.compose.project=ebay-core)"
+[ -n "$ids" ] && docker stop $ids && docker rm $ids
+cd / && sudo rm -rf /opt/ebay-core && sudo mv /opt/ebay-core.before-95 /opt/ebay-core && cd /opt/ebay-core
+C="docker compose --env-file .env.production"
+$C up -d --wait postgres
+# La base neuve n'est supprimée que si l'originale a bien été mise de côté (étape 6) :
+# avant l'étape 6, ebay_core EST l'originale et rien n'est touché.
+if [ "$($C exec -T postgres psql -U ebay -d postgres -Atc "select 1 from pg_database where datname = 'ebay_core_before_95'")" = 1 ]; then
+  $C exec -T postgres dropdb -U ebay --if-exists ebay_core
+  $C exec -T postgres psql -U ebay -d postgres -c 'ALTER DATABASE ebay_core_before_95 RENAME TO ebay_core'
+  $C exec -T postgres psql -U ebay -d postgres -c 'DROP ROLE IF EXISTS ebay_sandbox'
+else
+  echo "ebay_core_before_95 absente : ebay_core est l'originale, laissée telle quelle"
+fi
+$C exec -T postgres psql -U ebay -d ebay_core -Atc 'select (select count(*) from "Account"), (select count(*) from "Token")'
+$C up -d --wait && curl -s 127.0.0.1:3000/health
+sudo systemctl start ebay-core-backup.timer
+```
+Les deux nombres doivent être ceux de l'étape 3.
+
+**En dernier recours** (base `ebay_core` absente ou nombres faux), restaurer la sauvegarde de l'étape 3 dans l'ancienne disposition, application arrêtée :
+```bash
+C="docker compose --env-file .env.production"
+$C stop app
+$C exec -T postgres dropdb -U ebay --if-exists ebay_core
+$C exec -T postgres createdb -U ebay ebay_core
+$C exec -T postgres pg_restore -U ebay -d ebay_core --no-owner --exit-on-error < /mnt/ebay-core/backups/before-95.dump
+$C exec -T postgres psql -U ebay -d ebay_core -Atc 'select (select count(*) from "Account"), (select count(*) from "Token")'
+$C up -d --wait && curl -s 127.0.0.1:3000/health
+```
+Le verrou de l'étape 1 tombe avec le terminal. Migration et retour arrière ont été joués en local sur l'image actuelle (deux comptes retrouvés dans les deux sens).
+
+### Mise en service de la production (une fois)
+
+Prérequis : la migration ci-dessus est faite, les clés d'application eBay de **production** sont obtenues et l'exemption « Marketplace Account Deletion » est accordée dans la console eBay.
+
+1. **`.env.production`** (`chmod 600`), secrets générés sur le serveur, jamais affichés, **différents** de ceux de la sandbox. Puis compléter : `EBAY_APP_ID`, `EBAY_CERT_ID`, `EBAY_DEV_ID` (keyset de production), `EBAY_RUNAME` (RuName de production, étape 2), `EBAY_MARKETPLACE_ID` si besoin. Ni `DATABASE_URL` (étape 3) ni `DEBUG` (refusé avec `EBAY_SANDBOX=false`).
+   ```bash
+   cd /opt/ebay-core && umask 077
+   { echo EBAY_SANDBOX=false
+     echo "GATEWAY_API_KEY=$(openssl rand -base64 32)"
+     echo "TOKEN_ENCRYPTION_KEY=$(openssl rand -base64 32)"
+     echo "OAUTH_STATE_SECRET=$(openssl rand -base64 32)"
+   } > .env.production
+   nano .env.production
+   ```
+   Copier `TOKEN_ENCRYPTION_KEY` et `GATEWAY_API_KEY` de production dans le gestionnaire de mots de passe, à part de ceux de la sandbox.
+2. **RuName de production, avant tout démarrage** : `EBAY_RUNAME` est obligatoire, la gateway refuse de démarrer sans lui. L'URL du callback est connue d'avance : portail eBay Developer > User Tokens, keyset de production, URL d'acceptation `https://<hote>:10000/auth/ebay/callback`. Mettre le nom du RuName dans `EBAY_RUNAME` (`nano .env.production`). Le callback ne répondra qu'après l'étape 4 : ne lancer aucune connexion de compte d'ici là.
+3. **Base et démarrage.** `deploy.sh` voit maintenant `.env.production` : il redéploie la version en place sur les deux instances et contrôle les deux `/health`.
+   ```bash
+   ./create-database.sh production
+   docker compose exec -T postgres psql -U ebay -d postgres -Atc "select has_database_privilege('ebay_sandbox', 'ebay_production', 'CONNECT'), has_database_privilege('ebay_production', 'ebay_core', 'CONNECT')"
+   ./deploy.sh <sha> <digest>   # la version en place, voir ci-dessous
+   curl -s 127.0.0.1:3001/health
+   stat -c '%a %n' .env*   # 600 partout
+   ```
+   La requête doit répondre `f|f` : aucun rôle applicatif ne peut se connecter à la base de l'autre instance (`create-database.sh` retire `CONNECT` à `PUBLIC`).
+   `<sha> <digest>` = la version en place, celle de la ligne `EBAY_CORE_TAG=<sha>@<digest>` de `.env` : `./deploy.sh $(sed -n 's/^EBAY_CORE_TAG=\(.*\)@\(sha256:.*\)$/\1 \2/p' .env)`. Elle y est dès l'étape 9 de la migration, avant comme après la release : la prod peut donc être mise en service avant le merge de la story. Après la release, c'est aussi la ligne `./deploy.sh <sha> <digest>` du résumé du dernier job `publish` de `main`.
+4. **Exposer par Tailscale** : API sur 9443 (tailnet seulement), callback seul en Funnel sur 10000.
+   ```bash
+   sudo tailscale serve --bg --https=9443 http://127.0.0.1:3001
+   sudo tailscale funnel --bg --https=10000 --set-path /auth/ebay/callback http://127.0.0.1:3001/auth/ebay/callback
+   tailscale funnel status
+   ```
+   **Jamais de `funnel` sur 8443 ni sur 9443, jamais de `/` monté sur un port en Funnel, jamais `--ssh`.** `tailscale funnel status` doit montrer : 443 et 10000 en Funnel avec le seul chemin `/auth/ebay/callback` chacun, 8443 et 9443 en tailnet seulement.
+
+   Contrôles, depuis Internet (téléphone en 4G) : `https://<hote>:10000/auth/ebay/callback` répond la page d'erreur de la gateway ; `https://<hote>:10000/health` et `https://<hote>:10000/` répondent 404 (Tailscale) ; `https://<hote>:9443/health` ne répond pas. `TRUST_PROXY=1` : même contrôle qu'à l'étape 9 de l'installation, sur `:10000` (Internet) puis `:9443` (tailnet). Depuis le tailnet, le test de fumée en lecture seule :
+   ```bash
+   SMOKE_URL=https://<hote>:9443 SMOKE_API_KEY=<clé de production> npm run test:smoke
+   ```
+   Le RuName (étape 2) pointe déjà sur ce callback : vérifier seulement, dans le portail eBay, que son URL d'acceptation est exactement `https://<hote>:10000/auth/ebay/callback`.
+5. **Avant de connecter un vrai compte** :
+   - sauvegardes : `backup.sh` sauvegarde aussi `ebay_production` dès qu'elle existe (`./backup.sh` doit afficher une ligne `backup ok: ebay_production-…`), et la copie hors serveur doit marcher (« Copie hors serveur », étape 4) ;
+   - nettoyage de la migration fait (« Migration vers deux instances », étape 10) : `ebay_core_before_95`, la copie `/opt/ebay-core.before-95` et `before-95.dump` contiennent d'anciens secrets et ne doivent pas rester à côté de vrais comptes.
+
+**Mettre la production en pause** : `docker compose --profile production stop app-production`, puis `mv .env.production .env.production.off` (les déploiements suivants l'ignorent), `sudo tailscale funnel --https=10000 off` et `sudo tailscale serve --https=9443 off`. Pour la reprendre : remettre le fichier et relancer `./deploy.sh <sha> <digest>`.
 
 ### Exploitation courante
 
-Depuis `/opt/ebay-core`, avec `C="docker compose --env-file .env.production"`.
+Depuis `/opt/ebay-core`. `docker compose` lit `.env` seul ; ajouter `--profile production` pour agir aussi sur la production (`up`, `down`, `pull`), sinon elle n'est pas concernée.
 
-- **Mettre à jour** : automatique après chaque merge sur `main` (voir « Déploiement automatique »). À la main, une version précise : `./deploy.sh <sha du commit>` (sauvegarde, `pull`, `up -d --wait`, contrôle de `/health`, nettoyage des images ; retour à la version précédente si l'un échoue). Les migrations s'appliquent au démarrage.
-- **Revenir à une version** : `./deploy.sh <sha du commit>`. La version en place est la ligne `EBAY_CORE_TAG=<sha>` de `.env.production`, écrite par `deploy.sh` (sans cette ligne : `main`) ; `$C up -d` la relit. Un tag peut être repoussé ; un digest, non. En production (#38), épingler l'image par digest : relever `docker image inspect --format '{{index .RepoDigests 0}}' ghcr.io/romaindesson/ebay-core:<sha>` puis mettre `EBAY_CORE_TAG=<sha>@sha256:<digest>` (Docker utilise alors le digest et ignore le tag). Les migrations ne se défont pas : si la version cible est antérieure à une migration, restaurer la sauvegarde faite avant la mise à jour.
+- **Mettre à jour** : automatique après chaque merge sur `main` (voir « Déploiement automatique »). À la main, une version précise : `./deploy.sh <sha du commit> <digest>` (sauvegarde, `pull`, `up -d --wait`, contrôle de `/health`, nettoyage des images ; retour à la version précédente si l'un échoue). Les migrations s'appliquent au démarrage.
+- **Revenir à une version** : `./deploy.sh <sha du commit> <digest>`. L'image est toujours tirée par son digest (`sha256:` + 64 hexadécimaux) : un tag peut être repoussé, un digest non. Le SHA et le digest de chaque version sont dans le résumé du job `publish` de son run sur `main` (ligne `./deploy.sh <sha> <digest>` à copier) ; la version en place est aussi dans `.env`. Les deux instances tournent toujours la même version : la ligne `EBAY_CORE_TAG=<sha>@<digest>` de `.env`, écrite par `deploy.sh` (sans cette ligne : `main`) ; `docker compose up -d` la relit (Docker utilise le digest, le SHA n'est qu'une étiquette lisible). Les migrations ne se défont pas : si la version cible est antérieure à une migration, restaurer la sauvegarde faite avant la mise à jour.
 - **Mettre à jour les fichiers de `deploy/vps/`** : les retélécharger comme à l'étape 6 (et recopier les unités systemd si elles ont changé).
-- **Logs** : `$C logs -f app` (JSON, 3 × 10 Mo gardés par conteneur). Ils disparaissent avec le conteneur : une mise à jour ou un `up --force-recreate` repart de zéro ; un simple `restart` les garde. Sauvegardes : `systemctl list-timers ebay-core-backup.timer` et `sudo journalctl -u ebay-core-backup`.
-- **Restaurer en place** : `$C stop app`, puis `$C exec -T postgres pg_restore -U ebay -d ebay_core --clean --if-exists --no-owner < /mnt/ebay-core/backups/<fichier>.dump`, puis `$C up -d --wait` et vérifier `GET /accounts`. Toujours `./restore-check.sh <fichier>` d'abord.
-- **Limites mémoire** : app 384 Mo (tas Node 192 Mo), Postgres 256 Mo (`shared_buffers` 64 Mo, 20 connexions), 2 Go de swap. `docker stats --no-stream` pour surveiller.
-- Les sauvegardes sont sur le même volume que la base : elles protègent d'une erreur ou d'une corruption, pas de la perte du volume. Une copie hors du serveur viendra avec la production (#38).
+- **Logs** : `docker compose logs -f app-sandbox` (ou `app-production`) (JSON, 3 × 10 Mo gardés par conteneur). Ils disparaissent avec le conteneur : une mise à jour ou un `up --force-recreate` repart de zéro ; un simple `restart` les garde. Sauvegardes : `systemctl list-timers ebay-core-backup.timer` et `sudo journalctl -u ebay-core-backup`.
+- **Restaurer en place** (sandbox ; production : `app-production`, base et rôle `ebay_production`) : `docker compose stop app-sandbox`, puis `docker compose exec -T postgres pg_restore -U ebay -d ebay_core --role=ebay_sandbox --clean --if-exists --no-owner < /mnt/ebay-core/backups/<fichier>.dump`, puis `docker compose up -d --wait` et vérifier `GET /accounts`. `--role` est indispensable : sans lui, les tables appartiennent au superutilisateur et l'application ne peut plus les lire. Toujours `./restore-check.sh <fichier>` d'abord.
+- **Limites mémoire** : voir « Mémoire ». `docker stats --no-stream` pour surveiller.
+- Les sauvegardes locales sont sur le même volume que la base : elles protègent d'une erreur ou d'une corruption, pas de la perte du serveur. Pour ça : la copie sur la Storage Box (section suivante).
+
+### Copie hors serveur (Storage Box)
+
+Chaque nuit, le service `ebay-core-backup` lance `backup.sh`, puis `offsite.sh`. `offsite.sh` chiffre la dernière sauvegarde locale de chaque base avec [`age`](https://age-encryption.org) et les envoie par SFTP sur une Hetzner Storage Box (UE).
+- **Chiffrées avant l'envoi**, avec une clé publique. La clé privée n'est jamais sur le VPS : une fuite de la Storage Box ou du VPS ne donne pas les bases.
+- **Seulement la plus récente** : pour chaque base, la dernière sauvegarde locale, si elle est plus récente que la dernière déjà envoyée. Les autres sauvegardes locales ne partent jamais : 30 places distantes = 30 nuits, même avec plusieurs déploiements par jour. Rien de neuf : rien d'envoyé.
+- **Rétention** : les 30 dernières de chaque base sur la Storage Box (`REMOTE_KEEP`), 14 sur le VPS (`BACKUP_KEEP`).
+- **Échec d'envoi** : `offsite.sh` sort en erreur, le service passe en échec (`systemctl --failed`, `sudo journalctl -u ebay-core-backup`). La sauvegarde locale est déjà écrite ; rien n'est supprimé, ni sur le VPS ni sur la Storage Box. L'envoi suivant envoie la plus récente du moment.
+- **`deploy.sh` ne fait qu'une sauvegarde locale.** Un déploiement n'attend jamais la Storage Box et n'échoue pas à cause d'elle. Une sauvegarde d'avant déploiement ne part sur la Storage Box que si c'est encore la plus récente de sa base à l'envoi de la nuit ; en pratique, c'est celle de la nuit qui part.
+
+À garder **hors du VPS**, dans le gestionnaire de mots de passe et une copie hors ligne : la clé privée `age`, le mot de passe du sous-compte de la Storage Box, et le `TOKEN_ENCRYPTION_KEY` **de chaque instance**. Sans la clé `age`, les copies de la Storage Box sont illisibles. Sans `TOKEN_ENCRYPTION_KEY`, une base restaurée ne donne que des comptes à reconnecter.
+
+Dans ce qui suit, `<sous-compte>` = identifiant du sous-compte (`uNNNNNN-subN`) et `<hote-box>` = son nom d'hôte (`<sous-compte>.your-storagebox.de`). Ne jamais les écrire dans une issue, une PR ou un commit.
+
+#### 1. Commander la Storage Box
+
+1. Console Hetzner > Storage Box > commander la plus petite offre (BX11 suffit : les sauvegardes font quelques Mo), dans un emplacement de l'UE (Falkenstein, Nuremberg ou Helsinki).
+2. Réglages du compte principal : **support SSH activé**, **Samba et WebDAV désactivés**, **accessibilité externe désactivée** (le VPS est dans le réseau Hetzner ; si le test de l'étape 4 échoue par délai dépassé, la réactiver).
+3. **Snapshots automatiques** sur le compte principal (par exemple chaque jour, 7 gardés). La clé du VPS peut supprimer les fichiers de son sous-compte, pas les snapshots : ils protègent d'un VPS compromis qui effacerait les copies.
+4. **Sous-compte** dédié : dossier de base `ebay-core`, **SSH seulement** (pas de Samba ni de WebDAV), pas en lecture seule (il faut écrire). Générer son mot de passe et le garder dans le gestionnaire de mots de passe : il ne sert qu'à installer la clé (étape 2) et à rapatrier une sauvegarde (étape 5).
+
+La clé SSH ne peut pas être restreinte à une commande sur la Storage Box : la limite, c'est le sous-compte (un seul dossier, SSH seulement), plus les snapshots du compte principal.
+
+#### 2. Créer les clés
+
+**Paire de chiffrement**, sur le poste de Romain (jamais sur le VPS) :
+```bash
+age-keygen -o ebay-core-backup.key     # affiche « Public key: age1… »
+```
+Ranger `ebay-core-backup.key` dans le gestionnaire de mots de passe et sur un support hors ligne, puis l'effacer du disque. Seule la clé publique `age1…` va sur le VPS.
+
+**Clé SSH dédiée**, sur le VPS, en `deploy` (la clé privée reste sur le VPS : c'est elle qui envoie) :
+```bash
+ssh-keygen -t ed25519 -N '' -C ebay-core-offsite -f ~/.ssh/storagebox_ed25519
+```
+
+**Clé d'hôte de la Storage Box**, vérifiée par `known_hosts` (jamais `StrictHostKeyChecking=no`) :
+```bash
+cd /opt/ebay-core && ssh-keyscan -p 23 <hote-box> > storagebox_known_hosts
+ssh-keygen -lf storagebox_known_hosts
+```
+Comparer les empreintes avec celles publiées dans la documentation Hetzner de la Storage Box. Si elles diffèrent : s'arrêter.
+
+**Installer la clé publique** sur le sous-compte (demande son mot de passe, une fois) :
+```bash
+ssh-copy-id -p 23 -s -i ~/.ssh/storagebox_ed25519.pub \
+  -o UserKnownHostsFile=/opt/ebay-core/storagebox_known_hosts <sous-compte>@<hote-box>
+```
+
+#### 3. Installer sur le VPS
+
+```bash
+sudo apt install -y age
+cd /opt/ebay-core && test -x offsite.sh   # déjà là : étape 6 de l'installation, ou étape 5 de la migration
+umask 077 && nano offsite.env      # puis : chmod 600 offsite.env
+```
+Contenu de `offsite.env` (refusé s'il est lisible par le groupe ou les autres, ou s'il contient une clé inconnue ; jamais exécuté, seulement lu) :
+```bash
+STORAGE_BOX_USER=<sous-compte>
+STORAGE_BOX_HOST=<hote-box>
+# Clé publique de l'étape 2. Un commentaire tient sur sa propre ligne, jamais en fin de valeur.
+AGE_RECIPIENT=age1…
+# Facultatif (valeurs par défaut) :
+# Dossier dans le sous-compte, créé au besoin :
+# REMOTE_DIR=ebay-core
+# Sauvegardes gardées par base :
+# REMOTE_KEEP=30
+# SSH_KEY=/home/deploy/.ssh/storagebox_ed25519
+# KNOWN_HOSTS=/opt/ebay-core/storagebox_known_hosts
+```
+Ne pas encore recopier les unités systemd : le service actuel (`backup.sh` seul) continue chaque nuit.
+
+#### 4. Tester un envoi, puis poser le nouveau service
+
+Sur le VPS, d'abord à la main :
+```bash
+cd /opt/ebay-core && ./backup.sh && ./offsite.sh     # « offsite ok: N uploaded »
+./offsite.sh                                         # rien de neuf : « offsite ok: 0 uploaded »
+```
+Seulement si ces deux envois ont réussi, recopier les unités systemd (le service lance maintenant `offsite.sh` après `backup.sh`) et lancer le service une fois :
+```bash
+sudo cp /opt/ebay-core/ebay-core-backup.{service,timer} /etc/systemd/system/ && sudo systemctl daemon-reload
+sudo systemctl start ebay-core-backup.service && systemctl status ebay-core-backup.service --no-pager
+```
+Posé avant `offsite.env`, le nouveau service échouerait chaque nuit sur `offsite.sh` (sauvegarde locale faite quand même) : c'est voulu, un oubli de configuration reste visible.
+Puis, sur le poste de Romain, vérifier qu'une copie se déchiffre (étape 5, points 1 et 2, suivis de `pg_restore --list <fichier>.dump | head`) et effacer le fichier déchiffré.
+
+#### 5. Restaurer sur un VPS neuf
+
+Le VPS (ou son volume) est perdu.
+1. **Rapatrier**, depuis le poste de Romain, avec le mot de passe du sous-compte :
+   ```bash
+   sftp -P 23 <sous-compte>@<hote-box>
+   sftp> cd ebay-core
+   sftp> ls -1
+   sftp> get <base>-<date>.dump.age
+   ```
+   La dernière de chaque base (le nom commence par le nom de la base).
+2. **Déchiffrer** sur le poste (la clé privée ne va jamais sur le VPS) :
+   ```bash
+   age -d -i ebay-core-backup.key -o <base>-<date>.dump <base>-<date>.dump.age
+   ```
+3. **Réinstaller le VPS** : étapes 1 à 7 de l'installation, et `.env.production` comme dans « Mise en service de la production » (sans relancer `create-database.sh` : ce sera l'étape 5). Dans `.env.sandbox` et `.env.production`, remettre le **même** `TOKEN_ENCRYPTION_KEY` que chaque instance perdue (gestionnaire de mots de passe) ; les autres secrets peuvent être neufs (une nouvelle `GATEWAY_API_KEY` impose de la changer chez les clients). Pas de `DATABASE_URL` : `create-database.sh` l'écrit.
+4. **Copier le dump** sur le VPS, puis l'effacer du poste :
+   ```bash
+   scp <base>-<date>.dump deploy@<hote>:/mnt/ebay-core/backups/
+   ssh deploy@<hote> chmod 600 /mnt/ebay-core/backups/<base>-<date>.dump
+   ```
+5. **Créer les bases, vérifier, puis restaurer**, Postgres seul démarré. `create-database.sh` crée le rôle et la base vide de l'instance et écrit sa `DATABASE_URL`. `--role` : les tables restaurées appartiennent au rôle de l'instance (sans lui, au superutilisateur, et l'application ne peut plus les lire).
+   ```bash
+   cd /opt/ebay-core
+   docker compose up -d --wait postgres
+   ./create-database.sh sandbox
+   ./create-database.sh production
+   ./restore-check.sh /mnt/ebay-core/backups/ebay_core-<date>.dump          # « restore ok: … (accounts: N, tokens: M) »
+   ./restore-check.sh /mnt/ebay-core/backups/ebay_production-<date>.dump
+   docker compose exec -T postgres pg_restore -U ebay -d ebay_core --role=ebay_sandbox --no-owner --exit-on-error < /mnt/ebay-core/backups/ebay_core-<date>.dump
+   docker compose exec -T postgres pg_restore -U ebay -d ebay_production --role=ebay_production --no-owner --exit-on-error < /mnt/ebay-core/backups/ebay_production-<date>.dump
+   docker compose --profile production up -d --wait
+   curl -s 127.0.0.1:3000/health && curl -s 127.0.0.1:3001/health     # sandbox, puis production
+   ```
+   Sans production à restaurer : sauter ses lignes et lancer `docker compose up -d --wait`.
+6. **Reprendre la suite de l'installation** (Tailscale, sauvegardes planifiées), avec une **nouvelle** clé SSH pour la Storage Box (étapes 2 et 3 ; retirer l'ancienne clé de `.ssh/authorized_keys` du sous-compte). Vérifier `GET /accounts`. Un compte dont le refresh token a changé depuis la sauvegarde passe en `NEEDS_REAUTH` : `POST /accounts/:id/reauth`.
+
+`restore-check.sh` refuse un fichier `.age` : une sauvegarde se déchiffre hors du VPS.
 
 ### Déploiement automatique
 
 > **Déploiement = merge dans `main`.** Seul un push sur `main` publie et déploie. Les sous-tâches se mergent dans une branche `story/<nom>` (tests seulement, rien n'est déployé) ; la release est la PR `story/<nom>` → `main`. Correctif urgent : `hotfix/…` → `main`. Circuit complet : `CLAUDE.md`, « Workflow Git ».
 
-Après un `publish` réussi sur `main`, le job `deploy` de la CI lance `deploy.sh` sur le VPS avec le SHA du commit. Chemin : le runner rejoint le tailnet comme nœud **éphémère** tagué `tag:ci-deploy`, puis se connecte en SSH avec une clé qui ne peut lancer que `deploy.sh`. Aucun port public de plus.
+Après un `publish` réussi sur `main`, le job `deploy` de la CI lance `deploy.sh` sur le VPS avec le SHA du commit et le digest de l'image que `publish` vient de pousser (`<sha> sha256:<64 hex>`). Chemin : le runner rejoint le tailnet comme nœud **éphémère** tagué `tag:ci-deploy`, puis se connecte en SSH avec une clé qui ne peut lancer que `deploy.sh`. Aucun port public de plus.
 
-`deploy.sh` (dans `/opt/ebay-core`) : refuse tout ce qui n'est pas un SHA de 40 caractères hexadécimaux, sauvegarde (`backup.sh`), `pull` de l'image `:<sha>`, `up -d --wait`, contrôle de `/health`, puis supprime les images ebay-core inutilisées. Si `up` ou `/health` échoue, il remet la version d'avant (ligne `EBAY_CORE_TAG` de `.env.production`) et sort en erreur : le job est rouge. Il n'affiche aucun secret.
+`deploy.sh` (dans `/opt/ebay-core`) : refuse tout ce qui n'est pas exactement `<SHA de 40 hexadécimaux> sha256:<64 hexadécimaux>` (un seul espace), sauvegarde locale (`backup.sh` ; l'envoi sur la Storage Box attend la nuit, voir « Copie hors serveur »), `pull` de l'image `:<sha>@<digest>`, `up -d --wait` des deux instances, vérifie que chaque conteneur tourne bien sur ce digest, contrôle `/health` de chacune (sandbox sur 3000, puis production sur 3001), puis supprime les images ebay-core inutilisées. Si `up`, le contrôle du digest ou l'un des `/health` échoue, il remet **les deux** instances à la version d'avant (ligne `EBAY_CORE_TAG` de `.env`) et sort en erreur : le job est rouge. Sans `.env.production`, il ne déploie que la sandbox et l'écrit (`production not configured`). Il n'affiche aucun secret.
 
 Délai : `up --wait` est borné (`--wait-timeout`) ; un dépassement est un échec comme un autre. Verrou : `deploy.sh` prend un verrou `flock` (`.deploy.lock`) ; un second déploiement lancé pendant le premier (à la main ou par la CI) échoue tout de suite, sans rien toucher.
 
-**Premier déploiement** : sans ligne `EBAY_CORE_TAG` (ou avec `main`), il n'y a pas de version précédente fiable (l'image `main` locale peut être n'importe laquelle). Si ce déploiement échoue, `deploy.sh` remet `.env.production` tel quel, ne relance rien et sort en erreur (`no previous version`) : déployer alors à la main un SHA connu (`./deploy.sh <sha>`).
+**Premier déploiement** : sans ligne `EBAY_CORE_TAG` (ou avec `main`), il n'y a pas de version précédente fiable (l'image `main` locale peut être n'importe laquelle). Si ce déploiement échoue, `deploy.sh` remet `.env` tel quel, ne relance rien et sort en erreur (`no previous version`) : déployer alors à la main une version connue (`./deploy.sh <sha> <digest>`).
 
 **Mises en garde**
 - Le retour arrière ne défait pas une migration : si la version en échec a migré la base, restaurer la sauvegarde faite juste avant par `deploy.sh` (« Restaurer en place »).
+- **Ordre de la release de la story production** (deux instances #95, digest #97). La clé SSH ne change pas : `command=` lance toujours `deploy.sh`, qui lit `<sha> <digest>` dans `SSH_ORIGINAL_COMMAND`. Mais l'ancien `deploy.sh` refuse ce format : le VPS doit avoir les nouveaux fichiers **avant** le merge, pour que le job `deploy` de la release passe au vert.
+  1. Avant le merge, faire la « Migration vers deux instances » avec les fichiers du dernier commit de `story/production` (tête de la PR de release), en gardant l'image qui tourne (étapes 1 à 9 ; l'étape 9 passe déjà par le nouveau `deploy.sh`). **Aucun hotfix sur `main` entre la migration et le merge de la story** : la CI de `main` n'a pas encore le passage au digest : son job `deploy` enverrait le SHA seul, que le nouveau `deploy.sh` refuse (job rouge, rien de touché). Si un hotfix est inévitable, le déployer à la main : `docker pull ghcr.io/romaindesson/ebay-core:<sha>`, puis relever le digest comme à l'étape 9 de la migration (`docker image inspect … RepoDigests`) et lancer `./deploy.sh <sha> <digest>`.
+  2. Vérifier que les instances répondent : `curl -s 127.0.0.1:3000/health`, et `127.0.0.1:3001/health` si la production est configurée.
+  3. Merger la story dans `main` : `publish` pousse l'image et son digest, `deploy` appelle `deploy.sh <sha> sha256:<digest>`, le job doit être vert.
+  4. Plan B si le job échoue quand même : relancer le job, ou lancer à la main la ligne `./deploy.sh <sha> <digest>` du résumé de `publish`. Un échec de `deploy.sh` remet de lui-même la version d'avant.
 - **Ne jamais activer Tailscale SSH** (`tailscale up --ssh` / `tailscale set --ssh`) sur le VPS : Tailscale répondrait lui-même sur le port 22 du tailnet, sans `authorized_keys`, et la clé limitée à `deploy.sh` ne s'appliquerait plus.
 
 Tant que l'environnement GitHub `vps-sandbox` n'a aucun secret, le job est ignoré (avertissement, job vert). S'il n'en a qu'une partie, il échoue.
@@ -251,7 +572,7 @@ Tant que l'environnement GitHub `vps-sandbox` n'a aucun secret, le job est ignor
    | `VPS_HOST` | `<hote>` (nom MagicDNS complet) |
    | `VPS_SSH_KEY` | clé privée de l'étape 3 |
    | `VPS_KNOWN_HOSTS` | ligne de l'étape 4 |
-6. **Premier déploiement** : relancer le job `deploy` du dernier run de `main` (ou fusionner un petit commit). Puis `https://<hote>:8443/health` → 200, et sur le VPS `grep EBAY_CORE_TAG /opt/ebay-core/.env.production` = SHA du commit.
+6. **Premier déploiement** : relancer le job `deploy` du dernier run de `main` (ou fusionner un petit commit). Puis `https://<hote>:8443/health` → 200, et sur le VPS `grep EBAY_CORE_TAG /opt/ebay-core/.env` = `<sha du commit>@<digest du résumé de publish>`.
 
 #### Rotation des secrets
 
@@ -266,4 +587,4 @@ Une seule de ces actions suffit :
 - **Couper l'accès réseau** : retirer la règle `tag:ci-deploy` de la politique du tailnet, ou révoquer le client OAuth.
 - **Bloquer le job** : dans l'environnement `vps-sandbox`, ajouter un relecteur obligatoire (chaque déploiement attend une approbation), ou supprimer ses secrets (job ignoré).
 
-Ensuite, déployer à la main une version connue : `./deploy.sh <sha>`.
+Ensuite, déployer à la main une version connue : `./deploy.sh <sha> <digest>`.
