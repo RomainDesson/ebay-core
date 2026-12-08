@@ -20,7 +20,7 @@ La clé de la gateway étant unique, sa limite (`RATE_LIMIT_MAX`) est partagée 
 
 ## Sauvegarde et restauration
 
-À sauvegarder : la base Postgres **et** `TOKEN_ENCRYPTION_KEY`, dans un lieu différent (gestionnaire de secrets). Sans la clé, la sauvegarde ne donne que des comptes à reconnecter.
+À sauvegarder : la base Postgres **et** `TOKEN_ENCRYPTION_KEY`, dans un lieu différent (gestionnaire de secrets). Sans la clé, la sauvegarde ne donne que des comptes à reconnecter. Sur le VPS, les sauvegardes sont aussi copiées, chiffrées, sur une Storage Box (voir « Copie hors serveur »).
 
 ```bash
 # sauvegarde (format custom, restaurable table par table)
@@ -151,10 +151,10 @@ La CI publie l'image sur GHCR à chaque push sur `main`, une fois tous les jobs 
 6. **Fichiers de déploiement** dans `/opt/ebay-core`.
    ```bash
    sudo mkdir -p /opt/ebay-core && sudo chown deploy:deploy /opt/ebay-core && cd /opt/ebay-core
-   for f in compose.yaml backup.sh restore-check.sh deploy.sh create-database.sh ebay-core-backup.service ebay-core-backup.timer; do
+   for f in compose.yaml backup.sh offsite.sh restore-check.sh deploy.sh create-database.sh ebay-core-backup.service ebay-core-backup.timer; do
      curl -fsSLO "https://raw.githubusercontent.com/RomainDesson/ebay-core/main/deploy/vps/$f"
    done
-   chmod +x backup.sh restore-check.sh deploy.sh create-database.sh
+   chmod +x backup.sh offsite.sh restore-check.sh deploy.sh create-database.sh
    ```
 7. **`.env` et `.env.sandbox`** (`chmod 600`). Les secrets sont générés sur le serveur, jamais affichés, et **différents** de ceux du poste de dev. Puis compléter `.env.sandbox` avec un éditeur : `EBAY_APP_ID`, `EBAY_CERT_ID`, `EBAY_DEV_ID`, `EBAY_RUNAME` (clés **sandbox**), `EBAY_MARKETPLACE_ID` si besoin. Ni `DATABASE_URL` (écrite à l'étape 8) ni `DEBUG`.
    ```bash
@@ -193,14 +193,14 @@ La CI publie l'image sur GHCR à chaque push sur `main`, une fois tous les jobs 
    SMOKE_URL=https://<hote>:8443 SMOKE_API_KEY=<clé> npm run test:smoke
    ```
    RuName sandbox (portail eBay Developer > User Tokens) : URL d'acceptation `https://<hote>/auth/ebay/callback`.
-10. **Sauvegardes planifiées** (chaque nuit, 14 dernières gardées sur le volume).
+10. **Sauvegardes planifiées** (chaque nuit, 14 dernières gardées sur le volume, pour chaque base). Le service lance `backup.sh` puis `offsite.sh` : faire d'abord « Copie hors serveur », sinon le service échoue sur `offsite.sh` (la sauvegarde locale est faite quand même).
     ```bash
     sudo cp /opt/ebay-core/ebay-core-backup.{service,timer} /etc/systemd/system/
     sudo systemctl daemon-reload && sudo systemctl enable --now ebay-core-backup.timer
     sudo systemctl start ebay-core-backup.service && sudo journalctl -u ebay-core-backup -n 5
     ls -l /mnt/ebay-core/backups      # dump au nom de deploy, mode 600
     /opt/ebay-core/backup.sh          # à la main, sans sudo
-    /opt/ebay-core/restore-check.sh   # restaure la dernière sauvegarde dans une base jetable, puis la supprime
+    /opt/ebay-core/restore-check.sh   # restaure la dernière sauvegarde de chaque base dans une base jetable, puis la supprime
     ```
 11. **Instance de production** : voir « Mise en service de la production ».
 
@@ -354,7 +354,7 @@ Prérequis : la migration ci-dessus est faite, les clés d'application eBay de *
    SMOKE_URL=https://<hote>:9443 SMOKE_API_KEY=<clé de production> npm run test:smoke
    ```
 4. **RuName de production** (portail eBay Developer > User Tokens, keyset de production) : URL d'acceptation `https://<hote>:10000/auth/ebay/callback`. Mettre son nom dans `EBAY_RUNAME`, puis `docker compose --profile production up -d --wait`.
-5. **Sauvegardes** : tant que #96 n'est pas déployé, `backup.sh` ne sauvegarde que la sandbox. Ne pas connecter de vrai compte avant.
+5. **Sauvegardes** : `backup.sh` sauvegarde aussi `ebay_production` dès qu'elle existe (`./backup.sh` doit afficher une ligne `backup ok: ebay_production-…`). Ne pas connecter de vrai compte avant que la copie hors serveur marche (« Copie hors serveur », étape 4).
 
 **Mettre la production en pause** : `docker compose --profile production stop app-production`, puis `mv .env.production .env.production.off` (les déploiements suivants l'ignorent), `sudo tailscale funnel --https=10000 off` et `sudo tailscale serve --https=9443 off`. Pour la reprendre : remettre le fichier et relancer `./deploy.sh <sha>`.
 
@@ -368,7 +368,127 @@ Depuis `/opt/ebay-core`. `docker compose` lit `.env` seul ; ajouter `--profile p
 - **Logs** : `docker compose logs -f app-sandbox` (ou `app-production`) (JSON, 3 × 10 Mo gardés par conteneur). Ils disparaissent avec le conteneur : une mise à jour ou un `up --force-recreate` repart de zéro ; un simple `restart` les garde. Sauvegardes : `systemctl list-timers ebay-core-backup.timer` et `sudo journalctl -u ebay-core-backup`.
 - **Restaurer en place** (sandbox ; production : `app-production`, base et rôle `ebay_production`) : `docker compose stop app-sandbox`, puis `docker compose exec -T postgres pg_restore -U ebay -d ebay_core --role=ebay_sandbox --clean --if-exists --no-owner < /mnt/ebay-core/backups/<fichier>.dump`, puis `docker compose up -d --wait` et vérifier `GET /accounts`. `--role` est indispensable : sans lui, les tables appartiennent au superutilisateur et l'application ne peut plus les lire. Toujours `./restore-check.sh <fichier>` d'abord.
 - **Limites mémoire** : voir « Mémoire ». `docker stats --no-stream` pour surveiller.
-- Les sauvegardes sont sur le même volume que la base : elles protègent d'une erreur ou d'une corruption, pas de la perte du volume. Une copie hors du serveur viendra avec la production (#96), qui sauvegardera aussi la base de production : d'ici là, `backup.sh` ne sauvegarde que `ebay_core` (sandbox).
+- Les sauvegardes locales sont sur le même volume que la base : elles protègent d'une erreur ou d'une corruption, pas de la perte du serveur. Pour ça : la copie sur la Storage Box (section suivante).
+
+### Copie hors serveur (Storage Box)
+
+Chaque nuit, le service `ebay-core-backup` lance `backup.sh`, puis `offsite.sh`. `offsite.sh` chiffre la dernière sauvegarde locale de chaque base avec [`age`](https://age-encryption.org) et les envoie par SFTP sur une Hetzner Storage Box (UE).
+- **Chiffrées avant l'envoi**, avec une clé publique. La clé privée n'est jamais sur le VPS : une fuite de la Storage Box ou du VPS ne donne pas les bases.
+- **Seulement la plus récente** : pour chaque base, la dernière sauvegarde locale, si elle est plus récente que la dernière déjà envoyée. Les autres sauvegardes locales ne partent jamais : 30 places distantes = 30 nuits, même avec plusieurs déploiements par jour. Rien de neuf : rien d'envoyé.
+- **Rétention** : les 30 dernières de chaque base sur la Storage Box (`REMOTE_KEEP`), 14 sur le VPS (`BACKUP_KEEP`).
+- **Échec d'envoi** : `offsite.sh` sort en erreur, le service passe en échec (`systemctl --failed`, `sudo journalctl -u ebay-core-backup`). La sauvegarde locale est déjà écrite ; rien n'est supprimé, ni sur le VPS ni sur la Storage Box. L'envoi suivant envoie la plus récente du moment.
+- **`deploy.sh` ne fait qu'une sauvegarde locale.** Un déploiement n'attend jamais la Storage Box et n'échoue pas à cause d'elle. Une sauvegarde d'avant déploiement ne part sur la Storage Box que si c'est encore la plus récente de sa base à l'envoi de la nuit ; en pratique, c'est celle de la nuit qui part.
+
+À garder **hors du VPS**, dans le gestionnaire de mots de passe et une copie hors ligne : la clé privée `age`, le mot de passe du sous-compte de la Storage Box, et le `TOKEN_ENCRYPTION_KEY` **de chaque instance**. Sans la clé `age`, les copies de la Storage Box sont illisibles. Sans `TOKEN_ENCRYPTION_KEY`, une base restaurée ne donne que des comptes à reconnecter.
+
+Dans ce qui suit, `<sous-compte>` = identifiant du sous-compte (`uNNNNNN-subN`) et `<hote-box>` = son nom d'hôte (`<sous-compte>.your-storagebox.de`). Ne jamais les écrire dans une issue, une PR ou un commit.
+
+#### 1. Commander la Storage Box
+
+1. Console Hetzner > Storage Box > commander la plus petite offre (BX11 suffit : les sauvegardes font quelques Mo), dans un emplacement de l'UE (Falkenstein, Nuremberg ou Helsinki).
+2. Réglages du compte principal : **support SSH activé**, **Samba et WebDAV désactivés**, **accessibilité externe désactivée** (le VPS est dans le réseau Hetzner ; si le test de l'étape 4 échoue par délai dépassé, la réactiver).
+3. **Snapshots automatiques** sur le compte principal (par exemple chaque jour, 7 gardés). La clé du VPS peut supprimer les fichiers de son sous-compte, pas les snapshots : ils protègent d'un VPS compromis qui effacerait les copies.
+4. **Sous-compte** dédié : dossier de base `ebay-core`, **SSH seulement** (pas de Samba ni de WebDAV), pas en lecture seule (il faut écrire). Générer son mot de passe et le garder dans le gestionnaire de mots de passe : il ne sert qu'à installer la clé (étape 2) et à rapatrier une sauvegarde (étape 5).
+
+La clé SSH ne peut pas être restreinte à une commande sur la Storage Box : la limite, c'est le sous-compte (un seul dossier, SSH seulement), plus les snapshots du compte principal.
+
+#### 2. Créer les clés
+
+**Paire de chiffrement**, sur le poste de Romain (jamais sur le VPS) :
+```bash
+age-keygen -o ebay-core-backup.key     # affiche « Public key: age1… »
+```
+Ranger `ebay-core-backup.key` dans le gestionnaire de mots de passe et sur un support hors ligne, puis l'effacer du disque. Seule la clé publique `age1…` va sur le VPS.
+
+**Clé SSH dédiée**, sur le VPS, en `deploy` (la clé privée reste sur le VPS : c'est elle qui envoie) :
+```bash
+ssh-keygen -t ed25519 -N '' -C ebay-core-offsite -f ~/.ssh/storagebox_ed25519
+```
+
+**Clé d'hôte de la Storage Box**, vérifiée par `known_hosts` (jamais `StrictHostKeyChecking=no`) :
+```bash
+cd /opt/ebay-core && ssh-keyscan -p 23 <hote-box> > storagebox_known_hosts
+ssh-keygen -lf storagebox_known_hosts
+```
+Comparer les empreintes avec celles publiées dans la documentation Hetzner de la Storage Box. Si elles diffèrent : s'arrêter.
+
+**Installer la clé publique** sur le sous-compte (demande son mot de passe, une fois) :
+```bash
+ssh-copy-id -p 23 -s -i ~/.ssh/storagebox_ed25519.pub \
+  -o UserKnownHostsFile=/opt/ebay-core/storagebox_known_hosts <sous-compte>@<hote-box>
+```
+
+#### 3. Installer sur le VPS
+
+```bash
+sudo apt install -y age
+cd /opt/ebay-core && curl -fsSLO https://raw.githubusercontent.com/RomainDesson/ebay-core/main/deploy/vps/offsite.sh && chmod +x offsite.sh
+umask 077 && nano offsite.env      # puis : chmod 600 offsite.env
+```
+Contenu de `offsite.env` (refusé s'il est lisible par le groupe ou les autres, ou s'il contient une clé inconnue ; jamais exécuté, seulement lu) :
+```bash
+STORAGE_BOX_USER=<sous-compte>
+STORAGE_BOX_HOST=<hote-box>
+# Clé publique de l'étape 2. Un commentaire tient sur sa propre ligne, jamais en fin de valeur.
+AGE_RECIPIENT=age1…
+# Facultatif (valeurs par défaut) :
+# Dossier dans le sous-compte, créé au besoin :
+# REMOTE_DIR=ebay-core
+# Sauvegardes gardées par base :
+# REMOTE_KEEP=30
+# SSH_KEY=/home/deploy/.ssh/storagebox_ed25519
+# KNOWN_HOSTS=/opt/ebay-core/storagebox_known_hosts
+```
+Puis recopier les unités systemd (étape 10 de l'installation) : le service lance maintenant `offsite.sh` après `backup.sh`.
+
+#### 4. Tester un envoi
+
+Sur le VPS :
+```bash
+cd /opt/ebay-core && ./backup.sh && ./offsite.sh     # « offsite ok: N uploaded »
+./offsite.sh                                         # rien de neuf : « offsite ok: 0 uploaded »
+sudo systemctl start ebay-core-backup.service && systemctl status ebay-core-backup.service --no-pager
+```
+Puis, sur le poste de Romain, vérifier qu'une copie se déchiffre (étape 5, points 1 et 2, suivis de `pg_restore --list <fichier>.dump | head`) et effacer le fichier déchiffré.
+
+#### 5. Restaurer sur un VPS neuf
+
+Le VPS (ou son volume) est perdu.
+1. **Rapatrier**, depuis le poste de Romain, avec le mot de passe du sous-compte :
+   ```bash
+   sftp -P 23 <sous-compte>@<hote-box>
+   sftp> cd ebay-core
+   sftp> ls -1
+   sftp> get <base>-<date>.dump.age
+   ```
+   La dernière de chaque base (le nom commence par le nom de la base).
+2. **Déchiffrer** sur le poste (la clé privée ne va jamais sur le VPS) :
+   ```bash
+   age -d -i ebay-core-backup.key -o <base>-<date>.dump <base>-<date>.dump.age
+   ```
+3. **Réinstaller le VPS** : étapes 1 à 7 de l'installation, et `.env.production` comme dans « Mise en service de la production » (sans relancer `create-database.sh` : ce sera l'étape 5). Dans `.env.sandbox` et `.env.production`, remettre le **même** `TOKEN_ENCRYPTION_KEY` que chaque instance perdue (gestionnaire de mots de passe) ; les autres secrets peuvent être neufs (une nouvelle `GATEWAY_API_KEY` impose de la changer chez les clients). Pas de `DATABASE_URL` : `create-database.sh` l'écrit.
+4. **Copier le dump** sur le VPS, puis l'effacer du poste :
+   ```bash
+   scp <base>-<date>.dump deploy@<hote>:/mnt/ebay-core/backups/
+   ssh deploy@<hote> chmod 600 /mnt/ebay-core/backups/<base>-<date>.dump
+   ```
+5. **Créer les bases, vérifier, puis restaurer**, Postgres seul démarré. `create-database.sh` crée le rôle et la base vide de l'instance et écrit sa `DATABASE_URL`. `--role` : les tables restaurées appartiennent au rôle de l'instance (sans lui, au superutilisateur, et l'application ne peut plus les lire).
+   ```bash
+   cd /opt/ebay-core
+   docker compose up -d --wait postgres
+   ./create-database.sh sandbox
+   ./create-database.sh production
+   ./restore-check.sh /mnt/ebay-core/backups/ebay_core-<date>.dump          # « restore ok: … (accounts: N, tokens: M) »
+   ./restore-check.sh /mnt/ebay-core/backups/ebay_production-<date>.dump
+   docker compose exec -T postgres pg_restore -U ebay -d ebay_core --role=ebay_sandbox --no-owner --exit-on-error < /mnt/ebay-core/backups/ebay_core-<date>.dump
+   docker compose exec -T postgres pg_restore -U ebay -d ebay_production --role=ebay_production --no-owner --exit-on-error < /mnt/ebay-core/backups/ebay_production-<date>.dump
+   docker compose --profile production up -d --wait
+   curl -s 127.0.0.1:3000/health && curl -s 127.0.0.1:3001/health     # sandbox, puis production
+   ```
+   Sans production à restaurer : sauter ses lignes et lancer `docker compose up -d --wait`.
+6. **Reprendre la suite de l'installation** (Tailscale, sauvegardes planifiées), avec une **nouvelle** clé SSH pour la Storage Box (étapes 2 et 3 ; retirer l'ancienne clé de `.ssh/authorized_keys` du sous-compte). Vérifier `GET /accounts`. Un compte dont le refresh token a changé depuis la sauvegarde passe en `NEEDS_REAUTH` : `POST /accounts/:id/reauth`.
+
+`restore-check.sh` refuse un fichier `.age` : une sauvegarde se déchiffre hors du VPS.
 
 ### Déploiement automatique
 
@@ -376,7 +496,7 @@ Depuis `/opt/ebay-core`. `docker compose` lit `.env` seul ; ajouter `--profile p
 
 Après un `publish` réussi sur `main`, le job `deploy` de la CI lance `deploy.sh` sur le VPS avec le SHA du commit. Chemin : le runner rejoint le tailnet comme nœud **éphémère** tagué `tag:ci-deploy`, puis se connecte en SSH avec une clé qui ne peut lancer que `deploy.sh`. Aucun port public de plus.
 
-`deploy.sh` (dans `/opt/ebay-core`) : refuse tout ce qui n'est pas un SHA de 40 caractères hexadécimaux, sauvegarde (`backup.sh`), `pull` de l'image `:<sha>`, `up -d --wait` des deux instances, contrôle de `/health` de chacune (sandbox sur 3000, puis production sur 3001), puis supprime les images ebay-core inutilisées. Si `up` ou l'un des `/health` échoue, il remet **les deux** instances à la version d'avant (ligne `EBAY_CORE_TAG` de `.env`) et sort en erreur : le job est rouge. Sans `.env.production`, il ne déploie que la sandbox et l'écrit (`production not configured`). Il n'affiche aucun secret.
+`deploy.sh` (dans `/opt/ebay-core`) : refuse tout ce qui n'est pas un SHA de 40 caractères hexadécimaux, sauvegarde locale (`backup.sh` ; l'envoi sur la Storage Box attend la nuit, voir « Copie hors serveur »), `pull` de l'image `:<sha>`, `up -d --wait` des deux instances, contrôle de `/health` de chacune (sandbox sur 3000, puis production sur 3001), puis supprime les images ebay-core inutilisées. Si `up` ou l'un des `/health` échoue, il remet **les deux** instances à la version d'avant (ligne `EBAY_CORE_TAG` de `.env`) et sort en erreur : le job est rouge. Sans `.env.production`, il ne déploie que la sandbox et l'écrit (`production not configured`). Il n'affiche aucun secret.
 
 Délai : `up --wait` est borné (`--wait-timeout`) ; un dépassement est un échec comme un autre. Verrou : `deploy.sh` prend un verrou `flock` (`.deploy.lock`) ; un second déploiement lancé pendant le premier (à la main ou par la CI) échoue tout de suite, sans rien toucher.
 
