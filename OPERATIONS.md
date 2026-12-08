@@ -353,11 +353,12 @@ Prérequis : la migration ci-dessus est faite, les clés d'application eBay de *
    ```bash
    ./create-database.sh production
    docker compose exec -T postgres psql -U ebay -d postgres -Atc "select has_database_privilege('ebay_sandbox', 'ebay_production', 'CONNECT'), has_database_privilege('ebay_production', 'ebay_core', 'CONNECT')"
-   ./deploy.sh <sha> <digest>   # ceux du dernier run de main (résumé du job publish)
+   ./deploy.sh <sha> <digest>   # la version en place, voir ci-dessous
    curl -s 127.0.0.1:3001/health
    stat -c '%a %n' .env*   # 600 partout
    ```
    La requête doit répondre `f|f` : aucun rôle applicatif ne peut se connecter à la base de l'autre instance (`create-database.sh` retire `CONNECT` à `PUBLIC`).
+   `<sha> <digest>` = la version en place, celle de la ligne `EBAY_CORE_TAG=<sha>@<digest>` de `.env` : `./deploy.sh $(sed -n 's/^EBAY_CORE_TAG=\(.*\)@\(sha256:.*\)$/\1 \2/p' .env)`. Elle y est dès l'étape 9 de la migration, avant comme après la release : la prod peut donc être mise en service avant le merge de la story. Après la release, c'est aussi la ligne `./deploy.sh <sha> <digest>` du résumé du dernier job `publish` de `main`.
 4. **Exposer par Tailscale** : API sur 9443 (tailnet seulement), callback seul en Funnel sur 10000.
    ```bash
    sudo tailscale serve --bg --https=9443 http://127.0.0.1:3001
