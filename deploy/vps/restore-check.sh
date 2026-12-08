@@ -7,7 +7,7 @@ cd "$(dirname "$0")"
 
 BACKUP_DIR="${EBAY_CORE_DATA_DIR:-/mnt/ebay-core}/backups"
 CHECK_DB=ebay_core_restore_check
-compose() { docker compose --env-file .env.production "$@"; }
+compose() { docker compose "$@"; }
 
 dump="${1:-$(ls -1 "$BACKUP_DIR"/ebay_core-*.dump 2>/dev/null | sort -r | head -n 1)}"
 if [ -z "$dump" ] || [ ! -f "$dump" ]; then

@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Creates the database and the role of one instance, then appends its DATABASE_URL to .env.<instance>.
+# Once per instance, Postgres running (OPERATIONS.md, "Deux instances"):
+#   /opt/ebay-core/create-database.sh sandbox|production
+# The role owns its database only; CONNECT is revoked from everyone else, so an instance never reaches the
+# other one's data. The generated password is never printed nor passed on a command line.
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")"
+
+case "${1-}" in
+  # Sandbox keeps the historical database name (existing data, backup.sh).
+  sandbox) db=ebay_core ;;
+  production) db=ebay_production ;;
+  *)
+    echo "usage: $0 sandbox|production" >&2
+    exit 2
+    ;;
+esac
+instance="$1"
+role="ebay_$instance"
+env_file=".env.$instance"
+
+if [ ! -f "$env_file" ]; then
+  echo "refused: $env_file is missing (create it first, see OPERATIONS.md)" >&2
+  exit 1
+fi
+if grep -q '^DATABASE_URL=' "$env_file"; then
+  echo "refused: $env_file already has a DATABASE_URL" >&2
+  exit 1
+fi
+
+# Hex only: it goes into a URL.
+password="$(openssl rand -hex 24)"
+docker compose exec -T postgres psql -U ebay -d postgres -v ON_ERROR_STOP=1 -q <<SQL
+CREATE ROLE "$role" LOGIN PASSWORD '$password';
+CREATE DATABASE "$db" OWNER "$role";
+REVOKE ALL ON DATABASE "$db" FROM PUBLIC;
+SQL
+echo "DATABASE_URL=postgresql://$role:$password@postgres:5432/$db" >>"$env_file"
+echo "database ok: $db (role $role), DATABASE_URL added to $env_file"

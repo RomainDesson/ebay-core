@@ -7,7 +7,7 @@ cd "$(dirname "$0")"
 
 BACKUP_DIR="${EBAY_CORE_DATA_DIR:-/mnt/ebay-core}/backups"
 KEEP="${BACKUP_KEEP:-14}"
-compose() { docker compose --env-file .env.production "$@"; }
+compose() { docker compose "$@"; }
 
 if [ ! -d "$BACKUP_DIR" ]; then
   echo "backup failed: $BACKUP_DIR is missing (data volume not mounted?)" >&2
