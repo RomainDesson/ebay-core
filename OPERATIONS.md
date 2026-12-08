@@ -201,12 +201,12 @@ Depuis `/opt/ebay-core`, avec `C="docker compose --env-file .env.production"`.
 
 ### Copie hors serveur (Storage Box)
 
-Chaque nuit, le service `ebay-core-backup` lance `backup.sh`, puis `offsite.sh`. `offsite.sh` chiffre les nouvelles sauvegardes locales avec [`age`](https://age-encryption.org) et les envoie par SFTP sur une Hetzner Storage Box (UE).
+Chaque nuit, le service `ebay-core-backup` lance `backup.sh`, puis `offsite.sh`. `offsite.sh` chiffre la dernière sauvegarde locale de chaque base avec [`age`](https://age-encryption.org) et les envoie par SFTP sur une Hetzner Storage Box (UE).
 - **Chiffrées avant l'envoi**, avec une clé publique. La clé privée n'est jamais sur le VPS : une fuite de la Storage Box ou du VPS ne donne pas les bases.
-- **Seulement les nouvelles** : pour chaque base, les sauvegardes locales plus récentes que la dernière déjà envoyée. Rien de neuf : rien d'envoyé.
+- **Seulement la plus récente** : pour chaque base, la dernière sauvegarde locale, si elle est plus récente que la dernière déjà envoyée. Les autres sauvegardes locales ne partent jamais : 30 places distantes = 30 nuits, même avec plusieurs déploiements par jour. Rien de neuf : rien d'envoyé.
 - **Rétention** : les 30 dernières de chaque base sur la Storage Box (`REMOTE_KEEP`), 14 sur le VPS (`BACKUP_KEEP`).
-- **Échec d'envoi** : `offsite.sh` sort en erreur, le service passe en échec (`systemctl --failed`, `sudo journalctl -u ebay-core-backup`). La sauvegarde locale est déjà écrite ; rien n'est supprimé, ni sur le VPS ni sur la Storage Box. L'envoi suivant rattrape ce qui manque.
-- **`deploy.sh` ne fait qu'une sauvegarde locale.** Un déploiement n'attend jamais la Storage Box et n'échoue pas à cause d'elle. La sauvegarde d'avant déploiement part sur la Storage Box à l'envoi de la nuit suivante, si c'est la plus récente de sa base.
+- **Échec d'envoi** : `offsite.sh` sort en erreur, le service passe en échec (`systemctl --failed`, `sudo journalctl -u ebay-core-backup`). La sauvegarde locale est déjà écrite ; rien n'est supprimé, ni sur le VPS ni sur la Storage Box. L'envoi suivant envoie la plus récente du moment.
+- **`deploy.sh` ne fait qu'une sauvegarde locale.** Un déploiement n'attend jamais la Storage Box et n'échoue pas à cause d'elle. Une sauvegarde d'avant déploiement ne part sur la Storage Box que si c'est encore la plus récente de sa base à l'envoi de la nuit ; en pratique, c'est celle de la nuit qui part.
 
 À garder **hors du VPS**, dans le gestionnaire de mots de passe et une copie hors ligne : la clé privée `age`, le mot de passe du sous-compte de la Storage Box, et le `TOKEN_ENCRYPTION_KEY` **de chaque instance**. Sans la clé `age`, les copies de la Storage Box sont illisibles. Sans `TOKEN_ENCRYPTION_KEY`, une base restaurée ne donne que des comptes à reconnecter.
 
@@ -258,10 +258,13 @@ Contenu de `offsite.env` (refusé s'il est lisible par le groupe ou les autres, 
 ```bash
 STORAGE_BOX_USER=<sous-compte>
 STORAGE_BOX_HOST=<hote-box>
-AGE_RECIPIENT=age1…                # la clé publique de l'étape 2
+# Clé publique de l'étape 2. Un commentaire tient sur sa propre ligne, jamais en fin de valeur.
+AGE_RECIPIENT=age1…
 # Facultatif (valeurs par défaut) :
-# REMOTE_DIR=ebay-core             # dossier dans le sous-compte, créé au besoin
-# REMOTE_KEEP=30                   # sauvegardes gardées par base
+# Dossier dans le sous-compte, créé au besoin :
+# REMOTE_DIR=ebay-core
+# Sauvegardes gardées par base :
+# REMOTE_KEEP=30
 # SSH_KEY=/home/deploy/.ssh/storagebox_ed25519
 # KNOWN_HOSTS=/opt/ebay-core/storagebox_known_hosts
 ```
