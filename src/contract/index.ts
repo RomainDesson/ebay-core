@@ -115,9 +115,8 @@ export const orderSchema = z.object({
 
 export type Order = z.infer<typeof orderSchema>;
 
-/** Shipping address of an order; any field eBay leaves out is null. Never phone nor email. */
-const shipToSchema = z.object({
-  fullName: z.string().nullable(),
+/** A postal address; any field eBay leaves out is null. */
+const addressSchema = z.object({
   addressLine1: z.string().nullable(),
   addressLine2: z.string().nullable(),
   city: z.string().nullable(),
@@ -126,11 +125,56 @@ const shipToSchema = z.object({
   countryCode: z.string().nullable(),
 });
 
+export type Address = z.infer<typeof addressSchema>;
+
+/** Shipping address of an order; any field eBay leaves out is null. Never phone nor email. */
+const shipToSchema = z.object({
+  fullName: z.string().nullable(),
+  ...addressSchema.shape,
+});
+
 export type ShipTo = z.infer<typeof shipToSchema>;
 
-/** One order with its shipping address: only the detail exposes the buyer's name and address. */
+/** Buyer of an order, with what an invoice needs. Never the phone. */
+const buyerDetailsSchema = orderSchema.shape.buyer.extend({
+  email: z
+    .string()
+    .nullable()
+    .describe('Relay address given by eBay, not the real one; eBay drops it after some days'),
+  fullName: z.string().nullable(),
+  address: addressSchema
+    .nullable()
+    .describe(
+      "Buyer's eBay registration address, not the payment method's address nor the shipping one (shipTo); null when eBay sends none",
+    ),
+});
+
+/** A tax collected and remitted by eBay on a line (e.g. VAT on an import). */
+const ebayCollectedTaxSchema = z.object({
+  type: z.string().describe('eBay taxType, e.g. VAT'),
+  amount: amountSchema,
+  method: z.string().nullable().describe('eBay collectionMethod, e.g. NET'),
+});
+
+const orderDetailsItemSchema = orderSchema.shape.items.element.extend({
+  deliveryCost: amountSchema.nullable().describe('Shipping cost of the line; null when unknown'),
+  ebayCollectedTaxes: z.array(ebayCollectedTaxSchema).describe('Empty when eBay collects none'),
+});
+
+/**
+ * One order with its shipping address and billing data: only the detail exposes the buyer's
+ * name, email and addresses.
+ */
 export const orderDetailsSchema = orderSchema.extend({
+  buyer: buyerDetailsSchema,
+  items: z.array(orderDetailsItemSchema),
   shipTo: shipToSchema.nullable().describe('null when eBay sends no shipping address'),
+  deliveryCost: amountSchema
+    .nullable()
+    .describe('Delivery cost of the order, before any delivery discount'),
+  paidAt: z.string().nullable().describe('ISO 8601, UTC; null while unpaid'),
+  shippedAt: z.string().nullable().describe('ISO 8601, UTC, latest shipment; null if not shipped'),
+  shippingService: z.string().nullable().describe('eBay shippingServiceCode'),
 });
 
 export type OrderDetails = z.infer<typeof orderDetailsSchema>;

@@ -91,11 +91,29 @@ const answerOrdersAndIdentity = (data: unknown) => async (url: string) => ({
 
 const ORDER_ID = '27-12345-67890';
 const LEGACY_ORDER_ID = '1234567890-1234567890';
+const SHIPPING_URL = `https://api.sandbox.ebay.com/sell/fulfillment/v1/order/${ORDER_ID}/shipping_fulfillment`;
 
-// Detail answer: the shipTo block carries personal data, phone and email included.
+// Detail answer: the shipTo block and the buyer registration carry personal data, phone included.
 const ebayOrderDetail = () => ({
   ...ebayOrder(1),
   orderId: ORDER_ID,
+  buyer: {
+    username: 'buyer_1',
+    buyerRegistrationAddress: {
+      fullName: 'Jean Dupont',
+      email: 'jean.dupont@example.com',
+      companyName: 'Dupont SARL',
+      primaryPhone: { phoneNumber: '0605060708' },
+      contactAddress: {
+        addressLine1: '12 rue des Lilas',
+        addressLine2: 'Building B',
+        city: 'Paris',
+        postalCode: '75011',
+        stateOrProvince: 'IDF',
+        countryCode: 'FR',
+      },
+    },
+  },
   fulfillmentStartInstructions: [
     {
       shippingStep: {
@@ -120,6 +138,24 @@ const ebayOrderDetail = () => ({
 const orderDetails = () => ({
   ...order(1),
   id: ORDER_ID,
+  buyer: {
+    username: 'buyer_1',
+    email: 'jean.dupont@example.com',
+    fullName: 'Jean Dupont',
+    address: {
+      addressLine1: '12 rue des Lilas',
+      addressLine2: 'Building B',
+      city: 'Paris',
+      postalCode: '75011',
+      stateOrProvince: 'IDF',
+      countryCode: 'FR',
+    },
+  },
+  deliveryCost: null,
+  paidAt: null,
+  shippedAt: null,
+  shippingService: null,
+  items: [{ ...order(1).items[0], deliveryCost: null, ebayCollectedTaxes: [] }],
   shipTo: {
     fullName: 'Marie Martin',
     addressLine1: '3 avenue Foch',
@@ -130,6 +166,40 @@ const orderDetails = () => ({
     countryCode: 'FR',
   },
 });
+
+// Shipped order carrying every billing field, amounts not yet normalized.
+const billedOrder = () => {
+  const raw = ebayOrderDetail();
+  return {
+    ...raw,
+    orderFulfillmentStatus: 'FULFILLED',
+    pricingSummary: {
+      total: { value: '15.00', currency: 'EUR' },
+      deliveryCost: { value: '4.5', currency: 'EUR' },
+    },
+    paymentSummary: {
+      payments: [{ paymentStatus: 'PENDING' }, { paymentDate: '2026-11-01T10:20:00+01:00' }],
+    },
+    fulfillmentStartInstructions: [
+      {
+        shippingStep: {
+          shippingServiceCode: 'FR_ColissimoSuivi',
+          shipTo: raw.fulfillmentStartInstructions[0].shippingStep.shipTo,
+        },
+      },
+    ],
+    lineItems: [
+      {
+        ...raw.lineItems[0],
+        deliveryCost: { shippingCost: { value: '4.5', currency: 'EUR' } },
+        ebayCollectAndRemitTaxes: [
+          { taxType: 'VAT', amount: { value: '2.1', currency: 'EUR' }, collectionMethod: 'NET' },
+          { taxType: 'GST', amount: { value: '1', currency: 'EUR' } },
+        ],
+      },
+    ],
+  };
+};
 
 const httpError = (
   status: number,
@@ -344,6 +414,24 @@ describe('GET /accounts/:id/orders', () => {
       // Then
       for (const value of PERSONAL) expect(res.text).not.toContain(value);
     });
+
+    it('should not expose the billing fields of the detail', async () => {
+      // Given
+      const page = new OrdersPage();
+      page.ebayAnswersOrders([billedOrder()]);
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(Object.keys(res.body.items[0]).sort()).toEqual(Object.keys(order(1)).sort());
+      expect(Object.keys(res.body.items[0].items[0])).not.toContain('ebayCollectedTaxes');
+      expect(Object.keys(res.body.items[0].buyer)).toEqual(['username']);
+      for (const value of ['Dupont SARL', '0605060708', 'FR_ColissimoSuivi']) {
+        expect(res.text).not.toContain(value);
+      }
+    });
   });
 
   describe('seller check', () => {
@@ -501,8 +589,18 @@ class OrderDetailsPage {
     this.testLogger = testLogger;
   }
 
-  ebayAnswers(data: unknown) {
-    this.ebayRequest.get.mockImplementation(answerOrdersAndIdentity(data));
+  /** eBay answers the order `data`; getShippingFulfillments answers `fulfillments` (null: no array at all). */
+  ebayAnswers(data: unknown, fulfillments: unknown[] | null = []) {
+    this.ebayRequest.get.mockImplementation(async (url: string) =>
+      url === SHIPPING_URL
+        ? { data: fulfillments ? { fulfillments, total: fulfillments.length } : { total: 0 } }
+        : answerOrdersAndIdentity(data)(url),
+    );
+  }
+
+  /** URLs eBay was called on so far, in order. */
+  get calledUrls(): string[] {
+    return this.ebayRequest.get.mock.calls.map(([url]) => url);
   }
 
   get(orderId = ORDER_ID, id = ACCOUNT_ID) {
@@ -633,7 +731,7 @@ describe('GET /accounts/:id/orders/:orderId', () => {
       },
     );
 
-    it('should not expose the buyer phone, email nor registration address', async () => {
+    it('should never expose a phone number, a company name nor the shipTo email', async () => {
       // Given
       const page = new OrderDetailsPage();
       page.ebayAnswers(ebayOrderDetail());
@@ -643,9 +741,262 @@ describe('GET /accounts/:id/orders/:orderId', () => {
 
       // Then
       expect(res.status).toBe(200);
-      for (const value of ['0601020304', 'marie.martin@example.com', ...PERSONAL.slice(0, 3)]) {
+      for (const value of ['0601020304', '0605060708', 'Dupont SARL', 'marie.martin@example.com']) {
         expect(res.text).not.toContain(value);
       }
+    });
+  });
+
+  describe('billing fields', () => {
+    it('should expose the buyer email, name and address, the costs, the dates and the taxes', async () => {
+      // Given
+      const page = new OrderDetailsPage();
+      page.ebayAnswers(billedOrder(), [
+        { fulfillmentId: 'F1', shippedDate: '2026-11-03T08:00:00.000Z' },
+        { fulfillmentId: 'F2', shippedDate: '2026-11-04T09:30:00.000Z' },
+        { fulfillmentId: 'F3' },
+      ]);
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({
+        ...orderDetails(),
+        status: 'SHIPPED',
+        deliveryCost: { amount: '4.50', currency: 'EUR' },
+        paidAt: '2026-11-01T09:20:00.000Z',
+        shippedAt: '2026-11-04T09:30:00.000Z',
+        shippingService: 'FR_ColissimoSuivi',
+        items: [
+          {
+            ...order(1).items[0],
+            deliveryCost: { amount: '4.50', currency: 'EUR' },
+            ebayCollectedTaxes: [
+              { type: 'VAT', amount: { amount: '2.10', currency: 'EUR' }, method: 'NET' },
+              { type: 'GST', amount: { amount: '1.00', currency: 'EUR' }, method: null },
+            ],
+          },
+        ],
+      });
+    });
+
+    it('should return the buyer address and the shipTo as they are when their countries differ', async () => {
+      // Given
+      const page = new OrderDetailsPage();
+      const raw = ebayOrderDetail();
+      page.ebayAnswers({
+        ...raw,
+        buyer: {
+          ...raw.buyer,
+          buyerRegistrationAddress: {
+            ...raw.buyer.buyerRegistrationAddress,
+            contactAddress: {
+              ...raw.buyer.buyerRegistrationAddress.contactAddress,
+              countryCode: 'BE',
+            },
+          },
+        },
+      });
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.buyer.address.countryCode).toBe('BE');
+      expect(res.body.shipTo.countryCode).toBe('FR');
+    });
+
+    it.each([
+      ['no contactAddress', { fullName: 'Jean Dupont', email: 'jean.dupont@example.com' }],
+      ['no buyerRegistrationAddress', undefined],
+    ])('should answer a null buyer address when eBay sends %s', async (_label, registration) => {
+      // Given
+      const page = new OrderDetailsPage();
+      page.ebayAnswers({
+        ...ebayOrderDetail(),
+        buyer: { username: 'buyer_1', buyerRegistrationAddress: registration },
+      });
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.buyer.address).toBeNull();
+      expect(res.body.buyer.username).toBe('buyer_1');
+    });
+
+    it('should answer null for the buyer email and name eBay does not send', async () => {
+      // Given
+      const page = new OrderDetailsPage();
+      page.ebayAnswers({
+        ...ebayOrderDetail(),
+        buyer: { username: 'buyer_1', buyerRegistrationAddress: {} },
+      });
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.buyer).toMatchObject({ email: null, fullName: null, address: null });
+    });
+  });
+
+  describe('shipped date', () => {
+    it('should call getShippingFulfillments for the order once the seller is checked', async () => {
+      // Given
+      const page = new OrderDetailsPage();
+      page.ebayAnswers(billedOrder(), [
+        { fulfillmentId: 'F1', shippedDate: '2026-11-03T08:00:00.000Z' },
+      ]);
+
+      // When
+      await page.get();
+
+      // Then
+      expect(page.calledUrls).toEqual([
+        `https://api.sandbox.ebay.com/sell/fulfillment/v1/order/${ORDER_ID}`,
+        IDENTITY_URL,
+        SHIPPING_URL,
+      ]);
+    });
+
+    it('should not call getShippingFulfillments when the order is NOT_STARTED', async () => {
+      // Given
+      const page = new OrderDetailsPage();
+      page.ebayAnswers(ebayOrderDetail());
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.shippedAt).toBeNull();
+      expect(page.calledUrls).not.toContain(SHIPPING_URL);
+    });
+
+    it('should not call getShippingFulfillments for the order of another seller', async () => {
+      // Given
+      const page = new OrderDetailsPage();
+      page.ebayAnswers({ ...billedOrder(), sellerId: 'someone_else' });
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(404);
+      expect(page.calledUrls).not.toContain(SHIPPING_URL);
+    });
+
+    it.each([
+      ['no fulfillment', []],
+      ['fulfillments without shippedDate', [{ fulfillmentId: 'F1' }]],
+      ['no fulfillments array', null],
+    ])('should answer a null shippedAt when eBay sends %s', async (_label, fulfillments) => {
+      // Given
+      const page = new OrderDetailsPage();
+      page.ebayAnswers(billedOrder(), fulfillments);
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.shippedAt).toBeNull();
+    });
+
+    it('should answer 502 EBAY_API_ERROR when getShippingFulfillments fails with a 5xx', async () => {
+      // Given
+      const page = new OrderDetailsPage();
+      page.ebayAnswers(billedOrder());
+      page.ebayRequest.get.mockImplementation(async (url: string) => {
+        if (url === SHIPPING_URL) throw httpError(500);
+        return answerOrdersAndIdentity(billedOrder())(url);
+      });
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(502);
+      expect(res.body.error.code).toBe('EBAY_API_ERROR');
+    });
+  });
+
+  describe('invalid billing data', () => {
+    const lineWith = (override: Record<string, unknown>) => ({
+      lineItems: [{ ...billedOrder().lineItems[0], ...override }],
+    });
+
+    it.each([
+      ['an invalid paymentDate', { paymentSummary: { payments: [{ paymentDate: 'yesterday' }] } }],
+      [
+        'a negative order deliveryCost',
+        {
+          pricingSummary: {
+            total: { value: '15.00', currency: 'EUR' },
+            deliveryCost: { value: '-1', currency: 'EUR' },
+          },
+        },
+      ],
+      [
+        'an order deliveryCost with 3 decimals',
+        {
+          pricingSummary: {
+            total: { value: '15.00', currency: 'EUR' },
+            deliveryCost: { value: '1.234', currency: 'EUR' },
+          },
+        },
+      ],
+      [
+        'a negative line deliveryCost',
+        lineWith({ deliveryCost: { shippingCost: { value: '-1', currency: 'EUR' } } }),
+      ],
+      [
+        'a line deliveryCost with 3 decimals',
+        lineWith({ deliveryCost: { shippingCost: { value: '1.234', currency: 'EUR' } } }),
+      ],
+      [
+        'a tax without taxType',
+        lineWith({ ebayCollectAndRemitTaxes: [{ amount: { value: '2.10', currency: 'EUR' } }] }),
+      ],
+      ['a tax without amount', lineWith({ ebayCollectAndRemitTaxes: [{ taxType: 'VAT' }] })],
+      [
+        'a tax with an invalid amount',
+        lineWith({
+          ebayCollectAndRemitTaxes: [
+            { taxType: 'VAT', amount: { value: '1.234', currency: 'EUR' } },
+          ],
+        }),
+      ],
+    ])('should answer 502 EBAY_API_ERROR when eBay sends %s', async (_label, override) => {
+      // Given
+      const page = new OrderDetailsPage();
+      page.ebayAnswers({ ...billedOrder(), ...override }, [{ fulfillmentId: 'F1' }]);
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(502);
+      expect(res.body.error.code).toBe('EBAY_API_ERROR');
+    });
+
+    it('should answer 502 EBAY_API_ERROR when eBay sends an invalid shippedDate', async () => {
+      // Given
+      const page = new OrderDetailsPage();
+      page.ebayAnswers(billedOrder(), [{ fulfillmentId: 'F1', shippedDate: 'not-a-date' }]);
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(502);
+      expect(res.body.error.code).toBe('EBAY_API_ERROR');
     });
   });
 
@@ -797,7 +1148,6 @@ describe('GET /accounts/:id/orders/:orderId', () => {
   });
 });
 
-const SHIPPING_URL = `https://api.sandbox.ebay.com/sell/fulfillment/v1/order/${ORDER_ID}/shipping_fulfillment`;
 const SHIPMENT = { carrier: 'COLISSIMO', trackingNumber: '6A12345678901' };
 
 type LineStatus = 'NOT_STARTED' | 'FULFILLED';
@@ -830,9 +1180,9 @@ const SHIPPED = shippableOrder(['FULFILLED', 'FULFILLED'], { fulfillment: 'FULFI
 
 // What the gateway answers once shipped: the Order format, no shipTo, no personal data.
 const shippedOrderFormat = () => {
-  const { shipTo: _shipTo, ...rest } = orderDetails();
   return {
-    ...rest,
+    ...order(1),
+    id: ORDER_ID,
     status: 'SHIPPED',
     items: [
       {
@@ -1152,6 +1502,21 @@ describe('POST /accounts/:id/orders/:orderId/shipping', () => {
   });
 
   describe('personal data', () => {
+    it('should not expose the billing fields of the detail in the 200 body', async () => {
+      // Given
+      const page = new ShippingPage();
+      page.ebayAnswers([TO_SHIP, { ...SHIPPED, ...billedOrder(), lineItems: SHIPPED.lineItems }]);
+
+      // When
+      const res = await page.ship();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(Object.keys(res.body).sort()).toEqual(Object.keys(order(1)).sort());
+      expect(Object.keys(res.body.buyer)).toEqual(['username']);
+      expect(page.ebayRequest.get.mock.calls.map(([url]) => url)).not.toContain(SHIPPING_URL);
+    });
+
     it('should not expose the buyer name nor any address in the 200 body', async () => {
       // Given
       const page = new ShippingPage();

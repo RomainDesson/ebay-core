@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "ebay-core",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "description": "Gateway for eBay seller accounts. Errors: { \"error\": { \"code\", \"message\", \"details\"? } }."
   },
   "security": [
@@ -5610,10 +5610,84 @@
                       "properties": {
                         "username": {
                           "type": "string"
+                        },
+                        "email": {
+                          "description": "Relay address given by eBay, not the real one; eBay drops it after some days",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "fullName": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "address": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "addressLine1": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "addressLine2": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "city": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "postalCode": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "stateOrProvince": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "countryCode": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "addressLine1",
+                                "addressLine2",
+                                "city",
+                                "postalCode",
+                                "stateOrProvince",
+                                "countryCode"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "Buyer's eBay registration address, not the payment method's address nor the shipping one (shipTo); null when eBay sends none"
                         }
                       },
                       "required": [
-                        "username"
+                        "username",
+                        "email",
+                        "fullName",
+                        "address"
                       ],
                       "additionalProperties": false
                     },
@@ -5672,6 +5746,74 @@
                             ],
                             "additionalProperties": false,
                             "description": "Price of the line, quantity included"
+                          },
+                          "deliveryCost": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "amount": {
+                                    "type": "string",
+                                    "pattern": "^\\d+\\.\\d{2}$"
+                                  },
+                                  "currency": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "amount",
+                                  "currency"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "description": "Shipping cost of the line; null when unknown"
+                          },
+                          "ebayCollectedTaxes": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "type": {
+                                  "type": "string",
+                                  "description": "eBay taxType, e.g. VAT"
+                                },
+                                "amount": {
+                                  "type": "object",
+                                  "properties": {
+                                    "amount": {
+                                      "type": "string",
+                                      "pattern": "^\\d+\\.\\d{2}$"
+                                    },
+                                    "currency": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "amount",
+                                    "currency"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "method": {
+                                  "description": "eBay collectionMethod, e.g. NET",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "type",
+                                "amount",
+                                "method"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "description": "Empty when eBay collects none"
                           }
                         },
                         "required": [
@@ -5679,7 +5821,9 @@
                           "title",
                           "sku",
                           "quantity",
-                          "lineTotal"
+                          "lineTotal",
+                          "deliveryCost",
+                          "ebayCollectedTaxes"
                         ],
                         "additionalProperties": false
                       }
@@ -5748,6 +5892,52 @@
                         }
                       ],
                       "description": "null when eBay sends no shipping address"
+                    },
+                    "deliveryCost": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "amount": {
+                              "type": "string",
+                              "pattern": "^\\d+\\.\\d{2}$"
+                            },
+                            "currency": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "amount",
+                            "currency"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "Delivery cost of the order, before any delivery discount"
+                    },
+                    "paidAt": {
+                      "description": "ISO 8601, UTC; null while unpaid",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "shippedAt": {
+                      "description": "ISO 8601, UTC, latest shipment; null if not shipped",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "shippingService": {
+                      "description": "eBay shippingServiceCode",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
                     }
                   },
                   "required": [
@@ -5757,7 +5947,11 @@
                     "buyer",
                     "total",
                     "items",
-                    "shipTo"
+                    "shipTo",
+                    "deliveryCost",
+                    "paidAt",
+                    "shippedAt",
+                    "shippingService"
                   ],
                   "additionalProperties": false
                 }

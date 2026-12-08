@@ -45,6 +45,10 @@ Contrôle automatique : le job CI `contract` ([.github/workflows/ci.yml](.github
 
 Ce que l'outil ne voit pas (sens d'un champ, nouvelle règle métier sur une même forme) reste à juger en revue.
 
+## 1.1.0
+
+Ajout non cassant. `GET /accounts/{id}/orders/{orderId}` ajoute les champs de facturation : `buyer.email` (adresse relais d'eBay), `buyer.fullName`, `buyer.address` (adresse d'inscription eBay de l'acheteur, pays de l'acheteur pour la TVA), `deliveryCost`, `paidAt`, `shippedAt`, `shippingService` et, par ligne, `deliveryCost` et `ebayCollectedTaxes`. La liste des commandes et la réponse de `POST /accounts/{id}/orders/{orderId}/shipping` ne changent pas.
+
 ## 1.0.0
 
 Premier contrat publié : comptes et connexion OAuth, identité du vendeur, annonces (liste, détail, prix et quantité, variations, fin d'annonce), commandes (liste, détail, envoi du suivi). Le corps de `POST /accounts/{id}/listings/{itemId}/end` est facultatif. Les lectures d'annonces (`GET /accounts/{id}/listings` et `GET /accounts/{id}/listings/{itemId}`, servies par la Trading API) déclarent `422 EBAY_REQUEST_REJECTED`, comme les écritures sur les annonces.
