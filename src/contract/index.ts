@@ -140,12 +140,14 @@ const buyerDetailsSchema = orderSchema.shape.buyer.extend({
   email: z
     .string()
     .nullable()
-    .describe('Relay address given by eBay, not the real one; eBay drops it after some days'),
-  fullName: z.string().nullable(),
+    .describe(
+      'Relay address given by eBay, not the real one; eBay stops sending it 14 days after the order (null then)',
+    ),
+  fullName: z.string().nullable().describe('eBay stops sending it 90 days after the order'),
   address: addressSchema
     .nullable()
     .describe(
-      "Buyer's eBay registration address, not the payment method's address nor the shipping one (shipTo); null when eBay sends none",
+      "Buyer's eBay registration address, not the payment method's address nor the shipping one (shipTo); null when eBay sends none. eBay stops sending the street lines 90 days after the order",
     ),
 });
 

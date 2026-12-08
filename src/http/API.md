@@ -636,7 +636,7 @@ Même format, plus l'adresse de livraison et les champs utiles à une facture. S
 | Champ                        | Type                                  | Sens                                                                                                                                                                                                               |
 | ---------------------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `shipTo`                     | objet ou `null`                       | Adresse de livraison                                                                                                                                                                                               |
-| `buyer.email`                | chaîne ou `null`                      | Adresse **relais** fournie par eBay, pas la vraie. eBay ne l'envoie plus après quelques jours                                                                                                                      |
+| `buyer.email`                | chaîne ou `null`                      | Adresse **relais** fournie par eBay, pas la vraie. eBay ne l'envoie plus 14 jours après la commande                                                                                                                |
 | `buyer.fullName`             | chaîne ou `null`                      | Nom de l'acheteur                                                                                                                                                                                                  |
 | `buyer.address`              | objet ou `null`                       | Adresse d'inscription eBay de l'acheteur (pas celle de son moyen de paiement), mêmes champs que `shipTo` sans `fullName`. Son `countryCode` est le pays de l'acheteur ; le pays de livraison est celui de `shipTo` |
 | `deliveryCost`               | `{ amount, currency }` ou `null`      | Frais de port de la commande, avant remise                                                                                                                                                                         |
@@ -696,7 +696,9 @@ curl -s $GW/accounts/$ACCOUNT/orders/12-34567-89012 -H "$AUTH"
 }
 ```
 
-Chaque champ de `shipTo` et de `buyer.address` peut être `null` ; `shipTo` vaut `null` si eBay n'envoie aucune adresse. eBay cesse d'envoyer nom, e-mail et adresse au bout de 90 jours (14 jours pour l'e-mail) : ces champs passent alors à `null`.
+Chaque champ de `shipTo` et de `buyer.address` peut être `null` ; `shipTo` vaut `null` si eBay n'envoie aucune adresse. eBay cesse d'envoyer certaines données de l'acheteur : l'e-mail 14 jours après la commande, le nom et les lignes de rue de l'adresse (`addressLine1`, `addressLine2`) 90 jours après. Ces champs passent alors à `null`. Source : doc eBay Sell Fulfillment `getOrder`, types `ExtendedContact` (`buyer.buyerRegistrationAddress`, champs `email` et `fullName`) et `Address` (`addressLine1`, `addressLine2`).
+
+**Conséquence pour un client de facturation** : lire le détail de la commande peu après la vente, dans les 14 jours pour avoir l'e-mail, et garder de son côté ce dont la facture a besoin. ebay-core ne stocke rien et ne pourra pas les rendre plus tard.
 
 #### `POST /accounts/:id/orders/:orderId/shipping` — envoyer le suivi
 

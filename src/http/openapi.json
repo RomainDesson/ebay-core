@@ -5612,13 +5612,14 @@
                           "type": "string"
                         },
                         "email": {
-                          "description": "Relay address given by eBay, not the real one; eBay drops it after some days",
+                          "description": "Relay address given by eBay, not the real one; eBay stops sending it 14 days after the order (null then)",
                           "type": [
                             "string",
                             "null"
                           ]
                         },
                         "fullName": {
+                          "description": "eBay stops sending it 90 days after the order",
                           "type": [
                             "string",
                             "null"
@@ -5680,7 +5681,7 @@
                               "type": "null"
                             }
                           ],
-                          "description": "Buyer's eBay registration address, not the payment method's address nor the shipping one (shipTo); null when eBay sends none"
+                          "description": "Buyer's eBay registration address, not the payment method's address nor the shipping one (shipTo); null when eBay sends none. eBay stops sending the street lines 90 days after the order"
                         }
                       },
                       "required": [
