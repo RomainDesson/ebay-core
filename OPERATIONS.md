@@ -253,7 +253,7 @@ Un plafond n'est pas une réservation : c'est la borne au-delà de laquelle le n
    sed -i -E '/^(POSTGRES_PASSWORD|EBAY_CORE_TAG)=/d' .env.sandbox
    chmod 600 .env .env.sandbox && cut -d= -f1 .env   # POSTGRES_PASSWORD, et EBAY_CORE_TAG s'il y était
    ```
-5. **Nouveaux fichiers**, pris sur `story/production` au commit indiqué dans la PR de release (`REF` : SHA de 40 caractères, jamais un nom de branche qui peut bouger) :
+5. **Nouveaux fichiers**, pris au **dernier commit** de `story/production`, celui de la tête de la PR de release (`REF` : SHA de 40 caractères, jamais un nom de branche qui peut bouger). `deploy.sh` ne met jamais à jour les fichiers de `deploy/vps/` sur le VPS : si la story reçoit un commit après la migration, retélécharger ces fichiers à ce nouveau commit avant le merge.
    ```bash
    REF=<commit de story/production>
    for f in compose.yaml backup.sh offsite.sh restore-check.sh deploy.sh create-database.sh ebay-core-backup.service ebay-core-backup.timer; do
@@ -337,7 +337,7 @@ Le verrou de l'étape 1 tombe avec le terminal. Migration et retour arrière ont
 
 Prérequis : la migration ci-dessus est faite, les clés d'application eBay de **production** sont obtenues et l'exemption « Marketplace Account Deletion » est accordée dans la console eBay.
 
-1. **`.env.production`** (`chmod 600`), secrets générés sur le serveur, jamais affichés, **différents** de ceux de la sandbox. Puis compléter : `EBAY_APP_ID`, `EBAY_CERT_ID`, `EBAY_DEV_ID` (keyset de production), `EBAY_RUNAME` (RuName de production, étape 4), `EBAY_MARKETPLACE_ID` si besoin. Ni `DATABASE_URL` (étape 2) ni `DEBUG` (refusé avec `EBAY_SANDBOX=false`).
+1. **`.env.production`** (`chmod 600`), secrets générés sur le serveur, jamais affichés, **différents** de ceux de la sandbox. Puis compléter : `EBAY_APP_ID`, `EBAY_CERT_ID`, `EBAY_DEV_ID` (keyset de production), `EBAY_RUNAME` (RuName de production, étape 2), `EBAY_MARKETPLACE_ID` si besoin. Ni `DATABASE_URL` (étape 3) ni `DEBUG` (refusé avec `EBAY_SANDBOX=false`).
    ```bash
    cd /opt/ebay-core && umask 077
    { echo EBAY_SANDBOX=false
@@ -348,16 +348,18 @@ Prérequis : la migration ci-dessus est faite, les clés d'application eBay de *
    nano .env.production
    ```
    Copier `TOKEN_ENCRYPTION_KEY` et `GATEWAY_API_KEY` de production dans le gestionnaire de mots de passe, à part de ceux de la sandbox.
-2. **Base et démarrage.** `deploy.sh` voit maintenant `.env.production` : il redéploie la version en place sur les deux instances et contrôle les deux `/health`.
+2. **RuName de production, avant tout démarrage** : `EBAY_RUNAME` est obligatoire, la gateway refuse de démarrer sans lui. L'URL du callback est connue d'avance : portail eBay Developer > User Tokens, keyset de production, URL d'acceptation `https://<hote>:10000/auth/ebay/callback`. Mettre le nom du RuName dans `EBAY_RUNAME` (`nano .env.production`). Le callback ne répondra qu'après l'étape 4 : ne lancer aucune connexion de compte d'ici là.
+3. **Base et démarrage.** `deploy.sh` voit maintenant `.env.production` : il redéploie la version en place sur les deux instances et contrôle les deux `/health`.
    ```bash
    ./create-database.sh production
    docker compose exec -T postgres psql -U ebay -d postgres -Atc "select has_database_privilege('ebay_sandbox', 'ebay_production', 'CONNECT'), has_database_privilege('ebay_production', 'ebay_core', 'CONNECT')"
-   ./deploy.sh <sha> <digest>   # ceux du dernier run de main (résumé du job publish)
+   ./deploy.sh <sha> <digest>   # la version en place, voir ci-dessous
    curl -s 127.0.0.1:3001/health
    stat -c '%a %n' .env*   # 600 partout
    ```
    La requête doit répondre `f|f` : aucun rôle applicatif ne peut se connecter à la base de l'autre instance (`create-database.sh` retire `CONNECT` à `PUBLIC`).
-3. **Exposer par Tailscale** : API sur 9443 (tailnet seulement), callback seul en Funnel sur 10000.
+   `<sha> <digest>` = la version en place, celle de la ligne `EBAY_CORE_TAG=<sha>@<digest>` de `.env` : `./deploy.sh $(sed -n 's/^EBAY_CORE_TAG=\(.*\)@\(sha256:.*\)$/\1 \2/p' .env)`. Elle y est dès l'étape 9 de la migration, avant comme après la release : la prod peut donc être mise en service avant le merge de la story. Après la release, c'est aussi la ligne `./deploy.sh <sha> <digest>` du résumé du dernier job `publish` de `main`.
+4. **Exposer par Tailscale** : API sur 9443 (tailnet seulement), callback seul en Funnel sur 10000.
    ```bash
    sudo tailscale serve --bg --https=9443 http://127.0.0.1:3001
    sudo tailscale funnel --bg --https=10000 --set-path /auth/ebay/callback http://127.0.0.1:3001/auth/ebay/callback
@@ -369,8 +371,10 @@ Prérequis : la migration ci-dessus est faite, les clés d'application eBay de *
    ```bash
    SMOKE_URL=https://<hote>:9443 SMOKE_API_KEY=<clé de production> npm run test:smoke
    ```
-4. **RuName de production** (portail eBay Developer > User Tokens, keyset de production) : URL d'acceptation `https://<hote>:10000/auth/ebay/callback`. Mettre son nom dans `EBAY_RUNAME`, puis `docker compose --profile production up -d --wait`.
-5. **Sauvegardes** : `backup.sh` sauvegarde aussi `ebay_production` dès qu'elle existe (`./backup.sh` doit afficher une ligne `backup ok: ebay_production-…`). Ne pas connecter de vrai compte avant que la copie hors serveur marche (« Copie hors serveur », étape 4).
+   Le RuName (étape 2) pointe déjà sur ce callback : vérifier seulement, dans le portail eBay, que son URL d'acceptation est exactement `https://<hote>:10000/auth/ebay/callback`.
+5. **Avant de connecter un vrai compte** :
+   - sauvegardes : `backup.sh` sauvegarde aussi `ebay_production` dès qu'elle existe (`./backup.sh` doit afficher une ligne `backup ok: ebay_production-…`), et la copie hors serveur doit marcher (« Copie hors serveur », étape 4) ;
+   - nettoyage de la migration fait (« Migration vers deux instances », étape 10) : `ebay_core_before_95`, la copie `/opt/ebay-core.before-95` et `before-95.dump` contiennent d'anciens secrets et ne doivent pas rester à côté de vrais comptes.
 
 **Mettre la production en pause** : `docker compose --profile production stop app-production`, puis `mv .env.production .env.production.off` (les déploiements suivants l'ignorent), `sudo tailscale funnel --https=10000 off` et `sudo tailscale serve --https=9443 off`. Pour la reprendre : remettre le fichier et relancer `./deploy.sh <sha> <digest>`.
 
@@ -438,7 +442,7 @@ ssh-copy-id -p 23 -s -i ~/.ssh/storagebox_ed25519.pub \
 
 ```bash
 sudo apt install -y age
-cd /opt/ebay-core && curl -fsSLO https://raw.githubusercontent.com/RomainDesson/ebay-core/main/deploy/vps/offsite.sh && chmod +x offsite.sh
+cd /opt/ebay-core && test -x offsite.sh   # déjà là : étape 6 de l'installation, ou étape 5 de la migration
 umask 077 && nano offsite.env      # puis : chmod 600 offsite.env
 ```
 Contenu de `offsite.env` (refusé s'il est lisible par le groupe ou les autres, ou s'il contient une clé inconnue ; jamais exécuté, seulement lu) :
@@ -526,7 +530,7 @@ Délai : `up --wait` est borné (`--wait-timeout`) ; un dépassement est un éch
 **Mises en garde**
 - Le retour arrière ne défait pas une migration : si la version en échec a migré la base, restaurer la sauvegarde faite juste avant par `deploy.sh` (« Restaurer en place »).
 - **Ordre de la release de la story production** (deux instances #95, digest #97). La clé SSH ne change pas : `command=` lance toujours `deploy.sh`, qui lit `<sha> <digest>` dans `SSH_ORIGINAL_COMMAND`. Mais l'ancien `deploy.sh` refuse ce format : le VPS doit avoir les nouveaux fichiers **avant** le merge, pour que le job `deploy` de la release passe au vert.
-  1. Avant le merge, faire la « Migration vers deux instances » avec les fichiers de `story/production` au commit de la PR de release, en gardant l'image qui tourne (étapes 1 à 9 ; l'étape 9 passe déjà par le nouveau `deploy.sh`).
+  1. Avant le merge, faire la « Migration vers deux instances » avec les fichiers du dernier commit de `story/production` (tête de la PR de release), en gardant l'image qui tourne (étapes 1 à 9 ; l'étape 9 passe déjà par le nouveau `deploy.sh`). **Aucun hotfix sur `main` entre la migration et le merge de la story** : la CI de `main` n'a pas encore le passage au digest : son job `deploy` enverrait le SHA seul, que le nouveau `deploy.sh` refuse (job rouge, rien de touché). Si un hotfix est inévitable, le déployer à la main : `docker pull ghcr.io/romaindesson/ebay-core:<sha>`, puis relever le digest comme à l'étape 9 de la migration (`docker image inspect … RepoDigests`) et lancer `./deploy.sh <sha> <digest>`.
   2. Vérifier que les instances répondent : `curl -s 127.0.0.1:3000/health`, et `127.0.0.1:3001/health` si la production est configurée.
   3. Merger la story dans `main` : `publish` pousse l'image et son digest, `deploy` appelle `deploy.sh <sha> sha256:<digest>`, le job doit être vert.
   4. Plan B si le job échoue quand même : relancer le job, ou lancer à la main la ligne `./deploy.sh <sha> <digest>` du résumé de `publish`. Un échec de `deploy.sh` remet de lui-même la version d'avant.

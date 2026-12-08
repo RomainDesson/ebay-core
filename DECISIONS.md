@@ -11,7 +11,7 @@ Ajouter une entrée quand une décision est prise. Ne jamais réécrire une entr
 3. [L'appartenance est contrôlée par la gateway](#3-lappartenance-est-contrôlée-par-la-gateway)
 4. [Un compte = un vendeur eBay](#4-un-compte--un-vendeur-ebay)
 5. [Les réponses passent par une liste blanche](#5-les-réponses-passent-par-une-liste-blanche)
-6. [Une seule instance](#6-une-seule-instance)
+6. [Une seule instance par environnement](#6-une-seule-instance-par-environnement)
 7. [Les tokens sont lus à chaque appel](#7-les-tokens-sont-lus-à-chaque-appel)
 8. [Refresh token chiffré, access token en clair](#8-refresh-token-chiffré-access-token-en-clair)
 9. [Le refresh est fait par la gateway, pas par ebay-api](#9-le-refresh-est-fait-par-la-gateway-pas-par-ebay-api)
@@ -23,6 +23,8 @@ Ajouter une entrée quand une décision est prise. Ne jamais réécrire une entr
 15. [Circuit Git par stories](#15-circuit-git-par-stories)
 16. [Le contrat OpenAPI est généré depuis zod](#16-le-contrat-openapi-est-généré-depuis-zod)
 17. [Le serveur MCP est un projet séparé, client de l'API REST](#17-le-serveur-mcp-est-un-projet-séparé-client-de-lapi-rest)
+18. [Sauvegardes chiffrées hors serveur, sur une Storage Box](#18-sauvegardes-chiffrées-hors-serveur-sur-une-storage-box)
+19. [Le VPS lance l'image par son digest](#19-le-vps-lance-limage-par-son-digest)
 
 ---
 
@@ -61,12 +63,12 @@ Ajouter une entrée quand une décision est prise. Ne jamais réécrire une entr
 - **Pourquoi** : un champ ajouté par eBay ou un champ interne ne fuit pas par défaut. Le format reste stable pour les clients.
 - **Source** : p3-03 (2026-12-04), PLAN.md (phase 4).
 
-## 6. Une seule instance
+## 6. Une seule instance par environnement
 
 - **Contexte** : le verrou de refresh et les compteurs de rate limit sont en mémoire.
-- **Choix** : une seule instance de la gateway. Pas de réplicas, pas de déploiement bleu/vert qui chevauche.
+- **Choix** : une seule instance de la gateway par environnement eBay (décision 12), chacune avec sa base. Pas de réplicas, pas de déploiement bleu/vert qui chevauche.
 - **Pourquoi** : deux instances pourraient rafraîchir le même compte en même temps ; eBay invaliderait l'ancien refresh token et le compte passerait en `NEEDS_REAUTH`. Les limites de débit seraient aussi multipliées.
-- **Source** : OPERATIONS.md (« Une seule instance »), #34.
+- **Source** : OPERATIONS.md (« Une seule instance par environnement »), #34, #95.
 
 ## 7. Les tokens sont lus à chaque appel
 
@@ -106,9 +108,9 @@ Ajouter une entrée quand une décision est prise. Ne jamais réécrire une entr
 ## 12. Une instance = un environnement eBay
 
 - **Contexte** : eBay a deux environnements, sandbox et production.
-- **Choix** : une instance sert un seul environnement (`EBAY_SANDBOX`). Les comptes n'ont pas de champ d'environnement. Le marketplace, lui, est par compte (`EBAY_MARKETPLACE_ID` par défaut).
-- **Pourquoi** : les identifiants d'application eBay sont propres à chaque environnement.
-- **Source** : PLAN.md, `prisma/schema.prisma`.
+- **Choix** : une instance sert un seul environnement (`EBAY_SANDBOX`). Les comptes n'ont pas de champ d'environnement. Le marketplace, lui, est par compte (`EBAY_MARKETPLACE_ID` par défaut). Production et sandbox sont donc deux instances, avec chacune sa base (et son rôle Postgres), ses secrets et son callback.
+- **Pourquoi** : les identifiants d'application eBay sont propres à chaque environnement. La sandbox reste allumée pour développer le client MCP.
+- **Source** : PLAN.md, `prisma/schema.prisma`, #38, #95.
 
 ## 13. Périmètre d'écriture limité, sans dry-run
 
@@ -120,9 +122,9 @@ Ajouter une entrée quand une décision est prise. Ne jamais réécrire une entr
 ## 14. Hébergement : VPS dans l'UE, pas de Railway
 
 - **Contexte** : il fallait choisir où héberger la gateway et sa base.
-- **Choix** : un VPS Hetzner dans l'UE, Docker Compose (gateway + Postgres), une seule instance. Accès par Tailscale : seul le callback OAuth est public. Railway est exclu.
-- **Pourquoi** : peu coûteux, dans l'UE (des données d'acheteurs, dont des adresses, passent par la gateway), compatible avec l'instance unique. Railway a été écarté par Romain et retiré du code (p2-05).
-- **Source** : issue #34 (décision du 2026-12-05), #36, OPERATIONS.md.
+- **Choix** : un VPS Hetzner dans l'UE (1 vCPU, 1 Go de RAM), Docker Compose. Deux instances sur le même VPS, sandbox et production, sur la même image, avec un seul Postgres (une base et un rôle par instance) et un budget mémoire fixe (OPERATIONS.md, « Mémoire »). Accès par Tailscale : seuls les deux callbacks OAuth sont publics (Funnel sur 443 et 10000). Railway est exclu.
+- **Pourquoi** : peu coûteux, dans l'UE (des données d'acheteurs, dont des adresses, passent par la gateway), compatible avec l'instance unique par environnement. Romain a choisi de garder l'offre à 1 Go pour les deux instances. Railway a été écarté par Romain et retiré du code (p2-05).
+- **Source** : issue #34 (décision du 2026-12-05), #36, #95 (décision du 2026-12-08), OPERATIONS.md.
 
 ## 15. Circuit Git par stories
 
@@ -144,3 +146,17 @@ Ajouter une entrée quand une décision est prise. Ne jamais réécrire une entr
 - **Choix** : le serveur MCP sera un projet séparé qui consomme l'API REST de la gateway. Il n'y aura pas de `mcp/` interne.
 - **Pourquoi** : pas de raison écrite au-delà de la décision. Conséquence : l'API REST, son contrat (#84) et son guide (#85) doivent suffire à un client externe.
 - **Source** : décision de Romain du 2026-12-07, story documentation (#84 à #87).
+
+## 18. Sauvegardes chiffrées hors serveur, sur une Storage Box
+
+- **Contexte** : les sauvegardes nocturnes étaient sur le même volume que la base ; la perte du volume emportait tout.
+- **Choix** : après `backup.sh`, `offsite.sh` chiffre la dernière sauvegarde de chaque base avec `age` (clé publique seule sur le VPS) et l'envoie par SFTP sur une Hetzner Storage Box dans l'UE. La clé privée n'est jamais sur le VPS : une sauvegarde se déchiffre ailleurs.
+- **Pourquoi** : survivre à la perte du VPS ou du volume sans qu'un accès au VPS ou à la Storage Box suffise à lire les données. Rester dans l'UE.
+- **Source** : #96, OPERATIONS.md (« Copie hors serveur (Storage Box) »).
+
+## 19. Le VPS lance l'image par son digest
+
+- **Contexte** : `deploy.sh` tirait l'image par le tag du commit, et un tag peut être réécrit.
+- **Choix** : le job `publish` expose le digest poussé ; le job `deploy` passe `<sha> sha256:<digest>` à `deploy.sh` par la clé SSH à commande forcée. `deploy.sh` valide strictement les deux, tire et lance `image:<sha>@<digest>`, vérifie que chaque conteneur tourne sur ce digest, et revient sinon à la version précédente.
+- **Pourquoi** : ce qui tourne en production est exactement ce que la CI a testé et publié.
+- **Source** : #97, OPERATIONS.md (« Déploiement automatique »).

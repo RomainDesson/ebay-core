@@ -47,7 +47,7 @@ Hors du schéma :
 
 Les règles d'import sont vérifiées par [src/architecture.test.ts](src/architecture.test.ts). Chaque README de couche les reprend.
 
-Toutes les dépendances sont créées dans [src/index.ts](src/index.ts) et injectées. Aucun singleton avec état. Le seul état en mémoire est le verrou de refresh (voir plus bas) et les compteurs de rate limit : d'où [une seule instance](OPERATIONS.md#une-seule-instance).
+Toutes les dépendances sont créées dans [src/index.ts](src/index.ts) et injectées. Aucun singleton avec état. Le seul état en mémoire est le verrou de refresh (voir plus bas) et les compteurs de rate limit : d'où [une seule instance par environnement](OPERATIONS.md#une-seule-instance-par-environnement).
 
 ## Une requête de bout en bout
 
