@@ -47,7 +47,10 @@ Ce que l'outil ne voit pas (sens d'un champ, nouvelle règle métier sur une mê
 
 ## 1.1.0
 
+Ajouts non cassants.
+
 - Clé en lecture seule : toute opération authentifiée qui n'est pas un `GET` peut répondre `403 API_KEY_READ_ONLY` (nouveau code), quand le client utilise la clé en lecture seule.
+- Détail d'une commande : `GET /accounts/{id}/orders/{orderId}` ajoute les champs de facturation : `buyer.email` (adresse relais d'eBay), `buyer.fullName`, `buyer.address` (adresse d'inscription eBay de l'acheteur, pays de l'acheteur pour la TVA), `deliveryCost`, `paidAt`, `shippedAt`, `shippingService` et, par ligne, `deliveryCost` et `ebayCollectedTaxes`. La liste des commandes et la réponse de `POST /accounts/{id}/orders/{orderId}/shipping` ne changent pas.
 
 ## 1.0.0
 

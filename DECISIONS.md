@@ -26,6 +26,7 @@ Ajouter une entrée quand une décision est prise. Ne jamais réécrire une entr
 18. [Sauvegardes chiffrées hors serveur, sur une Storage Box](#18-sauvegardes-chiffrées-hors-serveur-sur-une-storage-box)
 19. [Le VPS lance l'image par son digest](#19-le-vps-lance-limage-par-son-digest)
 20. [Clé d'API en lecture seule pour une app hébergée chez un tiers](#20-clé-dapi-en-lecture-seule-pour-une-app-hébergée-chez-un-tiers)
+21. [Le détail d'une commande expose l'e-mail relais et l'adresse de l'acheteur](#21-le-détail-dune-commande-expose-le-mail-relais-et-ladresse-de-lacheteur)
 
 ---
 
@@ -168,3 +169,10 @@ Ajouter une entrée quand une décision est prise. Ne jamais réécrire une entr
 - **Choix** : une seconde clé facultative, `GATEWAY_READONLY_API_KEY`, qui n'ouvre que `GET` et `HEAD`. Toute autre méthode répond `403 API_KEY_READ_ONLY` avant la route. La clé principale garde tous les droits. Pas de système de rôles ni de clés multiples : une seule clé de plus, dans la config.
 - **Pourquoi** : une fuite chez le tiers ne doit permettre ni d'écrire sur eBay ni de créer, modifier ou supprimer un compte. Décision de Romain du 2026-12-08.
 - **Source** : #105, OPERATIONS.md (« Rotation des secrets »), [src/http/API.md](src/http/API.md) (« Authentification »).
+
+## 21. Le détail d'une commande expose l'e-mail relais et l'adresse de l'acheteur
+
+- **Contexte** : l'app de facturation de Romain (projet séparé) émettait ses factures depuis un export CSV d'eBay. Elle doit maintenant les émettre depuis ebay-core. Le détail d'une commande n'exposait ni e-mail ni adresse de l'acheteur (décision 5 : liste blanche, sans téléphone ni e-mail). Cette entrée remplace la décision 5 sur ce seul point.
+- **Choix** : `GET /accounts/:id/orders/:orderId` ajoute l'e-mail de l'acheteur, son nom et son adresse d'inscription eBay (`buyer.address`, pas celle du moyen de paiement ; son pays sert à la TVA, à côté du pays de livraison de `shipTo`), les frais de port, les dates de paiement et d'expédition, le service d'expédition et la TVA collectée par eBay par ligne. Pas de route séparée. La liste et la réponse de l'envoi du suivi restent sans ces données ; le téléphone n'est jamais exposé ; ebay-core ne stocke rien.
+- **Pourquoi** : une facture a besoin du nom, de l'adresse de l'acheteur, des pays (acheteur et livraison, pour la TVA) et des montants. L'e-mail fourni par eBay est une adresse relais : il ne révèle pas la vraie adresse de l'acheteur. Le détail est déjà la seule route qui expose des données personnelles, derrière la clé de la gateway.
+- **Source** : décision de Romain du 2026-12-08, #104.
