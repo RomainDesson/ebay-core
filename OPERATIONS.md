@@ -106,7 +106,7 @@ Funnel s'active **par port**, pas par chemin : tout chemin monté sur un port en
 
 ### Image
 
-La CI publie l'image sur GHCR à chaque push sur `main`, une fois tous les jobs verts : `ghcr.io/romaindesson/ebay-core:main` et `:<sha du commit>`. Rien n'est construit sur le serveur (1 Go de RAM ne suffit pas). Première publication : passer le paquet en **public** une fois (GitHub > Packages > ebay-core > Package settings), sinon `docker pull` demande une connexion.
+La CI publie l'image sur GHCR à chaque push sur `main`, une fois tous les jobs verts : `ghcr.io/romaindesson/ebay-core:main` et `:<sha du commit>` ; son digest (`sha256:…`) est dans le résumé du job `publish`, et c'est par lui que le VPS tire l'image. Rien n'est construit sur le serveur (1 Go de RAM ne suffit pas). Première publication : passer le paquet en **public** une fois (GitHub > Packages > ebay-core > Package settings), sinon `docker pull` demande une connexion.
 
 ### Installation (une fois)
 
@@ -223,7 +223,7 @@ Un plafond n'est pas une réservation : c'est la borne au-delà de laquelle le n
 
 État de départ : une seule instance (la sandbox), service `app`, fichier `.env.production`, base `ebay_core` utilisée par le superutilisateur `ebay`. État d'arrivée : `.env` + `.env.sandbox`, service `app-sandbox`, même base `ebay_core` mais possédée par le rôle `ebay_sandbox`. Mêmes comptes, mêmes tokens, même clé de chiffrement : aucun compte à reconnecter.
 
-À faire **après** la release de la story production (les fichiers de `main` sont alors les nouveaux). Jusque-là, les anciens fichiers du VPS continuent de déployer la nouvelle image sans problème. Compter 15 minutes de coupure de la sandbox. Tout se lance sous `deploy`, dans un seul terminal (le verrou de l'étape 1 tient tant qu'il reste ouvert).
+À faire **avant** le merge de la story production dans `main` (voir « Ordre de la release de la story production »), avec les fichiers de `story/production` pris à un commit précis. La story ne change pas le code de l'application : la migration garde l'image qui tourne déjà (la ligne `EBAY_CORE_TAG` passe telle quelle dans `.env`). Compter 15 minutes de coupure de la sandbox. Tout se lance sous `deploy`, dans un seul terminal (le verrou de l'étape 1 tient tant qu'il reste ouvert).
 
 1. **Bloquer les déploiements et les sauvegardes automatiques**, puis noter la mémoire actuelle. Un déploiement de la CI pendant la migration échoue alors tout de suite (`another deploy is running`), sans rien toucher : le relancer après.
    ```bash
@@ -253,7 +253,15 @@ Un plafond n'est pas une réservation : c'est la borne au-delà de laquelle le n
    sed -i -E '/^(POSTGRES_PASSWORD|EBAY_CORE_TAG)=/d' .env.sandbox
    chmod 600 .env .env.sandbox && cut -d= -f1 .env   # POSTGRES_PASSWORD, et EBAY_CORE_TAG s'il y était
    ```
-5. **Nouveaux fichiers** : refaire l'étape 6 de l'installation (téléchargement depuis `main`, `create-database.sh` compris).
+5. **Nouveaux fichiers**, pris sur `story/production` au commit indiqué dans la PR de release (`REF` : SHA de 40 caractères, jamais un nom de branche qui peut bouger) :
+   ```bash
+   REF=<commit de story/production>
+   for f in compose.yaml backup.sh offsite.sh restore-check.sh deploy.sh create-database.sh ebay-core-backup.service ebay-core-backup.timer; do
+     curl -fsSLO "https://raw.githubusercontent.com/RomainDesson/ebay-core/$REF/deploy/vps/$f"
+   done
+   chmod +x backup.sh offsite.sh restore-check.sh deploy.sh create-database.sh
+   ```
+   **Ne pas recopier les unités systemd ici** : `/etc/systemd/system` garde l'ancien service (`backup.sh` seul), qui sauvegarde déjà toutes les bases avec le nouveau `backup.sh`. Le nouveau service (`backup.sh` puis `offsite.sh`) ne se pose qu'à l'étape 4 de « Copie hors serveur (Storage Box) », une fois `offsite.env` en place et un envoi de test réussi. La Storage Box est donc facultative pour la migration : elle peut se configurer plus tard.
 6. **Base de la sandbox au nom de son rôle.** L'ancienne base est renommée (gardée intacte pour le retour arrière), puis une base `ebay_core` neuve, possédée par `ebay_sandbox`, reçoit la sauvegarde de l'étape 3.
    ```bash
    docker compose exec -T postgres psql -U ebay -d postgres -c 'ALTER DATABASE ebay_core RENAME TO ebay_core_before_95'
@@ -263,7 +271,7 @@ Un plafond n'est pas une réservation : c'est la borne au-delà de laquelle le n
    docker compose exec -T postgres psql -U ebay -d ebay_core -Atc "select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and pg_get_userbyid(c.relowner) <> 'ebay_sandbox'"
    ```
    Les deux nombres doivent être ceux de l'étape 3, et le dernier résultat `0` : tables, séquences, index et `_prisma_migrations` appartiennent à `ebay_sandbox` (`--role`), donc `prisma migrate deploy` marche avec ce rôle. Sinon : retour arrière.
-7. **Démarrer et vérifier.** Postgres redémarre avec ses nouveaux réglages, puis `app-sandbox`.
+7. **Démarrer et vérifier.** Postgres redémarre avec ses nouveaux réglages, puis `app-sandbox` sur l'image déjà en place (`EBAY_CORE_TAG` de `.env`).
    ```bash
    docker compose up -d --wait && curl -s 127.0.0.1:3000/health
    docker compose ps && docker stats --no-stream
@@ -275,10 +283,19 @@ Un plafond n'est pas une réservation : c'est la borne au-delà de laquelle le n
    sudo systemctl start ebay-core-backup.timer
    ./backup.sh && ./restore-check.sh
    ```
-9. **Nettoyage, après quelques jours sans problème** (la copie contient d'anciens secrets) :
+9. **Passer au digest avec le nouveau `deploy.sh`**, toujours sur la même image : son digest se lit sur l'image locale. C'est aussi le test du nouveau `deploy.sh` avant le merge.
+   ```bash
+   sha="$(sed -n 's/^EBAY_CORE_TAG=//p' .env)"; echo "$sha"
+   digest="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "ghcr.io/romaindesson/ebay-core:$sha" | sed -n 's|^ghcr.io/romaindesson/ebay-core@||p' | head -n 1)"; echo "$digest"
+   ./deploy.sh "$sha" "$digest"
+   grep '^EBAY_CORE_TAG=' .env   # <sha>@sha256:…
+   ```
+   `sha` doit être un SHA de 40 caractères et `digest` commencer par `sha256:`. Si `sha` est vide ou vaut `main`, prendre le SHA du dernier commit de `main` sur GitHub (son image a été publiée) : `deploy.sh` la tire par son digest, à relever avec `docker pull ghcr.io/romaindesson/ebay-core:<sha>` puis la même commande `digest=…`.
+10. **Nettoyage, après quelques jours sans problème** (la copie contient d'anciens secrets). Tant qu'elle existe, `ebay_core_before_95` est sauvegardée chaque nuit comme les autres bases ; ses dumps ne tournent plus une fois la base supprimée, d'où le dernier `rm` :
    ```bash
    docker compose exec -T postgres dropdb -U ebay ebay_core_before_95
    sudo rm -rf /opt/ebay-core.before-95 && rm /mnt/ebay-core/backups/before-95.dump
+   rm -f /mnt/ebay-core/backups/ebay_core_before_95-*.dump
    ```
 
 **Retour arrière** (à toute étape après la 3 ; l'ancienne base n'a pas été modifiée depuis l'arrêt de l'application) :
@@ -335,12 +352,11 @@ Prérequis : la migration ci-dessus est faite, les clés d'application eBay de *
    ```bash
    ./create-database.sh production
    docker compose exec -T postgres psql -U ebay -d postgres -Atc "select has_database_privilege('ebay_sandbox', 'ebay_production', 'CONNECT'), has_database_privilege('ebay_production', 'ebay_core', 'CONNECT')"
-   ./deploy.sh "$(sed -n 's/^EBAY_CORE_TAG=//p' .env)"
+   ./deploy.sh <sha> <digest>   # ceux du dernier run de main (résumé du job publish)
    curl -s 127.0.0.1:3001/health
    stat -c '%a %n' .env*   # 600 partout
    ```
    La requête doit répondre `f|f` : aucun rôle applicatif ne peut se connecter à la base de l'autre instance (`create-database.sh` retire `CONNECT` à `PUBLIC`).
-   Sans ligne `EBAY_CORE_TAG` dans `.env`, passer le SHA du dernier commit de `main`.
 3. **Exposer par Tailscale** : API sur 9443 (tailnet seulement), callback seul en Funnel sur 10000.
    ```bash
    sudo tailscale serve --bg --https=9443 http://127.0.0.1:3001
@@ -356,14 +372,14 @@ Prérequis : la migration ci-dessus est faite, les clés d'application eBay de *
 4. **RuName de production** (portail eBay Developer > User Tokens, keyset de production) : URL d'acceptation `https://<hote>:10000/auth/ebay/callback`. Mettre son nom dans `EBAY_RUNAME`, puis `docker compose --profile production up -d --wait`.
 5. **Sauvegardes** : `backup.sh` sauvegarde aussi `ebay_production` dès qu'elle existe (`./backup.sh` doit afficher une ligne `backup ok: ebay_production-…`). Ne pas connecter de vrai compte avant que la copie hors serveur marche (« Copie hors serveur », étape 4).
 
-**Mettre la production en pause** : `docker compose --profile production stop app-production`, puis `mv .env.production .env.production.off` (les déploiements suivants l'ignorent), `sudo tailscale funnel --https=10000 off` et `sudo tailscale serve --https=9443 off`. Pour la reprendre : remettre le fichier et relancer `./deploy.sh <sha>`.
+**Mettre la production en pause** : `docker compose --profile production stop app-production`, puis `mv .env.production .env.production.off` (les déploiements suivants l'ignorent), `sudo tailscale funnel --https=10000 off` et `sudo tailscale serve --https=9443 off`. Pour la reprendre : remettre le fichier et relancer `./deploy.sh <sha> <digest>`.
 
 ### Exploitation courante
 
 Depuis `/opt/ebay-core`. `docker compose` lit `.env` seul ; ajouter `--profile production` pour agir aussi sur la production (`up`, `down`, `pull`), sinon elle n'est pas concernée.
 
-- **Mettre à jour** : automatique après chaque merge sur `main` (voir « Déploiement automatique »). À la main, une version précise : `./deploy.sh <sha du commit>` (sauvegarde, `pull`, `up -d --wait`, contrôle de `/health`, nettoyage des images ; retour à la version précédente si l'un échoue). Les migrations s'appliquent au démarrage.
-- **Revenir à une version** : `./deploy.sh <sha du commit>`. Les deux instances tournent toujours la même version : la ligne `EBAY_CORE_TAG=<sha>` de `.env`, écrite par `deploy.sh` (sans cette ligne : `main`) ; `docker compose up -d` la relit. Un tag peut être repoussé ; un digest, non. En production (#38), épingler l'image par digest : relever `docker image inspect --format '{{index .RepoDigests 0}}' ghcr.io/romaindesson/ebay-core:<sha>` puis mettre `EBAY_CORE_TAG=<sha>@sha256:<digest>` (Docker utilise alors le digest et ignore le tag). Les migrations ne se défont pas : si la version cible est antérieure à une migration, restaurer la sauvegarde faite avant la mise à jour.
+- **Mettre à jour** : automatique après chaque merge sur `main` (voir « Déploiement automatique »). À la main, une version précise : `./deploy.sh <sha du commit> <digest>` (sauvegarde, `pull`, `up -d --wait`, contrôle de `/health`, nettoyage des images ; retour à la version précédente si l'un échoue). Les migrations s'appliquent au démarrage.
+- **Revenir à une version** : `./deploy.sh <sha du commit> <digest>`. L'image est toujours tirée par son digest (`sha256:` + 64 hexadécimaux) : un tag peut être repoussé, un digest non. Le SHA et le digest de chaque version sont dans le résumé du job `publish` de son run sur `main` (ligne `./deploy.sh <sha> <digest>` à copier) ; la version en place est aussi dans `.env`. Les deux instances tournent toujours la même version : la ligne `EBAY_CORE_TAG=<sha>@<digest>` de `.env`, écrite par `deploy.sh` (sans cette ligne : `main`) ; `docker compose up -d` la relit (Docker utilise le digest, le SHA n'est qu'une étiquette lisible). Les migrations ne se défont pas : si la version cible est antérieure à une migration, restaurer la sauvegarde faite avant la mise à jour.
 - **Mettre à jour les fichiers de `deploy/vps/`** : les retélécharger comme à l'étape 6 (et recopier les unités systemd si elles ont changé).
 - **Logs** : `docker compose logs -f app-sandbox` (ou `app-production`) (JSON, 3 × 10 Mo gardés par conteneur). Ils disparaissent avec le conteneur : une mise à jour ou un `up --force-recreate` repart de zéro ; un simple `restart` les garde. Sauvegardes : `systemctl list-timers ebay-core-backup.timer` et `sudo journalctl -u ebay-core-backup`.
 - **Restaurer en place** (sandbox ; production : `app-production`, base et rôle `ebay_production`) : `docker compose stop app-sandbox`, puis `docker compose exec -T postgres pg_restore -U ebay -d ebay_core --role=ebay_sandbox --clean --if-exists --no-owner < /mnt/ebay-core/backups/<fichier>.dump`, puis `docker compose up -d --wait` et vérifier `GET /accounts`. `--role` est indispensable : sans lui, les tables appartiennent au superutilisateur et l'application ne peut plus les lire. Toujours `./restore-check.sh <fichier>` d'abord.
@@ -439,16 +455,21 @@ AGE_RECIPIENT=age1…
 # SSH_KEY=/home/deploy/.ssh/storagebox_ed25519
 # KNOWN_HOSTS=/opt/ebay-core/storagebox_known_hosts
 ```
-Puis recopier les unités systemd (étape 10 de l'installation) : le service lance maintenant `offsite.sh` après `backup.sh`.
+Ne pas encore recopier les unités systemd : le service actuel (`backup.sh` seul) continue chaque nuit.
 
-#### 4. Tester un envoi
+#### 4. Tester un envoi, puis poser le nouveau service
 
-Sur le VPS :
+Sur le VPS, d'abord à la main :
 ```bash
 cd /opt/ebay-core && ./backup.sh && ./offsite.sh     # « offsite ok: N uploaded »
 ./offsite.sh                                         # rien de neuf : « offsite ok: 0 uploaded »
+```
+Seulement si ces deux envois ont réussi, recopier les unités systemd (le service lance maintenant `offsite.sh` après `backup.sh`) et lancer le service une fois :
+```bash
+sudo cp /opt/ebay-core/ebay-core-backup.{service,timer} /etc/systemd/system/ && sudo systemctl daemon-reload
 sudo systemctl start ebay-core-backup.service && systemctl status ebay-core-backup.service --no-pager
 ```
+Posé avant `offsite.env`, le nouveau service échouerait chaque nuit sur `offsite.sh` (sauvegarde locale faite quand même) : c'est voulu, un oubli de configuration reste visible.
 Puis, sur le poste de Romain, vérifier qu'une copie se déchiffre (étape 5, points 1 et 2, suivis de `pg_restore --list <fichier>.dump | head`) et effacer le fichier déchiffré.
 
 #### 5. Restaurer sur un VPS neuf
@@ -494,16 +515,21 @@ Le VPS (ou son volume) est perdu.
 
 > **Déploiement = merge dans `main`.** Seul un push sur `main` publie et déploie. Les sous-tâches se mergent dans une branche `story/<nom>` (tests seulement, rien n'est déployé) ; la release est la PR `story/<nom>` → `main`. Correctif urgent : `hotfix/…` → `main`. Circuit complet : `CLAUDE.md`, « Workflow Git ».
 
-Après un `publish` réussi sur `main`, le job `deploy` de la CI lance `deploy.sh` sur le VPS avec le SHA du commit. Chemin : le runner rejoint le tailnet comme nœud **éphémère** tagué `tag:ci-deploy`, puis se connecte en SSH avec une clé qui ne peut lancer que `deploy.sh`. Aucun port public de plus.
+Après un `publish` réussi sur `main`, le job `deploy` de la CI lance `deploy.sh` sur le VPS avec le SHA du commit et le digest de l'image que `publish` vient de pousser (`<sha> sha256:<64 hex>`). Chemin : le runner rejoint le tailnet comme nœud **éphémère** tagué `tag:ci-deploy`, puis se connecte en SSH avec une clé qui ne peut lancer que `deploy.sh`. Aucun port public de plus.
 
-`deploy.sh` (dans `/opt/ebay-core`) : refuse tout ce qui n'est pas un SHA de 40 caractères hexadécimaux, sauvegarde locale (`backup.sh` ; l'envoi sur la Storage Box attend la nuit, voir « Copie hors serveur »), `pull` de l'image `:<sha>`, `up -d --wait` des deux instances, contrôle de `/health` de chacune (sandbox sur 3000, puis production sur 3001), puis supprime les images ebay-core inutilisées. Si `up` ou l'un des `/health` échoue, il remet **les deux** instances à la version d'avant (ligne `EBAY_CORE_TAG` de `.env`) et sort en erreur : le job est rouge. Sans `.env.production`, il ne déploie que la sandbox et l'écrit (`production not configured`). Il n'affiche aucun secret.
+`deploy.sh` (dans `/opt/ebay-core`) : refuse tout ce qui n'est pas exactement `<SHA de 40 hexadécimaux> sha256:<64 hexadécimaux>` (un seul espace), sauvegarde locale (`backup.sh` ; l'envoi sur la Storage Box attend la nuit, voir « Copie hors serveur »), `pull` de l'image `:<sha>@<digest>`, `up -d --wait` des deux instances, vérifie que chaque conteneur tourne bien sur ce digest, contrôle `/health` de chacune (sandbox sur 3000, puis production sur 3001), puis supprime les images ebay-core inutilisées. Si `up`, le contrôle du digest ou l'un des `/health` échoue, il remet **les deux** instances à la version d'avant (ligne `EBAY_CORE_TAG` de `.env`) et sort en erreur : le job est rouge. Sans `.env.production`, il ne déploie que la sandbox et l'écrit (`production not configured`). Il n'affiche aucun secret.
 
 Délai : `up --wait` est borné (`--wait-timeout`) ; un dépassement est un échec comme un autre. Verrou : `deploy.sh` prend un verrou `flock` (`.deploy.lock`) ; un second déploiement lancé pendant le premier (à la main ou par la CI) échoue tout de suite, sans rien toucher.
 
-**Premier déploiement** : sans ligne `EBAY_CORE_TAG` (ou avec `main`), il n'y a pas de version précédente fiable (l'image `main` locale peut être n'importe laquelle). Si ce déploiement échoue, `deploy.sh` remet `.env` tel quel, ne relance rien et sort en erreur (`no previous version`) : déployer alors à la main un SHA connu (`./deploy.sh <sha>`).
+**Premier déploiement** : sans ligne `EBAY_CORE_TAG` (ou avec `main`), il n'y a pas de version précédente fiable (l'image `main` locale peut être n'importe laquelle). Si ce déploiement échoue, `deploy.sh` remet `.env` tel quel, ne relance rien et sort en erreur (`no previous version`) : déployer alors à la main une version connue (`./deploy.sh <sha> <digest>`).
 
 **Mises en garde**
 - Le retour arrière ne défait pas une migration : si la version en échec a migré la base, restaurer la sauvegarde faite juste avant par `deploy.sh` (« Restaurer en place »).
+- **Ordre de la release de la story production** (deux instances #95, digest #97). La clé SSH ne change pas : `command=` lance toujours `deploy.sh`, qui lit `<sha> <digest>` dans `SSH_ORIGINAL_COMMAND`. Mais l'ancien `deploy.sh` refuse ce format : le VPS doit avoir les nouveaux fichiers **avant** le merge, pour que le job `deploy` de la release passe au vert.
+  1. Avant le merge, faire la « Migration vers deux instances » avec les fichiers de `story/production` au commit de la PR de release, en gardant l'image qui tourne (étapes 1 à 9 ; l'étape 9 passe déjà par le nouveau `deploy.sh`).
+  2. Vérifier que les instances répondent : `curl -s 127.0.0.1:3000/health`, et `127.0.0.1:3001/health` si la production est configurée.
+  3. Merger la story dans `main` : `publish` pousse l'image et son digest, `deploy` appelle `deploy.sh <sha> sha256:<digest>`, le job doit être vert.
+  4. Plan B si le job échoue quand même : relancer le job, ou lancer à la main la ligne `./deploy.sh <sha> <digest>` du résumé de `publish`. Un échec de `deploy.sh` remet de lui-même la version d'avant.
 - **Ne jamais activer Tailscale SSH** (`tailscale up --ssh` / `tailscale set --ssh`) sur le VPS : Tailscale répondrait lui-même sur le port 22 du tailnet, sans `authorized_keys`, et la clé limitée à `deploy.sh` ne s'appliquerait plus.
 
 Tant que l'environnement GitHub `vps-sandbox` n'a aucun secret, le job est ignoré (avertissement, job vert). S'il n'en a qu'une partie, il échoue.
@@ -542,7 +568,7 @@ Tant que l'environnement GitHub `vps-sandbox` n'a aucun secret, le job est ignor
    | `VPS_HOST` | `<hote>` (nom MagicDNS complet) |
    | `VPS_SSH_KEY` | clé privée de l'étape 3 |
    | `VPS_KNOWN_HOSTS` | ligne de l'étape 4 |
-6. **Premier déploiement** : relancer le job `deploy` du dernier run de `main` (ou fusionner un petit commit). Puis `https://<hote>:8443/health` → 200, et sur le VPS `grep EBAY_CORE_TAG /opt/ebay-core/.env` = SHA du commit.
+6. **Premier déploiement** : relancer le job `deploy` du dernier run de `main` (ou fusionner un petit commit). Puis `https://<hote>:8443/health` → 200, et sur le VPS `grep EBAY_CORE_TAG /opt/ebay-core/.env` = `<sha du commit>@<digest du résumé de publish>`.
 
 #### Rotation des secrets
 
@@ -557,4 +583,4 @@ Une seule de ces actions suffit :
 - **Couper l'accès réseau** : retirer la règle `tag:ci-deploy` de la politique du tailnet, ou révoquer le client OAuth.
 - **Bloquer le job** : dans l'environnement `vps-sandbox`, ajouter un relecteur obligatoire (chaque déploiement attend une approbation), ou supprimer ses secrets (job ignoré).
 
-Ensuite, déployer à la main une version connue : `./deploy.sh <sha>`.
+Ensuite, déployer à la main une version connue : `./deploy.sh <sha> <digest>`.

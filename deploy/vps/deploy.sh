@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Deploys the image of one commit on both instances (sandbox, and production once .env.production exists):
-# backup, pull, up, /health of each, prune; both back to the previous version if any of it fails.
-#   /opt/ebay-core/deploy.sh <40-hex commit sha>      # by hand on the VPS
-# Forced command of the CI deploy key (OPERATIONS.md, "Déploiement automatique"): the SHA then comes from
-# SSH_ORIGINAL_COMMAND and anything else is refused. The version in place is the EBAY_CORE_TAG line of .env
-# (none: main, and then no rollback). Never prints the content of the env files.
+# Deploys the image of one commit, by digest, on both instances (sandbox, and production once .env.production
+# exists): backup, pull, up, running digest and /health of each, prune; both back to the previous version if
+# any of it fails.
+#   /opt/ebay-core/deploy.sh <40-hex commit sha> sha256:<64-hex digest>      # by hand on the VPS
+# Forced command of the CI deploy key (OPERATIONS.md, "Déploiement automatique"): "<sha> <digest>" then comes
+# from SSH_ORIGINAL_COMMAND and anything else is refused. The version in place is the EBAY_CORE_TAG line of
+# .env, <sha>@<digest> (none: main, and then no rollback). Never prints the content of the env files.
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")"
@@ -14,15 +15,21 @@ WAIT_TIMEOUT=180
 IMAGE_LABEL=org.opencontainers.image.source=https://github.com/RomainDesson/ebay-core
 
 if [ -n "${SSH_ORIGINAL_COMMAND+set}" ]; then
-  sha="$SSH_ORIGINAL_COMMAND"
+  input="$SSH_ORIGINAL_COMMAND"
+elif [ "$#" -eq 2 ]; then
+  input="$1 $2"
 else
-  sha="${1-}"
+  input=""
 fi
-# Strict: 40 lowercase hex characters and nothing else (never echoed back).
-if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
-  echo "refused: expected a 40-character lowercase hex commit sha" >&2
+# Strict: "<40 lowercase hex> sha256:<64 lowercase hex>", one space, nothing else (never echoed back).
+if ! [[ "$input" =~ ^([0-9a-f]{40})\ (sha256:[0-9a-f]{64})$ ]]; then
+  echo "refused: expected <40-hex commit sha> sha256:<64-hex digest>" >&2
   exit 2
 fi
+sha="${BASH_REMATCH[1]}"
+digest="${BASH_REMATCH[2]}"
+# Docker pulls and runs by digest; the sha is a readable label only.
+version="$sha@$digest"
 
 # One deploy at a time (CI or by hand): a second one fails at once, without touching anything.
 exec 9>.deploy.lock
@@ -33,9 +40,11 @@ fi
 
 # Production joins once its env file exists; until then the sandbox is deployed alone.
 profile=()
+services=(app-sandbox)
 health_urls=(http://127.0.0.1:3000/health)
 if [ -f .env.production ]; then
   profile=(--profile production)
+  services+=(app-production)
   health_urls+=(http://127.0.0.1:3001/health)
 else
   echo "production not configured (.env.production missing): sandbox only"
@@ -53,15 +62,28 @@ cp -p "$TAG_FILE" "$saved"
 trap 'rm -f "$saved" "$TAG_FILE.next"' EXIT
 
 ./backup.sh
-EBAY_CORE_TAG="$sha" compose pull -q
+EBAY_CORE_TAG="$version" compose pull -q
 
 # Pins the new version in .env (same mode), so that a later `up` keeps it.
-awk -v line="EBAY_CORE_TAG=$sha" '
+awk -v line="EBAY_CORE_TAG=$version" '
   /^EBAY_CORE_TAG=/ { if (!done) print line; done = 1; next }
   { print }
   END { if (!done) print line }
 ' "$TAG_FILE" >"$TAG_FILE.next"
 mv "$TAG_FILE.next" "$TAG_FILE"
+
+# Each app container must run an image recorded under the expected digest.
+runs_digest() {
+  local service container image
+  for service in "${services[@]}"; do
+    if ! container="$(compose ps -q "$service")" ||
+      ! image="$(docker inspect --format '{{.Image}}' "$container")" ||
+      ! docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$image" | grep "@$digest\$" >/dev/null; then
+      echo "digest check failed: $service does not run $digest" >&2
+      return 1
+    fi
+  done
+}
 
 healthy() {
   local url
@@ -70,18 +92,18 @@ healthy() {
   done
 }
 
-if up "$sha" && healthy; then
+if up "$version" && runs_digest && healthy; then
   docker image prune -af --filter "label=$IMAGE_LABEL" >/dev/null || echo "warning: image prune failed" >&2
-  echo "deploy ok: $sha"
+  echo "deploy ok: $version"
   exit 0
 fi
 
 cp -p "$saved" "$TAG_FILE"
 if [ -z "$previous" ]; then
-  echo "deploy failed: $sha; no previous version pinned in $TAG_FILE, nothing restarted (deploy a known sha by hand)" >&2
+  echo "deploy failed: $version; no previous version pinned in $TAG_FILE, nothing restarted (deploy a known version by hand)" >&2
   exit 1
 fi
-echo "deploy failed: $sha, rolling back to $previous" >&2
+echo "deploy failed: $version, rolling back to $previous" >&2
 if up "$previous"; then
   echo "rolled back to $previous" >&2
 else
