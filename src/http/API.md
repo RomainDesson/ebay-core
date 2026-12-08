@@ -21,14 +21,15 @@ Dans les exemples, toutes les valeurs sont fictives : `https://gateway.example` 
 
 ## Accès réseau
 
-La gateway n'est pas exposée sur Internet. Deux façons de la joindre :
+L'instance de production est joignable depuis Internet ; la sandbox ne l'est pas. Façons de la joindre :
 
-| Où tourne le client                                         | Adresse                                   | Remarque                                                                        |
-| ----------------------------------------------------------- | ----------------------------------------- | ------------------------------------------------------------------------------- |
-| Machine du tailnet Tailscale                                | `https://<machine>.<tailnet>.ts.net:8443` | HTTPS fourni par Tailscale. Le client doit être un appareil autorisé du tailnet |
-| Conteneur à côté de la gateway (même réseau Docker Compose) | `http://app:3000`                         | `app` = nom du service dans le compose. Trafic interne, jamais publié           |
+| Où tourne le client                                         | Adresse                                    | Remarque                                                                                                                               |
+| ----------------------------------------------------------- | ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
+| Internet ou tailnet (production seulement)                  | `https://<machine>.<tailnet>.ts.net:10000` | HTTPS fourni par Tailscale (Funnel). Appeler depuis un serveur, jamais depuis un navigateur : la clé ne doit pas arriver dans une page |
+| Machine du tailnet Tailscale (sandbox)                      | `https://<machine>.<tailnet>.ts.net:8443`  | HTTPS fourni par Tailscale. Le client doit être un appareil autorisé du tailnet                                                        |
+| Conteneur à côté de la gateway (même réseau Docker Compose) | `http://app:3000`                          | `app` = nom du service dans le compose. Trafic interne, jamais publié                                                                  |
 
-Seul le callback OAuth (`GET /auth/ebay/callback`) est public, sur le port 443 : il est ouvert par le navigateur du vendeur, pas par le client. Le reste de l'API n'est pas joignable depuis Internet.
+Sandbox : seul le callback OAuth (`GET /auth/ebay/callback`) est public, sur le port 443 ; il est ouvert par le navigateur du vendeur, pas par le client. Le reste de l'API sandbox n'est pas joignable depuis Internet. Production : toute l'API est publique sur le port 10000, protégée par la clé (voir « Authentification ») et les limites de débit.
 
 ## Authentification
 
