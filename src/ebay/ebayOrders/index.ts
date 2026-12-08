@@ -1,4 +1,4 @@
-import type { Amount, Order, OrderDetails, ShipTo } from '../../contract';
+import type { Address, Amount, Order, OrderDetails, ShipTo } from '../../contract';
 import { AppError } from '../../errors';
 import { decimalAmount, type EbayApiClient, invalidResponse, required } from '../ebayApi';
 import { ebayStatusOf } from '../ebayErrors';
@@ -25,6 +25,15 @@ interface EbayAmount {
   currency?: string;
 }
 
+interface EbayAddress {
+  addressLine1?: string;
+  addressLine2?: string;
+  city?: string;
+  postalCode?: string;
+  stateOrProvince?: string;
+  countryCode?: string;
+}
+
 interface EbayOrder {
   orderId?: string;
   /** The seller's eBay user id, i.e. its username. */
@@ -32,8 +41,17 @@ interface EbayOrder {
   creationDate?: string;
   orderFulfillmentStatus?: string;
   cancelStatus?: { cancelState?: string };
-  buyer?: { username?: string };
-  pricingSummary?: { total?: EbayAmount };
+  buyer?: {
+    username?: string;
+    buyerRegistrationAddress?: {
+      fullName?: string;
+      /** eBay relay address, not the buyer's real one. */
+      email?: string;
+      contactAddress?: EbayAddress;
+    };
+  };
+  pricingSummary?: { total?: EbayAmount; deliveryCost?: EbayAmount };
+  paymentSummary?: { payments?: { paymentDate?: string }[] };
   lineItems?: {
     lineItemId?: string;
     /** NOT_STARTED, IN_PROGRESS or FULFILLED. */
@@ -43,23 +61,20 @@ interface EbayOrder {
     sku?: string;
     quantity?: number;
     lineItemCost?: EbayAmount;
+    deliveryCost?: { shippingCost?: EbayAmount };
+    ebayCollectAndRemitTaxes?: {
+      taxType?: string;
+      amount?: EbayAmount;
+      collectionMethod?: string;
+    }[];
   }[];
 }
 
 interface EbayOrderDetails extends EbayOrder {
   fulfillmentStartInstructions?: {
     shippingStep?: {
-      shipTo?: {
-        fullName?: string;
-        contactAddress?: {
-          addressLine1?: string;
-          addressLine2?: string;
-          city?: string;
-          postalCode?: string;
-          stateOrProvince?: string;
-          countryCode?: string;
-        };
-      };
+      shipTo?: { fullName?: string; contactAddress?: EbayAddress };
+      shippingServiceCode?: string;
     };
   }[];
 }
@@ -89,11 +104,17 @@ const amountOf = (amount: EbayAmount | undefined, what: string): Amount => ({
   currency: required(amount?.currency, `${what} currency`),
 });
 
-const dateOf = (value: string | undefined): string => {
-  const date = new Date(required(value, 'creation date'));
-  if (Number.isNaN(date.getTime())) throw invalidResponse('order creation date invalid');
+const optionalAmountOf = (amount: EbayAmount | undefined, what: string): Amount | null =>
+  amount === undefined ? null : amountOf(amount, what);
+
+const dateOf = (value: string | undefined, what: string): string => {
+  const date = new Date(required(value, what));
+  if (Number.isNaN(date.getTime())) throw invalidResponse(`order ${what} invalid`);
   return date.toISOString();
 };
+
+const optionalDateOf = (value: string | undefined, what: string): string | null =>
+  value === undefined ? null : dateOf(value, what);
 
 const quantityOf = (value: number | undefined): number => {
   if (!Number.isInteger(value)) throw invalidResponse('order quantity invalid');
@@ -116,7 +137,7 @@ const lineItemsOf = (order: EbayOrder): NonNullable<EbayOrder['lineItems']> => {
 /** Missing required fields reject the whole answer: an Order never holds placeholders. */
 const toOrder = (order: EbayOrder): Order => ({
   id: required(order.orderId, 'id'),
-  createdAt: dateOf(order.creationDate),
+  createdAt: dateOf(order.creationDate, 'creation date'),
   status: statusOf(order),
   buyer: { username: required(order.buyer?.username, 'buyer username') },
   total: amountOf(order.pricingSummary?.total, 'total'),
@@ -163,26 +184,75 @@ export async function fetchOrders(
 
 const orderNotFound = () => new AppError('NOT_FOUND', 'Order not found');
 
+const addressOf = (address: EbayAddress): Address => ({
+  addressLine1: address.addressLine1 ?? null,
+  addressLine2: address.addressLine2 ?? null,
+  city: address.city ?? null,
+  postalCode: address.postalCode ?? null,
+  stateOrProvince: address.stateOrProvince ?? null,
+  countryCode: address.countryCode ?? null,
+});
+
 // Whitelist: phone and email of the shipTo block are never read.
 const shipToOf = (order: EbayOrderDetails): ShipTo | null => {
   const shipTo = order.fulfillmentStartInstructions?.[0]?.shippingStep?.shipTo;
   if (!shipTo) return null;
-  const address = shipTo.contactAddress;
+  return { fullName: shipTo.fullName ?? null, ...addressOf(shipTo.contactAddress ?? {}) };
+};
+
+// Whitelist: the phone and company name of the registration address are never read.
+const buyerOf = (order: EbayOrderDetails): OrderDetails['buyer'] => {
+  const registration = order.buyer?.buyerRegistrationAddress;
+  const address = registration?.contactAddress;
   return {
-    fullName: shipTo.fullName ?? null,
-    addressLine1: address?.addressLine1 ?? null,
-    addressLine2: address?.addressLine2 ?? null,
-    city: address?.city ?? null,
-    postalCode: address?.postalCode ?? null,
-    stateOrProvince: address?.stateOrProvince ?? null,
-    countryCode: address?.countryCode ?? null,
+    username: required(order.buyer?.username, 'buyer username'),
+    email: registration?.email ?? null,
+    fullName: registration?.fullName ?? null,
+    address: address ? addressOf(address) : null,
   };
 };
 
+const itemsOf = (order: EbayOrderDetails, items: Order['items']): OrderDetails['items'] =>
+  lineItemsOf(order).map((line, index) => ({
+    ...items[index],
+    deliveryCost: optionalAmountOf(line.deliveryCost?.shippingCost, 'line delivery cost'),
+    ebayCollectedTaxes: (line.ebayCollectAndRemitTaxes ?? []).map((tax) => ({
+      type: required(tax.taxType, 'tax type'),
+      amount: amountOf(tax.amount, 'tax'),
+      method: tax.collectionMethod ?? null,
+    })),
+  }));
+
+const paidAtOf = (order: EbayOrderDetails): string | null =>
+  optionalDateOf(
+    order.paymentSummary?.payments?.find((payment) => payment.paymentDate !== undefined)
+      ?.paymentDate,
+    'payment date',
+  );
+
 /**
- * One order of the seller named `sellerUsername` (Sell Fulfillment getOrder). Unknown (eBay 404:
- * this call targets the order's own URL, so a 404 is about that order) or another seller's: both
- * are NOT_FOUND, without any order data.
+ * Date of the latest shipment (Fulfillment getShippingFulfillments): getOrder has none. Skipped
+ * for an order not shipped at all.
+ */
+const shippedAtOf = async (
+  client: EbayApiClient,
+  order: EbayOrderDetails,
+  orderId: string,
+): Promise<string | null> => {
+  if (order.orderFulfillmentStatus === 'NOT_STARTED') return null;
+  const data: { fulfillments?: { shippedDate?: string }[] } =
+    await client.sell.fulfillment.getShippingFulfillments(orderId);
+  const dates = (data.fulfillments ?? [])
+    .filter((fulfillment) => fulfillment.shippedDate !== undefined)
+    .map((fulfillment) => dateOf(fulfillment.shippedDate, 'shipped date'));
+  // ISO 8601 UTC strings of the same format sort as dates.
+  return dates.sort().at(-1) ?? null;
+};
+
+/**
+ * One order of the seller named `sellerUsername` (Sell Fulfillment getOrder), with its billing
+ * data. Unknown (eBay 404: this call targets the order's own URL, so a 404 is about that order)
+ * or another seller's: both are NOT_FOUND, without any order data.
  */
 export async function fetchOrder(
   client: EbayApiClient,
@@ -190,7 +260,18 @@ export async function fetchOrder(
   sellerUsername: () => Promise<string>,
 ): Promise<OrderDetails> {
   const data = await readOrder(client, orderId, sellerUsername);
-  return { ...toOrder(data), shipTo: shipToOf(data) };
+  const order = toOrder(data);
+  return {
+    ...order,
+    buyer: buyerOf(data),
+    items: itemsOf(data, order.items),
+    shipTo: shipToOf(data),
+    deliveryCost: optionalAmountOf(data.pricingSummary?.deliveryCost, 'delivery cost'),
+    paidAt: paidAtOf(data),
+    shippedAt: await shippedAtOf(client, data, orderId),
+    shippingService:
+      data.fulfillmentStartInstructions?.[0]?.shippingStep?.shippingServiceCode ?? null,
+  };
 }
 
 /** Raw order of the seller; NOT_FOUND when unknown or another seller's. */

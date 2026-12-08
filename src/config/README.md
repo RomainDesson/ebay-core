@@ -32,6 +32,6 @@ Qui l'importe : `index.ts` (valeurs). `http/` et `ebay/` n'en prennent que des t
   - `TRUST_PROXY=true` est refusé (tout client pourrait usurper `X-Forwarded-For`). Donner un nombre de proxys ou une liste d'adresses.
   - `CORS_ORIGINS` refuse `*`. Vide = CORS fermé.
   - `DEBUG` qui active un namespace d'`ebay-api` (`ebay:*`, `e*`, `*`…, même syntaxe que la lib `debug`, exclusions `-` comprises) : refusé si `EBAY_SANDBOX=false`, simple avertissement en sandbox. Ces logs contiennent le détail des requêtes eBay.
-  - `GATEWAY_API_KEY` et `OAUTH_STATE_SECRET` : au moins 32 caractères. `TOKEN_ENCRYPTION_KEY` : base64 de 32 octets exactement.
+  - `GATEWAY_API_KEY` et `OAUTH_STATE_SECRET` : au moins 32 caractères. `GATEWAY_READONLY_API_KEY` (facultative ; absente ou vide = pas de clé en lecture seule) : au moins 32 caractères et différente de `GATEWAY_API_KEY`. `TOKEN_ENCRYPTION_KEY` : base64 de 32 octets exactement.
 - **Une nouvelle variable** : l'ajouter au schéma, à `.env.example` et à [OPERATIONS.md](../../OPERATIONS.md).
 - `config/` ne doit pas grossir de logique métier : il valide et découpe, rien d'autre.

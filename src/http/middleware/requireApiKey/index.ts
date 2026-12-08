@@ -10,8 +10,12 @@ export interface PublicRoute {
 
 export interface RequireApiKeyOptions {
   apiKey: string;
+  /** Optional second key that opens GET and HEAD only. */
+  readOnlyApiKey?: string;
   publicRoutes: readonly PublicRoute[];
 }
+
+const READ_METHODS = new Set(['GET', 'HEAD']);
 
 const BEARER = /^Bearer +(\S+)$/i;
 
@@ -23,8 +27,13 @@ const digest = (value: string): Buffer => createHash('sha256').update(value).dig
  * Never logs the received or expected key. Must be mounted before the routes and the
  * errorHandler.
  */
-export function requireApiKey({ apiKey, publicRoutes }: RequireApiKeyOptions): RequestHandler {
+export function requireApiKey({
+  apiKey,
+  readOnlyApiKey,
+  publicRoutes,
+}: RequireApiKeyOptions): RequestHandler {
   const expected = digest(apiKey);
+  const expectedReadOnly = readOnlyApiKey === undefined ? undefined : digest(readOnlyApiKey);
 
   return (req, res, next) => {
     const isPublic = publicRoutes.some(
@@ -36,9 +45,19 @@ export function requireApiKey({ apiKey, publicRoutes }: RequireApiKeyOptions): R
     }
 
     const token = BEARER.exec(req.get('authorization') ?? '')?.[1];
-    if (token !== undefined && timingSafeEqual(digest(token), expected)) {
-      // Rate limiting counts by fingerprint, never by the raw key.
-      res.locals.apiKeyFingerprint = digest(token).toString('hex').slice(0, 16);
+    const received = token === undefined ? undefined : digest(token);
+    const isMain = received !== undefined && timingSafeEqual(received, expected);
+    const isReadOnly =
+      received !== undefined &&
+      expectedReadOnly !== undefined &&
+      timingSafeEqual(received, expectedReadOnly);
+    if (received !== undefined && (isMain || isReadOnly)) {
+      // Rate limiting counts by fingerprint, never by the raw key: one counter per key.
+      res.locals.apiKeyFingerprint = received.toString('hex').slice(0, 16);
+      if (isReadOnly && !READ_METHODS.has(req.method)) {
+        next(new AppError('API_KEY_READ_ONLY', 'This API key is read-only: GET and HEAD only'));
+        return;
+      }
       next();
       return;
     }

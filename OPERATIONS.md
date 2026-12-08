@@ -49,15 +49,16 @@ Chaque changement demande un redémarrage de l'application.
 | Secret | Effet | Procédure |
 |---|---|---|
 | `GATEWAY_API_KEY` | Les clients ayant l'ancienne clé reçoivent 401 | Générer (`openssl rand -base64 32`), changer la variable, redémarrer, donner la nouvelle clé aux clients |
+| `GATEWAY_READONLY_API_KEY` | Les clients ayant l'ancienne clé en lecture seule reçoivent 401 ; la clé principale n'est pas touchée | Générer (`openssl rand -base64 32`, différente de `GATEWAY_API_KEY`), changer la variable, redémarrer, donner la nouvelle clé au client en lecture seule (ex. variable d'environnement de l'app de facturation sur Vercel). La retirer (variable vide ou absente) coupe tout accès en lecture seule |
 | `OAUTH_STATE_SECRET` | Les connexions eBay en cours (ouvertes depuis moins de 15 min) échouent ; les comptes connectés ne sont pas touchés | Changer, redémarrer, relancer les connexions en cours |
 | `TOKEN_ENCRYPTION_KEY` | Tous les refresh tokens deviennent illisibles : chaque compte répond `EBAY_AUTH_REQUIRED` | Changer, redémarrer, puis reconnecter **chaque compte** (`POST /accounts/:id/reauth`). Les anciennes sauvegardes ne se déchiffrent qu'avec l'ancienne clé : la conserver tant qu'elles servent |
 | `EBAY_CERT_ID` (et App ID, Dev ID) | Les appels eBay échouent tant que la variable n'est pas à jour ; les tokens des comptes restent valables s'il s'agit de la même application | Régénérer le keyset sur le portail développeur eBay, changer la variable, redémarrer |
 
-Rotation suite à une fuite : changer d'abord `GATEWAY_API_KEY`, puis les autres selon ce qui a fuité ; si une base ou une sauvegarde a fuité avec la clé de chiffrement, changer aussi `TOKEN_ENCRYPTION_KEY` et révoquer les consentements côté eBay.
+Rotation suite à une fuite : changer d'abord la clé qui a fuité (`GATEWAY_API_KEY` ou `GATEWAY_READONLY_API_KEY`), puis les autres selon ce qui a fuité ; si une base ou une sauvegarde a fuité avec la clé de chiffrement, changer aussi `TOKEN_ENCRYPTION_KEY` et révoquer les consentements côté eBay.
 
 ## Variables obligatoires
 
-`EBAY_SANDBOX`, `EBAY_APP_ID`, `EBAY_CERT_ID`, `EBAY_DEV_ID`, `EBAY_RUNAME`, `GATEWAY_API_KEY` (32 caractères minimum), `DATABASE_URL`, `TOKEN_ENCRYPTION_KEY` (32 octets en base64), `OAUTH_STATE_SECRET` (32 caractères minimum). Une variable manquante ou invalide arrête le démarrage avec la liste des problèmes. Optionnelles : `PORT`, `EBAY_MARKETPLACE_ID`, `TRUST_PROXY`, `LOG_LEVEL`, `RATE_LIMIT_*`, `CORS_ORIGINS`.
+`EBAY_SANDBOX`, `EBAY_APP_ID`, `EBAY_CERT_ID`, `EBAY_DEV_ID`, `EBAY_RUNAME`, `GATEWAY_API_KEY` (32 caractères minimum), `DATABASE_URL`, `TOKEN_ENCRYPTION_KEY` (32 octets en base64), `OAUTH_STATE_SECRET` (32 caractères minimum). Une variable manquante ou invalide arrête le démarrage avec la liste des problèmes. Optionnelles : `PORT`, `EBAY_MARKETPLACE_ID`, `TRUST_PROXY`, `LOG_LEVEL`, `RATE_LIMIT_*`, `CORS_ORIGINS`, `GATEWAY_READONLY_API_KEY` (clé en lecture seule : 32 caractères minimum, différente de `GATEWAY_API_KEY`, n'ouvre que `GET` et `HEAD` ; générer avec `openssl rand -base64 32`).
 
 ## Healthcheck
 
@@ -99,10 +100,19 @@ Tant que `.env.production` n'existe pas, la production est ignorée : `deploy.sh
 |---|---|---|---|
 | 443 | `tailscale funnel` | sandbox : `/auth/ebay/callback` seulement (le reste : 404 de Tailscale) | Internet (retour d'eBay) |
 | 8443 | `tailscale serve` | sandbox : toute l'API | le tailnet seulement |
-| 10000 | `tailscale funnel` | production : `/auth/ebay/callback` seulement | Internet (retour d'eBay) |
-| 9443 | `tailscale serve` | production : toute l'API | le tailnet seulement |
+| 10000 | `tailscale funnel` | production : toute l'API (`/`), callback compris | Internet (app de facturation, retour d'eBay) et le tailnet |
 
-Funnel s'active **par port**, pas par chemin : tout chemin monté sur un port en Funnel (443, 10000) devient public. N'y monter que le callback ; les API vont sur 8443 et 9443. Funnel n'accepte que les ports 443, 8443 et 10000 : l'API de production, sur 9443, ne peut pas être rendue publique par erreur. Les deux gateways écoutent sur `127.0.0.1:3000` et `127.0.0.1:3001` (jamais publiées sur l'IP du serveur) ; Postgres n'est pas publié. `tailscaled` est le seul proxy : il remplace `X-Forwarded-For` par l'IP du client, d'où `TRUST_PROXY=1` (fixé dans le compose). Pas de port 80 : HTTP est fermé. Le certificat est celui de Tailscale (Let's Encrypt) : le nom de la machine figure dans les journaux publics de certificats.
+Funnel s'active **par port**, pas par chemin : tout chemin monté sur un port en Funnel devient public. Règles :
+
+- **La sandbox ne s'expose jamais au-delà de son callback** : sur 443, seul `/auth/ebay/callback` ; jamais `/` monté sur 443 ; son API reste en `serve` sur 8443.
+- **Jamais de Funnel sur 8443** : l'API sandbox deviendrait publique. Funnel n'accepte que 443, 8443 et 10000 : 10000 est réservé à la production.
+- **Jamais `--ssh`** (ni `tailscale up --ssh`, ni `tailscale set --ssh`) : l'accès au serveur reste le SSH classique (`deploy`, clé).
+- **Production publique, protégée par les clés** : toute l'API sur 10000 (décision 22 de [DECISIONS.md](DECISIONS.md)). Toute route y exige une clé (`GATEWAY_API_KEY` ou `GATEWAY_READONLY_API_KEY`, celle-ci en `GET`/`HEAD` seulement), sauf `/health` et le callback. Les refus de clé sont limités par IP (`RATE_LIMIT_PUBLIC_MAX`), les requêtes authentifiées par clé (`RATE_LIMIT_MAX`, un compteur par clé). L'ancien `serve` 9443 est retiré : les machines du tailnet passent aussi par 10000, une seule porte à surveiller.
+- **Le client tiers appelle depuis son serveur** (fonctions Vercel), jamais depuis un navigateur : la clé ne doit pas arriver dans une page. `CORS_ORIGINS` reste vide en production.
+
+Avant l'ouverture (« Ouvrir l'API de production sur Internet »), 10000 ne montait que le callback et l'API de production était en `serve` sur 9443, tailnet seulement.
+
+Les deux gateways écoutent sur `127.0.0.1:3000` et `127.0.0.1:3001` (jamais publiées sur l'IP du serveur) ; Postgres n'est pas publié. `tailscaled` est le seul proxy, en `serve` comme en Funnel : il remplace `X-Forwarded-For` par l'IP du client, d'où `TRUST_PROXY=1` (fixé dans le compose pour les deux instances). Avec 1, Express prend la valeur la plus à droite de `X-Forwarded-For`, celle écrite par `tailscaled` : un client ne peut pas choisir l'IP comptée par la limite de débit, même s'il envoie son propre en-tête. Ne jamais passer à `true` (refusé au démarrage) ni à 2. Pas de port 80 : HTTP est fermé. Le certificat est celui de Tailscale (Let's Encrypt) : le nom de la machine figure dans les journaux publics de certificats.
 
 ### Image
 
@@ -365,18 +375,80 @@ Prérequis : la migration ci-dessus est faite, les clés d'application eBay de *
    sudo tailscale funnel --bg --https=10000 --set-path /auth/ebay/callback http://127.0.0.1:3001/auth/ebay/callback
    tailscale funnel status
    ```
-   **Jamais de `funnel` sur 8443 ni sur 9443, jamais de `/` monté sur un port en Funnel, jamais `--ssh`.** `tailscale funnel status` doit montrer : 443 et 10000 en Funnel avec le seul chemin `/auth/ebay/callback` chacun, 8443 et 9443 en tailnet seulement.
+   **Jamais de `funnel` sur 8443 ni sur 9443, jamais de `/` monté sur 443, jamais `--ssh`.** `tailscale funnel status` doit montrer : 443 et 10000 en Funnel avec le seul chemin `/auth/ebay/callback` chacun, 8443 et 9443 en tailnet seulement.
 
    Contrôles, depuis Internet (téléphone en 4G) : `https://<hote>:10000/auth/ebay/callback` répond la page d'erreur de la gateway ; `https://<hote>:10000/health` et `https://<hote>:10000/` répondent 404 (Tailscale) ; `https://<hote>:9443/health` ne répond pas. `TRUST_PROXY=1` : même contrôle qu'à l'étape 9 de l'installation, sur `:10000` (Internet) puis `:9443` (tailnet). Depuis le tailnet, le test de fumée en lecture seule :
    ```bash
    SMOKE_URL=https://<hote>:9443 SMOKE_API_KEY=<clé de production> npm run test:smoke
    ```
    Le RuName (étape 2) pointe déjà sur ce callback : vérifier seulement, dans le portail eBay, que son URL d'acceptation est exactement `https://<hote>:10000/auth/ebay/callback`.
+
+   Réinstallation après l'ouverture de l'API (VPS neuf, « Restaurer sur un VPS neuf ») : remettre directement l'état final. À la place des deux commandes ci-dessus, `sudo tailscale funnel --bg --https=10000 http://127.0.0.1:3001` (pas de `serve` 9443), avec `GATEWAY_READONLY_API_KEY` dans `.env.production` (reprise du gestionnaire de mots de passe), puis les contrôles des étapes 3 à 5 de « Ouvrir l'API de production sur Internet ».
 5. **Avant de connecter un vrai compte** :
    - sauvegardes : `backup.sh` sauvegarde aussi `ebay_production` dès qu'elle existe (`./backup.sh` doit afficher une ligne `backup ok: ebay_production-…`), et la copie hors serveur doit marcher (« Copie hors serveur », étape 4) ;
    - nettoyage de la migration fait (« Migration vers deux instances », étape 10) : `ebay_core_before_95`, la copie `/opt/ebay-core.before-95` et `before-95.dump` contiennent d'anciens secrets et ne doivent pas rester à côté de vrais comptes.
 
-**Mettre la production en pause** : `docker compose --profile production stop app-production`, puis `mv .env.production .env.production.off` (les déploiements suivants l'ignorent), `sudo tailscale funnel --https=10000 off` et `sudo tailscale serve --https=9443 off`. Pour la reprendre : remettre le fichier et relancer `./deploy.sh <sha> <digest>`.
+**Mettre la production en pause** : `docker compose --profile production stop app-production`, puis `mv .env.production .env.production.off` (les déploiements suivants l'ignorent), `sudo tailscale funnel --https=10000 off` (API et callback). Pour la reprendre : remettre le fichier et relancer `./deploy.sh <sha> <digest>`.
+
+### Ouvrir l'API de production sur Internet (une fois)
+
+**Ne lancer cette procédure qu'une fois la release de la story `story/billing` déployée** : elle a besoin de la clé en lecture seule (`GATEWAY_READONLY_API_KEY`, #105). L'étape 2 le vérifie avant toute ouverture.
+
+But : l'app de facturation (Vercel, hors tailnet) lit l'API de production. Toute l'API de production passe en Funnel sur 10000 ; la sandbox ne change pas. Depuis `/opt/ebay-core`, commandes `sudo` lancées par Romain.
+
+1. **Clé en lecture seule**, générée sur le serveur, jamais affichée, différente de `GATEWAY_API_KEY` :
+   ```bash
+   cd /opt/ebay-core && umask 077
+   grep -q '^GATEWAY_READONLY_API_KEY=' .env.production || echo "GATEWAY_READONLY_API_KEY=$(openssl rand -base64 32)" >> .env.production
+   stat -c '%a %n' .env.production   # 600
+   docker compose --profile production up -d --force-recreate --wait app-production
+   curl -s 127.0.0.1:3001/health
+   ```
+   `--force-recreate` : un conteneur ne relit son fichier d'environnement qu'à sa création. La version reste celle de `EBAY_CORE_TAG` (`.env`). Copier la clé dans le gestionnaire de mots de passe (`nano .env.production`, sans l'afficher ailleurs), puis la mettre dans les variables d'environnement de l'app de facturation sur Vercel. Elle ne sert qu'à ce client : la clé principale ne quitte jamais le tailnet et le gestionnaire.
+2. **Vérifier la version, avant d'ouvrir** (encore par le tailnet, 9443) : une écriture avec la clé en lecture seule doit répondre `403 API_KEY_READ_ONLY`. Une ancienne version ignore la variable et répond 401 : dans ce cas, s'arrêter et déployer la release d'abord.
+   ```bash
+   read -rs RO_KEY   # coller la clé en lecture seule (rien ne s'affiche, rien dans l'historique)
+   curl -s -X POST -H "Authorization: Bearer $RO_KEY" -H 'Content-Type: application/json' -d '{"label":"ro-check"}' https://<hote>:9443/accounts
+   ```
+   Réponse attendue : `{"error":{"code":"API_KEY_READ_ONLY",…}}`. Rien n'est créé.
+3. **Ouvrir 10000 en entier, puis retirer le montage du seul callback et le `serve` 9443** :
+   ```bash
+   sudo tailscale funnel --bg --https=10000 http://127.0.0.1:3001
+   sudo tailscale funnel --https=10000 --set-path /auth/ebay/callback off
+   sudo tailscale serve --https=9443 off
+   tailscale funnel status
+   ```
+   Ordre voulu : `/` est monté avant le retrait du chemin du callback, qui reste donc servi sans coupure (le montage `/` le transmet tel quel à la gateway). **Jamais `--ssh`, jamais de Funnel sur 8443, rien de changé sur 443.** `tailscale funnel status` doit montrer exactement : 443 en Funnel avec le seul chemin `/auth/ebay/callback` (sandbox) ; 8443 en tailnet seulement (sandbox) ; 10000 en Funnel avec le seul chemin `/` vers `http://127.0.0.1:3001` ; plus de 9443. Toute autre ligne : revenir à l'état d'avant (« Refermer » ci-dessous) et comprendre avant de recommencer.
+4. **Contrôles depuis Internet** (machine hors tailnet : téléphone en 4G, ou poste avec Tailscale déconnecté). Chaque ligne donne le status attendu :
+   ```bash
+   H=https://<hote>:10000
+   curl -s $H/health                                                            # {"status":"ok"}
+   curl -s -o /dev/null -w '%{http_code}\n' $H/accounts                         # 401
+   read -rs RO_KEY                                                              # clé en lecture seule
+   curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $RO_KEY" $H/accounts   # 200
+   curl -s -X POST -H "Authorization: Bearer $RO_KEY" -H 'Content-Type: application/json' -d '{"label":"ro-check"}' $H/accounts   # 403 API_KEY_READ_ONLY
+   curl -s -o /dev/null -w '%{http_code}\n' -X DELETE -H "Authorization: Bearer $RO_KEY" $H/accounts/00000000-0000-4000-8000-000000000000   # 403
+   curl -s -m 5 https://<hote>:9443/health; echo $?                             # pas de réponse (code non nul)
+   curl -s -m 5 https://<hote>:8443/health; echo $?                             # pas de réponse : la sandbox reste fermée
+   curl -s -o /dev/null -w '%{http_code}\n' https://<hote>/accounts              # 404 de Tailscale : la sandbox ne sert que son callback
+   ```
+   Test de fumée distant, depuis la même machine hors tailnet (lecture seule : `/health`, 401 sans clé, 200 avec la clé) :
+   ```bash
+   read -rs SMOKE_API_KEY && export SMOKE_API_KEY   # clé en lecture seule
+   SMOKE_URL=https://<hote>:10000 npm run test:smoke
+   ```
+   Callback : `https://<hote>:10000/auth/ebay/callback` répond toujours la page d'erreur de la gateway (pas de `state`) ; le RuName de production ne change pas.
+5. **IP réelle derrière Funnel** (`TRUST_PROXY=1`) : depuis le téléphone (hors tailnet), appeler `https://<hote>:10000/accounts` sans clé plus de 20 fois (`RATE_LIMIT_PUBLIC_MAX`) jusqu'à recevoir 429. Puis, depuis le poste de dev (tailnet, autre IP), la même URL répond encore 401, pas 429 : la limite compte bien chaque client à part. Si les deux répondent 429, la gateway ne voit que l'IP de `tailscaled` : refermer (ci-dessous) et revoir `TRUST_PROXY`. La limite par clé (un compteur par clé) est couverte par les tests de la CI. Attendre 15 min (fenêtre de la limite) ensuite.
+6. **Débit de l'app de facturation** : chaque clé a droit à `RATE_LIMIT_MAX` requêtes par fenêtre (défaut : 100 par 15 min). Si l'app en fait plus, monter `RATE_LIMIT_MAX` dans `.env.production` (et recréer le conteneur comme à l'étape 1) plutôt que de lui donner la clé principale.
+
+**Refermer l'API au public** (fuite de clé, incident) : remonter le seul callback puis retirer `/`, et rouvrir l'API au tailnet si besoin.
+```bash
+sudo tailscale funnel --bg --https=10000 --set-path /auth/ebay/callback http://127.0.0.1:3001/auth/ebay/callback
+sudo tailscale funnel --https=10000 --set-path / off
+sudo tailscale serve --bg --https=9443 http://127.0.0.1:3001   # facultatif : l'API pour le tailnet seulement
+tailscale funnel status
+```
+Une clé qui a fuité se change aussi (« Rotation des secrets ») : la fermeture coupe l'accès, la rotation rend la clé inutile.
 
 ### Exploitation courante
 

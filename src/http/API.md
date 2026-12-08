@@ -21,14 +21,15 @@ Dans les exemples, toutes les valeurs sont fictives : `https://gateway.example` 
 
 ## Accès réseau
 
-La gateway n'est pas exposée sur Internet. Deux façons de la joindre :
+L'instance de production est joignable depuis Internet ; la sandbox ne l'est pas. Façons de la joindre :
 
-| Où tourne le client                                         | Adresse                                   | Remarque                                                                        |
-| ----------------------------------------------------------- | ----------------------------------------- | ------------------------------------------------------------------------------- |
-| Machine du tailnet Tailscale                                | `https://<machine>.<tailnet>.ts.net:8443` | HTTPS fourni par Tailscale. Le client doit être un appareil autorisé du tailnet |
-| Conteneur à côté de la gateway (même réseau Docker Compose) | `http://app:3000`                         | `app` = nom du service dans le compose. Trafic interne, jamais publié           |
+| Où tourne le client                                         | Adresse                                    | Remarque                                                                                                                               |
+| ----------------------------------------------------------- | ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
+| Internet ou tailnet (production seulement)                  | `https://<machine>.<tailnet>.ts.net:10000` | HTTPS fourni par Tailscale (Funnel). Appeler depuis un serveur, jamais depuis un navigateur : la clé ne doit pas arriver dans une page |
+| Machine du tailnet Tailscale (sandbox)                      | `https://<machine>.<tailnet>.ts.net:8443`  | HTTPS fourni par Tailscale. Le client doit être un appareil autorisé du tailnet                                                        |
+| Conteneur à côté de la gateway (même réseau Docker Compose) | `http://app:3000`                          | `app` = nom du service dans le compose. Trafic interne, jamais publié                                                                  |
 
-Seul le callback OAuth (`GET /auth/ebay/callback`) est public, sur le port 443 : il est ouvert par le navigateur du vendeur, pas par le client. Le reste de l'API n'est pas joignable depuis Internet.
+Sandbox : seul le callback OAuth (`GET /auth/ebay/callback`) est public, sur le port 443 ; il est ouvert par le navigateur du vendeur, pas par le client. Le reste de l'API sandbox n'est pas joignable depuis Internet. Production : toute l'API est publique sur le port 10000, protégée par la clé (voir « Authentification ») et les limites de débit.
 
 ## Authentification
 
@@ -44,6 +45,8 @@ Routes publiques (sans clé), et seulement celles-ci :
 | ----------------------------- | ---------------------------------------------------- |
 | `GET /health`, `HEAD /health` | Sonde de vie : `{"status":"ok"}`, aucune donnée      |
 | `GET /auth/ebay/callback`     | Retour d'eBay après connexion du vendeur (page HTML) |
+
+Une gateway peut aussi avoir une **clé en lecture seule** (`GATEWAY_READONLY_API_KEY`), donnée aux clients qui ne font que lire (ex. une app hébergée chez un tiers). Elle s'envoie de la même façon. Elle n'ouvre que `GET` et `HEAD` : toute autre méthode répond `403 API_KEY_READ_ONLY`, sans rien écrire. `POST /accounts` et toutes les écritures restent réservés à la clé principale.
 
 Clé absente, mal formée ou fausse : même réponse `401 UNAUTHORIZED`, avec l'en-tête `WWW-Authenticate: Bearer`. 401 ne sert qu'à la clé de la gateway : un problème d'autorisation eBay n'est jamais un 401 (voir `EBAY_AUTH_REQUIRED`).
 
@@ -80,10 +83,10 @@ Réponse :
 
 Deux limites, sur une fenêtre de 15 min (réglages par défaut de la gateway) :
 
-| Compteur    | Limite par défaut | S'applique à                                      |
-| ----------- | ----------------- | ------------------------------------------------- |
-| Par clé API | 100 requêtes      | toutes les requêtes authentifiées                 |
-| Par IP      | 20 requêtes       | routes publiques (sauf `/health`) et refus de clé |
+| Compteur    | Limite par défaut | S'applique à                                                                          |
+| ----------- | ----------------- | ------------------------------------------------------------------------------------- |
+| Par clé API | 100 requêtes      | toutes les requêtes authentifiées (un compteur par clé : principale et lecture seule) |
+| Par IP      | 20 requêtes       | routes publiques (sauf `/health`) et refus de clé                                     |
 
 Dépassement : `429 RATE_LIMITED`, avec `Retry-After` (secondes). Chaque réponse comptée porte aussi `RateLimit-Limit`, `RateLimit-Remaining` et `RateLimit-Reset` : le client peut ralentir avant d'atteindre la limite.
 
@@ -114,6 +117,7 @@ Seule exception : le callback OAuth répond par une page HTML (ouverte dans le n
 | Code                          | HTTP | Sens                                                                                                                                        | Que faire                                                                                        |
 | ----------------------------- | ---- | ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
 | `UNAUTHORIZED`                | 401  | Clé de la gateway absente ou fausse                                                                                                         | Corriger la clé. Ne pas relancer en boucle (compté par IP)                                       |
+| `API_KEY_READ_ONLY`           | 403  | Écriture (méthode autre que `GET` / `HEAD`) avec la clé en lecture seule. Rien n'a été écrit                                                | Utiliser la clé principale, ou ne pas faire cette écriture. Ne pas relancer                      |
 | `VALIDATION_ERROR`            | 400  | Entrée invalide (query, corps, `state` OAuth). Pour la query et le corps, `details.issues` : `[{ path, message }]`                          | Corriger la requête. Aucun appel eBay n'a eu lieu                                                |
 | `INVALID_JSON`                | 400  | Corps qui n'est pas du JSON                                                                                                                 | Corriger le corps                                                                                |
 | `BAD_REQUEST`                 | 400  | Autre requête mal formée (rejet du lecteur de corps)                                                                                        | Corriger la requête                                                                              |
@@ -586,6 +590,8 @@ Format d'une commande :
 | `items`     | tableau                                                | Lignes : `listingId`, `title`, `sku` (ou `null`), `quantity` (quantité achetée), `lineTotal` (prix de la ligne, quantité comprise) |
 | `shipTo`    | objet ou `null`                                        | **Détail seulement** : adresse de livraison                                                                                        |
 
+Le détail ajoute aussi les champs de facturation (voir plus bas).
+
 Une commande d'un autre vendeur répond `404 NOT_FOUND`, comme une commande inconnue.
 
 #### `GET /accounts/:id/orders` — commandes
@@ -629,7 +635,20 @@ curl -s "$GW/accounts/$ACCOUNT/orders?status=to_ship&since=2026-11-01T00:00:00Z"
 
 #### `GET /accounts/:id/orders/:orderId` — détail d'une commande
 
-Même format, plus `shipTo` (seule route qui expose nom et adresse de l'acheteur ; jamais téléphone ni e-mail).
+Même format, plus l'adresse de livraison et les champs utiles à une facture. Seule route qui expose le nom, l'e-mail et les adresses de l'acheteur ; jamais son téléphone. ebay-core ne stocke rien.
+
+| Champ                        | Type                                  | Sens                                                                                                                                                                                                               |
+| ---------------------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `shipTo`                     | objet ou `null`                       | Adresse de livraison                                                                                                                                                                                               |
+| `buyer.email`                | chaîne ou `null`                      | Adresse **relais** fournie par eBay, pas la vraie. eBay ne l'envoie plus 14 jours après la commande                                                                                                                |
+| `buyer.fullName`             | chaîne ou `null`                      | Nom de l'acheteur                                                                                                                                                                                                  |
+| `buyer.address`              | objet ou `null`                       | Adresse d'inscription eBay de l'acheteur (pas celle de son moyen de paiement), mêmes champs que `shipTo` sans `fullName`. Son `countryCode` est le pays de l'acheteur ; le pays de livraison est celui de `shipTo` |
+| `deliveryCost`               | `{ amount, currency }` ou `null`      | Frais de port de la commande, avant remise                                                                                                                                                                         |
+| `paidAt`                     | date ISO UTC ou `null`                | Date du paiement ; `null` tant que la commande n'est pas payée                                                                                                                                                     |
+| `shippedAt`                  | date ISO UTC ou `null`                | Date de la dernière expédition ; `null` si rien n'est expédié                                                                                                                                                      |
+| `shippingService`            | chaîne ou `null`                      | Service d'expédition choisi (`shippingServiceCode` d'eBay)                                                                                                                                                         |
+| `items[].deliveryCost`       | `{ amount, currency }` ou `null`      | Frais de port de la ligne                                                                                                                                                                                          |
+| `items[].ebayCollectedTaxes` | tableau de `{ type, amount, method }` | Taxes collectées et reversées par eBay (ex. `VAT`, méthode `NET`) ; `[]` sans taxe                                                                                                                                 |
 
 ```bash
 curl -s $GW/accounts/$ACCOUNT/orders/12-34567-89012 -H "$AUTH"
@@ -640,7 +659,19 @@ curl -s $GW/accounts/$ACCOUNT/orders/12-34567-89012 -H "$AUTH"
   "id": "12-34567-89012",
   "createdAt": "2026-11-30T09:15:00.000Z",
   "status": "TO_SHIP",
-  "buyer": { "username": "acheteur_exemple" },
+  "buyer": {
+    "username": "acheteur_exemple",
+    "email": "relais-exemple@members.ebay.fr",
+    "fullName": "Camille Exemple",
+    "address": {
+      "addressLine1": "1 rue de l'Exemple",
+      "addressLine2": null,
+      "city": "Exempleville",
+      "postalCode": "00000",
+      "stateOrProvince": null,
+      "countryCode": "FR"
+    }
+  },
   "total": { "amount": "44.80", "currency": "EUR" },
   "items": [
     {
@@ -648,9 +679,15 @@ curl -s $GW/accounts/$ACCOUNT/orders/12-34567-89012 -H "$AUTH"
       "title": "T-shirt coton bio",
       "sku": "TSHIRT-M-BLEU",
       "quantity": 2,
-      "lineTotal": { "amount": "39.80", "currency": "EUR" }
+      "lineTotal": { "amount": "39.80", "currency": "EUR" },
+      "deliveryCost": { "amount": "5.00", "currency": "EUR" },
+      "ebayCollectedTaxes": []
     }
   ],
+  "deliveryCost": { "amount": "5.00", "currency": "EUR" },
+  "paidAt": "2026-11-30T09:16:00.000Z",
+  "shippedAt": null,
+  "shippingService": "FR_ColiposteColissimo",
   "shipTo": {
     "fullName": "Camille Exemple",
     "addressLine1": "1 rue de l'Exemple",
@@ -663,7 +700,9 @@ curl -s $GW/accounts/$ACCOUNT/orders/12-34567-89012 -H "$AUTH"
 }
 ```
 
-Chaque champ de `shipTo` peut être `null` ; `shipTo` vaut `null` si eBay n'envoie aucune adresse.
+Chaque champ de `shipTo` et de `buyer.address` peut être `null` ; `shipTo` vaut `null` si eBay n'envoie aucune adresse. eBay cesse d'envoyer certaines données de l'acheteur : l'e-mail 14 jours après la commande, le nom et les lignes de rue de l'adresse (`addressLine1`, `addressLine2`) 90 jours après. Ces champs passent alors à `null`. Source : doc eBay Sell Fulfillment `getOrder`, types `ExtendedContact` (`buyer.buyerRegistrationAddress`, champs `email` et `fullName`) et `Address` (`addressLine1`, `addressLine2`).
+
+**Conséquence pour un client de facturation** : lire le détail de la commande peu après la vente, dans les 14 jours pour avoir l'e-mail, et garder de son côté ce dont la facture a besoin. ebay-core ne stocke rien et ne pourra pas les rendre plus tard.
 
 #### `POST /accounts/:id/orders/:orderId/shipping` — envoyer le suivi
 

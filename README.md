@@ -91,7 +91,7 @@ L'image de production (`Dockerfile`) se configure uniquement par variables d'env
 docker compose --env-file .env.production -f compose.example.yml up -d --build
 ```
 
-Une seule instance de l'application par environnement eBay : les limites de débit et le verrou de refresh sont en mémoire. Le VPS fait tourner deux instances, sandbox et production, chacune avec sa base et ses secrets ; l'image y est déployée par son digest et les sauvegardes sont copiées, chiffrées, sur une Storage Box. Déploiement, sauvegardes et rotation des secrets : [OPERATIONS.md](OPERATIONS.md).
+Une seule instance de l'application par environnement eBay : les limites de débit et le verrou de refresh sont en mémoire. Le VPS fait tourner deux instances, sandbox et production, chacune avec sa base et ses secrets ; l'image y est déployée par son digest et les sauvegardes sont copiées, chiffrées, sur une Storage Box. L'API de production est joignable depuis Internet (Funnel Tailscale), protégée par les clés de la gateway, dont une clé en lecture seule pour l'app de facturation ; la sandbox reste réservée au tailnet, hors de son callback OAuth. Déploiement, sauvegardes et rotation des secrets : [OPERATIONS.md](OPERATIONS.md).
 
 ## Commandes
 

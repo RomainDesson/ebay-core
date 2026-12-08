@@ -4,6 +4,7 @@ describe('HTTP_STATUS_BY_CODE', () => {
   it('should map every error code to its HTTP status', () => {
     expect(HTTP_STATUS_BY_CODE).toEqual({
       UNAUTHORIZED: 401,
+      API_KEY_READ_ONLY: 403,
       EBAY_AUTH_REQUIRED: 409,
       ACCOUNT_ALREADY_CONNECTED: 409,
       EBAY_ACCOUNT_MISMATCH: 409,
