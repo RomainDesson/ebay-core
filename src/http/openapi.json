@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "ebay-core",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "description": "Gateway for eBay seller accounts. Errors: { \"error\": { \"code\", \"message\", \"details\"? } }."
   },
   "security": [
@@ -374,6 +374,47 @@
                           "type": "string",
                           "enum": [
                             "UNAUTHORIZED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "description": "Depends on the code, e.g. validation issues"
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Error: API_KEY_READ_ONLY",
+            "x-error-codes": [
+              "API_KEY_READ_ONLY"
+            ],
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "API_KEY_READ_ONLY"
                           ]
                         },
                         "message": {
@@ -1266,6 +1307,47 @@
               }
             }
           },
+          "403": {
+            "description": "Error: API_KEY_READ_ONLY",
+            "x-error-codes": [
+              "API_KEY_READ_ONLY"
+            ],
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "API_KEY_READ_ONLY"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "description": "Depends on the code, e.g. validation issues"
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
           "404": {
             "description": "Error: NOT_FOUND",
             "x-error-codes": [
@@ -1557,6 +1639,47 @@
               }
             }
           },
+          "403": {
+            "description": "Error: API_KEY_READ_ONLY",
+            "x-error-codes": [
+              "API_KEY_READ_ONLY"
+            ],
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "API_KEY_READ_ONLY"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "description": "Depends on the code, e.g. validation issues"
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
           "404": {
             "description": "Error: NOT_FOUND",
             "x-error-codes": [
@@ -1738,6 +1861,47 @@
                           "type": "string",
                           "enum": [
                             "UNAUTHORIZED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "description": "Depends on the code, e.g. validation issues"
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Error: API_KEY_READ_ONLY",
+            "x-error-codes": [
+              "API_KEY_READ_ONLY"
+            ],
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "API_KEY_READ_ONLY"
                           ]
                         },
                         "message": {
@@ -3472,6 +3636,47 @@
               }
             }
           },
+          "403": {
+            "description": "Error: API_KEY_READ_ONLY",
+            "x-error-codes": [
+              "API_KEY_READ_ONLY"
+            ],
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "API_KEY_READ_ONLY"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "description": "Depends on the code, e.g. validation issues"
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
           "404": {
             "description": "Error: NOT_FOUND",
             "x-error-codes": [
@@ -4100,6 +4305,47 @@
               }
             }
           },
+          "403": {
+            "description": "Error: API_KEY_READ_ONLY",
+            "x-error-codes": [
+              "API_KEY_READ_ONLY"
+            ],
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "API_KEY_READ_ONLY"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "description": "Depends on the code, e.g. validation issues"
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
           "404": {
             "description": "Error: NOT_FOUND",
             "x-error-codes": [
@@ -4689,6 +4935,47 @@
                           "type": "string",
                           "enum": [
                             "UNAUTHORIZED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "description": "Depends on the code, e.g. validation issues"
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Error: API_KEY_READ_ONLY",
+            "x-error-codes": [
+              "API_KEY_READ_ONLY"
+            ],
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "API_KEY_READ_ONLY"
                           ]
                         },
                         "message": {
@@ -6255,6 +6542,47 @@
                           "type": "string",
                           "enum": [
                             "UNAUTHORIZED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "description": "Depends on the code, e.g. validation issues"
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Error: API_KEY_READ_ONLY",
+            "x-error-codes": [
+              "API_KEY_READ_ONLY"
+            ],
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "API_KEY_READ_ONLY"
                           ]
                         },
                         "message": {

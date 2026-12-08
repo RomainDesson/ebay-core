@@ -21,6 +21,7 @@ module.exports = {
     'src/**/*.ts',
     '!src/**/*.test.ts',
     '!src/logging/testLogger.ts',
+    '!src/http/app/testRoutes.ts',
     '!src/testing/**',
     '!src/generated/**',
   ],

@@ -25,6 +25,7 @@ Ajouter une entrée quand une décision est prise. Ne jamais réécrire une entr
 17. [Le serveur MCP est un projet séparé, client de l'API REST](#17-le-serveur-mcp-est-un-projet-séparé-client-de-lapi-rest)
 18. [Sauvegardes chiffrées hors serveur, sur une Storage Box](#18-sauvegardes-chiffrées-hors-serveur-sur-une-storage-box)
 19. [Le VPS lance l'image par son digest](#19-le-vps-lance-limage-par-son-digest)
+20. [Clé d'API en lecture seule pour une app hébergée chez un tiers](#20-clé-dapi-en-lecture-seule-pour-une-app-hébergée-chez-un-tiers)
 
 ---
 
@@ -160,3 +161,10 @@ Ajouter une entrée quand une décision est prise. Ne jamais réécrire une entr
 - **Choix** : le job `publish` expose le digest poussé ; le job `deploy` passe `<sha> sha256:<digest>` à `deploy.sh` par la clé SSH à commande forcée. `deploy.sh` valide strictement les deux, tire et lance `image:<sha>@<digest>`, vérifie que chaque conteneur tourne sur ce digest, et revient sinon à la version précédente.
 - **Pourquoi** : ce qui tourne en production est exactement ce que la CI a testé et publié.
 - **Source** : #97, OPERATIONS.md (« Déploiement automatique »).
+
+## 20. Clé d'API en lecture seule pour une app hébergée chez un tiers
+
+- **Contexte** : l'app de facturation tourne sur Vercel et appelle l'API de production ; sa clé est stockée chez un tiers.
+- **Choix** : une seconde clé facultative, `GATEWAY_READONLY_API_KEY`, qui n'ouvre que `GET` et `HEAD`. Toute autre méthode répond `403 API_KEY_READ_ONLY` avant la route. La clé principale garde tous les droits. Pas de système de rôles ni de clés multiples : une seule clé de plus, dans la config.
+- **Pourquoi** : une fuite chez le tiers ne doit permettre ni d'écrire sur eBay ni de créer, modifier ou supprimer un compte. Décision de Romain du 2026-12-08.
+- **Source** : #105, OPERATIONS.md (« Rotation des secrets »), [src/http/API.md](src/http/API.md) (« Authentification »).

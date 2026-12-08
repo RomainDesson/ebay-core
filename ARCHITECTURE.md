@@ -82,7 +82,7 @@ sequenceDiagram
 Étapes, dans l'ordre :
 
 1. **Middleware** ([src/http/app/index.ts](src/http/app/index.ts)) : `requestLogger` (une ligne par requête, sans query string), `helmet`, CORS (fermé par défaut), `requireApiKey`, `/health`, rate limit (par clé, ou par IP pour les routes publiques et les 401), `express.json` (100 ko).
-2. **Clé API** : toute route exige `Authorization: Bearer <GATEWAY_API_KEY>`, sauf `PUBLIC_ROUTES` (`GET`/`HEAD /health`, `GET /auth/ebay/callback`). Comparaison en temps constant sur des empreintes SHA-256.
+2. **Clé API** : toute route exige `Authorization: Bearer <GATEWAY_API_KEY>`, sauf `PUBLIC_ROUTES` (`GET`/`HEAD /health`, `GET /auth/ebay/callback`). Comparaison en temps constant sur des empreintes SHA-256. Une clé facultative en lecture seule (`GATEWAY_READONLY_API_KEY`) n'ouvre que `GET` et `HEAD` ; toute autre méthode → `403 API_KEY_READ_ONLY`.
 3. **Route** ([src/http/routes/accounts.ts](src/http/routes/accounts.ts)) : appelle le service et renvoie son résultat en JSON. Aucune logique.
 4. **Service** : valide les entrées. Un id mal formé donne `NOT_FOUND` sans appel. Un corps invalide donne `VALIDATION_ERROR` avec `details.issues`.
 5. **Gateway eBay** ([src/ebay/ebayGateway/index.ts](src/ebay/ebayGateway/index.ts)) : chaque appel passe par `withAccount(accountId, call, options)`. Il charge le compte, vérifie le statut `CONNECTED` et les scopes, lit les tokens, rafraîchit si besoin, puis appelle eBay.
