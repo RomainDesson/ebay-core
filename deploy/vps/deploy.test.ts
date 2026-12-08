@@ -39,8 +39,22 @@ for a in "$@"; do
 done
 [ "$1" = inspect ] && kind=inspect
 [ "$1" = image ] && [ "$2" = inspect ] && kind=imageinspect
-echo "docker $kind tag=\${EBAY_CORE_TAG-} :: $*" >> "$CALL_LOG"
+services=()
+if [ "$kind" = pull ]; then
+  after=0
+  for a in "$@"; do
+    if [ "$after" = 1 ]; then case "$a" in -*) ;; *) services+=("$a");; esac; fi
+    [ "$a" = pull ] && after=1
+  done
+fi
+suffix=""
+[ "$kind" = pull ] && suffix=" => services=\${services[*]}"
+echo "docker $kind tag=\${EBAY_CORE_TAG-} :: $*$suffix" >> "$CALL_LOG"
 last="\${!#}"
+if [ "$kind" = pull ]; then
+  [ "\${#services[@]}" -eq 0 ] && exit 1
+  for svc in "\${services[@]}"; do [ "$svc" = postgres ] && exit 1; done
+fi
 [ "$kind" = pull ] && [ -n "\${FAKE_PULL_FAIL-}" ] && exit 1
 if [ "$kind" = up ]; then
   case " \${FAKE_UP_FAIL_TAGS-} " in *" \${EBAY_CORE_TAG-} "*) exit 1;; esac
@@ -165,6 +179,13 @@ class DeployHarness {
   /** Docker calls that pull or start the stack. */
   composeCalls(): string[] {
     return this.calls().filter((line) => /^docker (pull|up) /.test(line));
+  }
+
+  /** The services named by the pull call, in order. */
+  pulledServices(): string[] {
+    const line = this.calls().find((call) => call.startsWith('docker pull'));
+    const services = /=> services=(.*)$/.exec(line ?? '')?.[1] ?? '';
+    return services.split(' ').filter(Boolean);
   }
 
   /** Calls reduced to `flock`, `backup`, `pull:<tag>`, `up:<tag>`, `digest:<service>`, `prune`, `curl:<port>`. */
@@ -624,6 +645,35 @@ describe('deploy.sh', () => {
         ...commandsOf('app-sandbox'),
         ...(production ? commandsOf('app-production') : []),
       ]);
+    });
+  });
+
+  describe('pull scope', () => {
+    it('should pull app-sandbox only, without profile, when production is not configured', () => {
+      // Given
+      const vps = start({ previousTag: PREVIOUS_TAG });
+
+      // When
+      const result = vps.run({ ssh: INPUT });
+
+      // Then
+      expect(result.status).toBe(0);
+      expect(vps.pulledServices()).toEqual(['app-sandbox']);
+    });
+
+    it('should pull app-sandbox and app-production only, with the profile, when production is configured', () => {
+      // Given
+      const vps = start({ previousTag: PREVIOUS_TAG, production: true });
+
+      // When
+      const result = vps.run({ ssh: INPUT });
+
+      // Then
+      expect(result.status).toBe(0);
+      expect(vps.pulledServices()).toEqual(['app-sandbox', 'app-production']);
+      expect(vps.calls().find((call) => call.startsWith('docker pull'))).toContain(
+        'compose --profile production pull -q app-sandbox app-production',
+      );
     });
   });
 

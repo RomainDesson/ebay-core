@@ -19,7 +19,7 @@ Le client n'a pas à connaître eBay (Trading API XML, Sell Fulfillment, scopes,
 | [CHANGELOG.md](CHANGELOG.md) | Versions de l'API et politique de compatibilité |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Couches, parcours d'une requête, tokens et refresh, OAuth |
 | [DECISIONS.md](DECISIONS.md) | Décisions prises et leurs raisons |
-| [OPERATIONS.md](OPERATIONS.md) | Exploitation : instance unique, secrets, sauvegardes, VPS, déploiement |
+| [OPERATIONS.md](OPERATIONS.md) | Exploitation : une instance par environnement, secrets, sauvegardes, VPS, déploiement |
 | [PLAN.md](PLAN.md) | Feuille de route et état des phases |
 | [CLAUDE.md](CLAUDE.md) | Règles du dépôt pour les contributions (commandes, imports, conventions, workflow Git) |
 
@@ -91,7 +91,7 @@ L'image de production (`Dockerfile`) se configure uniquement par variables d'env
 docker compose --env-file .env.production -f compose.example.yml up -d --build
 ```
 
-Une seule instance de l'application : les limites de débit et le verrou de refresh sont en mémoire. Déploiement sur VPS, sauvegardes et rotation des secrets : [OPERATIONS.md](OPERATIONS.md).
+Une seule instance de l'application par environnement eBay : les limites de débit et le verrou de refresh sont en mémoire. Le VPS fait tourner deux instances, sandbox et production, chacune avec sa base et ses secrets ; l'image y est déployée par son digest et les sauvegardes sont copiées, chiffrées, sur une Storage Box. Déploiement, sauvegardes et rotation des secrets : [OPERATIONS.md](OPERATIONS.md).
 
 ## Commandes
 

@@ -62,7 +62,8 @@ cp -p "$TAG_FILE" "$saved"
 trap 'rm -f "$saved" "$TAG_FILE.next"' EXIT
 
 ./backup.sh
-EBAY_CORE_TAG="$version" compose pull -q
+# The app services only: Postgres keeps its image (no moving tag pulled, no Docker Hub at deploy time).
+EBAY_CORE_TAG="$version" compose pull -q "${services[@]}"
 
 # Pins the new version in .env (same mode), so that a later `up` keeps it.
 awk -v line="EBAY_CORE_TAG=$version" '
