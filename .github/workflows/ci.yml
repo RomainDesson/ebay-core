@@ -281,22 +281,37 @@ jobs:
     permissions:
       contents: read
       packages: write
+    # Digest of the pushed image: `deploy` runs that exact content (a tag can be overwritten, a digest cannot).
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
     steps:
       - uses: actions/download-artifact@v4
         with:
           name: ebay-core-image
       - name: Push to ghcr.io, tagged with the commit SHA and main
+        id: push
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
           gunzip -c ebay-core-image.tar.gz | docker load
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          digests=""
           for tag in "$GITHUB_SHA" main; do
             docker tag ebay-core:ci "$IMAGE:$tag"
-            docker push "$IMAGE:$tag"
+            # Last line of `docker push`: "<tag>: digest: sha256:<64 hex> size: <n>".
+            out="$(docker push "$IMAGE:$tag")"
+            printf '%s\n' "$out"
+            digests="$digests $(printf '%s\n' "$out" | sed -n 's/^.*digest: \(sha256:[0-9a-f]\{64\}\) .*$/\1/p' | tail -n 1)"
           done
           docker logout ghcr.io
+          read -r digest other <<< "$digests"
+          if ! [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || [ "$digest" != "$other" ]; then
+            echo "::error::Could not read one digest for both tags"
+            exit 1
+          fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "Published \`$IMAGE:$GITHUB_SHA@$digest\`. By hand on the VPS: \`./deploy.sh $GITHUB_SHA $digest\`" >> "$GITHUB_STEP_SUMMARY"
 
   # Updates the VPS with the image just published: deploy/vps/deploy.sh, through a dedicated SSH key
   # whose only allowed command is that script. Setup, secrets and emergency stop: OPERATIONS.md,
@@ -343,18 +358,23 @@ jobs:
           oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
           tags: tag:ci-deploy
           log-mode: quiet
-      - name: Deploy the commit image on the VPS
+      - name: Deploy the commit image on the VPS, by digest
         if: steps.config.outputs.enabled == 'true'
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
           VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
         run: |
+          if ! [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::No valid digest from the publish job"
+            exit 1
+          fi
           dir="$(mktemp -d)"
           trap 'rm -rf "$dir"' EXIT
           (umask 077 && printf '%s\n' "$VPS_SSH_KEY" > "$dir/key" && printf '%s\n' "$VPS_KNOWN_HOSTS" > "$dir/known_hosts")
-          # The key only runs deploy.sh on the VPS (forced command), which reads the SHA from SSH_ORIGINAL_COMMAND.
+          # The key only runs deploy.sh on the VPS (forced command), which reads "<sha> <digest>" from SSH_ORIGINAL_COMMAND.
           ssh -i "$dir/key" -o IdentitiesOnly=yes -o BatchMode=yes \
             -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$dir/known_hosts" \
             -o ConnectTimeout=30 -o LogLevel=ERROR \
-            "deploy@$VPS_HOST" "$GITHUB_SHA"
+            "deploy@$VPS_HOST" "$GITHUB_SHA $DIGEST"
