@@ -280,7 +280,7 @@ Si une version de la gateway ajoute un scope, les comptes existants ne l'ont pas
 Règles pour qu'un client survive aux évolutions de la gateway :
 
 - **Champs inconnus** : ignorer tout champ de réponse que le client ne connaît pas. La gateway peut en ajouter sans prévenir.
-- **Codes d'erreur inconnus** : traiter un `code` inconnu comme une erreur générique, selon son status HTTP (429 : attendre puis relancer ; autre 4xx : ne pas relancer ; 5xx sur une écriture : relire d’abord).
+- **Codes d'erreur inconnus** : un client doit accepter un code d'erreur inconnu. La liste `error.code` du contrat grandit en version mineure. Traiter un `code` inconnu comme une erreur générique, selon son status HTTP (429 : attendre puis relancer ; autre 4xx : ne pas relancer ; 5xx sur une écriture : relire d’abord).
 - **Version** : la version de l'API est `info.version` dans [openapi.json](openapi.json), en semver. Un changement cassant fait monter la version majeure. Politique détaillée : [CHANGELOG.md](../../CHANGELOG.md).
 - **Validation** : la gateway revalide la forme de toutes les entrées avant tout appel eBay : une entrée mal formée donne `400 VALIDATION_ERROR` avec `details.issues`. Elle ne peut pas deviner une valeur fausse : un mauvais prix bien formé est écrit. Certaines valeurs ne sont vérifiées que par eBay (ex. `carrier`, refusé en `EBAY_REQUEST_REJECTED` ou `EBAY_CONFLICT`).
 
