@@ -6,5 +6,7 @@ def newErrorCode:
   .id == "response-property-enum-value-added"
   and (.text | test("^added the new `[^`]+` enum value to the `error/code` response property for the response status `[^`]+`$"));
 
-map(select(.level == 3))
+# Fail closed: anything but an array is an error (jq exits non-zero).
+if type != "array" then error("oasdiff output is not an array of changes") else . end
+| map(select(.level == 3))
 | { ignored: map(select(newErrorCode)), blocking: map(select(newErrorCode | not)) }

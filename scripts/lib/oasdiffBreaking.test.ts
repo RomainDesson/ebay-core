@@ -203,4 +203,20 @@ describe('oasdiffBreaking filter', () => {
       expect(result.blocking).toEqual([blockingOne, blockingTwo]);
     });
   });
+
+  describe('input that is not an array of changes', () => {
+    it.each([
+      ['an empty object', '{}'],
+      ['an object wrapping the changes', '{"changes":[]}'],
+      ['null', 'null'],
+      ['a string', '"[]"'],
+    ])('should exit non-zero for %s', (_name, input) => {
+      // Given / When
+      const run = () =>
+        execFileSync('jq', ['-f', FILTER], { input, encoding: 'utf8', stdio: 'pipe' });
+
+      // Then
+      expect(run).toThrow();
+    });
+  });
 });

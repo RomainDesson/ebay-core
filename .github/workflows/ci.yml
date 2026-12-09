@@ -78,11 +78,17 @@ jobs:
             "$RUNNER_TEMP/oasdiff" breaking "$RUNNER_TEMP/base.json" "$contract"
             "$RUNNER_TEMP/oasdiff" breaking "$RUNNER_TEMP/base.json" "$contract" \
               --format json --lang en > "$RUNNER_TEMP/breaking.json"
+            # Fail closed: no output, or not an array (jq error), is never a pass.
+            if [ ! -s "$RUNNER_TEMP/breaking.json" ]; then
+              echo "::error::oasdiff produced no output"
+              exit 1
+            fi
             jq -f scripts/lib/oasdiffBreaking.jq "$RUNNER_TEMP/breaking.json" > "$RUNNER_TEMP/verdict.json"
             line='"\(.operation) \(.path): [\(.id)] \(.text)"'
             echo "Ignored (new error code, minor):"
             jq -r ".ignored[] | \"  \" + $line" "$RUNNER_TEMP/verdict.json"
-            if [ "$(jq '.blocking | length' "$RUNNER_TEMP/verdict.json")" -gt 0 ]; then
+            if ! jq -e '.blocking | length == 0' "$RUNNER_TEMP/verdict.json" > /dev/null; then
+              echo "::error::Breaking changes without a major version bump (or no verdict):"
               jq -r ".blocking[] | \"::error::\" + $line" "$RUNNER_TEMP/verdict.json"
               exit 1
             fi
