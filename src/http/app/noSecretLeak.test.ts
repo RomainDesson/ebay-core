@@ -191,6 +191,7 @@ const EBAY_ORDERS = {
       sellerId: 'seller',
       creationDate: '2026-11-02T10:15:30.000Z',
       orderFulfillmentStatus: 'NOT_STARTED',
+      orderPaymentStatus: 'PAID',
       cancelStatus: { cancelState: 'NONE_REQUESTED' },
       buyer: {
         username: 'buyer_one',

@@ -1,4 +1,11 @@
-import type { Address, Amount, Order, OrderDetails, ShipTo } from '../../contract';
+import {
+  type Address,
+  type Amount,
+  type Order,
+  type OrderDetails,
+  orderSchema,
+  type ShipTo,
+} from '../../contract';
 import { AppError } from '../../errors';
 import { decimalAmount, type EbayApiClient, invalidResponse, required } from '../ebayApi';
 import { ebayStatusOf, hasEbayErrorId } from '../ebayErrors';
@@ -40,6 +47,7 @@ interface EbayOrder {
   sellerId?: string;
   creationDate?: string;
   orderFulfillmentStatus?: string;
+  orderPaymentStatus?: string;
   cancelStatus?: { cancelState?: string };
   buyer?: {
     username?: string;
@@ -128,6 +136,14 @@ const statusOf = (order: EbayOrder): Order['status'] => {
   return status;
 };
 
+const paymentStatusOf = (order: EbayOrder): Order['paymentStatus'] => {
+  const parsed = orderSchema.shape.paymentStatus.safeParse(
+    required(order.orderPaymentStatus, 'payment status'),
+  );
+  if (!parsed.success) throw invalidResponse('order payment status unknown');
+  return parsed.data;
+};
+
 // eBay always sends at least one line: an order without any is an anomaly, not an empty order.
 const lineItemsOf = (order: EbayOrder): NonNullable<EbayOrder['lineItems']> => {
   if (!order.lineItems?.length) throw invalidResponse('order without line items');
@@ -139,6 +155,7 @@ const toOrder = (order: EbayOrder): Order => ({
   id: required(order.orderId, 'id'),
   createdAt: dateOf(order.creationDate, 'creation date'),
   status: statusOf(order),
+  paymentStatus: paymentStatusOf(order),
   buyer: { username: required(order.buyer?.username, 'buyer username') },
   total: amountOf(order.pricingSummary?.total, 'total'),
   items: lineItemsOf(order).map((item) => ({

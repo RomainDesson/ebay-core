@@ -45,6 +45,12 @@ Contrôle automatique : le job CI `contract` ([.github/workflows/ci.yml](.github
 
 Ce que l'outil ne voit pas (sens d'un champ, nouvelle règle métier sur une même forme) reste à juger en revue.
 
+## 1.2.0
+
+Ajout non cassant.
+
+- Commandes : nouveau champ obligatoire `paymentStatus` (`PAID`, `PENDING`, `FAILED`, `PARTIALLY_REFUNDED`, `FULLY_REFUNDED`), statut de paiement eBay recopié tel quel. Présent dans la liste (`GET /accounts/{id}/orders`), le détail (`GET /accounts/{id}/orders/{orderId}`) et la réponse de `POST /accounts/{id}/orders/{orderId}/shipping`. Une commande remboursée garde son `status` d'expédition : seul `paymentStatus` le signale.
+
 ## 1.1.1
 
 Corrections.
