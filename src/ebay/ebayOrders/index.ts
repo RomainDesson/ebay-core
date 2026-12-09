@@ -1,7 +1,7 @@
 import type { Address, Amount, Order, OrderDetails, ShipTo } from '../../contract';
 import { AppError } from '../../errors';
 import { decimalAmount, type EbayApiClient, invalidResponse, required } from '../ebayApi';
-import { ebayStatusOf } from '../ebayErrors';
+import { ebayStatusOf, hasEbayErrorId } from '../ebayErrors';
 
 /** A shipment of a whole order, already validated (orderService schemas). */
 export interface Shipment {
@@ -184,6 +184,15 @@ export async function fetchOrders(
 
 const orderNotFound = () => new AppError('NOT_FOUND', 'Order not found');
 
+/** eBay production answers an unknown order with HTTP 400 + errorId 32100 (Invalid order ID). */
+const INVALID_ORDER_ID = '32100';
+
+// getOrder targets the order's own URL: a 404 (or a 400 32100) is about that order.
+const isUnknownOrder = (error: unknown): boolean => {
+  const status = ebayStatusOf(error);
+  return status === 404 || (status === 400 && hasEbayErrorId(error, INVALID_ORDER_ID));
+};
+
 const addressOf = (address: EbayAddress): Address => ({
   addressLine1: address.addressLine1 ?? null,
   addressLine2: address.addressLine2 ?? null,
@@ -251,8 +260,8 @@ const shippedAtOf = async (
 
 /**
  * One order of the seller named `sellerUsername` (Sell Fulfillment getOrder), with its billing
- * data. Unknown (eBay 404: this call targets the order's own URL, so a 404 is about that order)
- * or another seller's: both are NOT_FOUND, without any order data.
+ * data. Unknown (eBay 404, or 400 32100 in production) or another seller's: both are NOT_FOUND,
+ * without any order data.
  */
 export async function fetchOrder(
   client: EbayApiClient,
@@ -284,7 +293,7 @@ const readOrder = async (
   try {
     data = await client.sell.fulfillment.getOrder(orderId);
   } catch (error) {
-    if (ebayStatusOf(error) === 404) throw orderNotFound();
+    if (isUnknownOrder(error)) throw orderNotFound();
     // Other errors go up raw: withAccount translates them.
     throw error;
   }

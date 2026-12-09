@@ -39,7 +39,7 @@ Vérifié par `architecture.test.ts` : « should not import src/http, src/servic
 - **Tout appel eBay passe par `withAccount`.** Seule exception : `EbayOAuthClient`, qui n'a pas encore de compte connecté.
 - **Une écriture se déclare** : `withAccount(id, call, { write: true })`. Sur un 401, le refresh forcé a lieu mais l'appel n'est pas rejoué : `EBAY_AUTH_EXPIRED` remonte. Pas de rejeu non plus après un timeout ou un 5xx.
 - **Un scope requis se déclare** : `{ requiredScopes: [...] }`. Scope absent → `EBAY_AUTH_REQUIRED` avant toute lecture de token et tout appel eBay, sans changer le statut du compte.
-- **Les fonctions de mapping laissent remonter l'erreur brute** : `withAccount` la traduit. Exception : une décision métier (code Trading 17 → `NOT_FOUND`, 404 sur une commande → `NOT_FOUND`).
+- **Les fonctions de mapping laissent remonter l'erreur brute** : `withAccount` la traduit. Exception : une décision métier (code Trading 17 → `NOT_FOUND`, 404 sur une commande, ou 400 avec l'errorId 32100 que renvoie eBay production → `NOT_FOUND`).
 - **Trading répond HTTP 200 + `Ack: Failure`** pour beaucoup d'erreurs. Les décisions (token refusé, 17, 1047, `SystemError`, refus métier en 422) lisent la première entrée qui n'est pas un `Warning` (`tradingErrorCode`). Seul le quota (518, 218050) parcourt toutes les entrées, et il gagne sur le code 17.
 - **Appartenance** : Trading et Fulfillment nomment le vendeur par son pseudo, pas par `ebayUserId`. On compare (casse ignorée) au `username` relu en direct dans le même `withAccount`.
 - **Données eBay validées à la lecture** : champ obligatoire absent → `EBAY_API_ERROR` (helper `required`). Montants par manipulation de chaîne (`decimalAmount`), jamais de flottant.

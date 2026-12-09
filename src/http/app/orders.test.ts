@@ -225,6 +225,8 @@ const httpError = (
   );
 };
 
+const INVALID_ORDER_ID_BODY = { errors: [{ errorId: 32100, message: 'secret-ebay-message' }] };
+
 /** Real order service and eBay layer in the real app; only the stores and the HTTP layer are fake. */
 const setup = (account: Account | null) => {
   const fakeHttp = {
@@ -1145,6 +1147,38 @@ describe('GET /accounts/:id/orders/:orderId', () => {
         expect(output).not.toContain(value);
       }
     });
+
+    it('should answer 404 NOT_FOUND, without leaking the eBay message, for a 400 "Invalid order ID" (32100)', async () => {
+      // Given
+      const page = new OrderDetailsPage();
+      page.ebayRequest.get.mockRejectedValue(httpError(400, INVALID_ORDER_ID_BODY));
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(404);
+      expect(res.body.error.code).toBe('NOT_FOUND');
+      expect(res.text).not.toContain('secret-ebay-message');
+    });
+
+    it.each([1, 32800])(
+      'should still answer 502 EBAY_API_ERROR for a 400 with errorId %s',
+      async (errorId) => {
+        // Given
+        const page = new OrderDetailsPage();
+        page.ebayRequest.get.mockRejectedValue(
+          httpError(400, { errors: [{ errorId, message: 'secret-ebay-message' }] }),
+        );
+
+        // When
+        const res = await page.get();
+
+        // Then
+        expect(res.status).toBe(502);
+        expect(res.body.error.code).toBe('EBAY_API_ERROR');
+      },
+    );
   });
 });
 
@@ -1375,6 +1409,21 @@ describe('POST /accounts/:id/orders/:orderId/shipping', () => {
       // Then
       expect(res.status).toBe(404);
       expect(res.body.error.code).toBe('NOT_FOUND');
+      expect(page.ebayRequest.post).not.toHaveBeenCalled();
+    });
+
+    it('should answer 404 NOT_FOUND, without writing, when eBay answers 400 "Invalid order ID" (32100)', async () => {
+      // Given
+      const page = new ShippingPage();
+      page.ebayRequest.get.mockRejectedValue(httpError(400, INVALID_ORDER_ID_BODY));
+
+      // When
+      const res = await page.ship();
+
+      // Then
+      expect(res.status).toBe(404);
+      expect(res.body.error.code).toBe('NOT_FOUND');
+      expect(res.text).not.toContain('secret-ebay-message');
       expect(page.ebayRequest.post).not.toHaveBeenCalled();
     });
 
