@@ -63,11 +63,13 @@ export class OrderService {
         route: `POST /accounts/${accountId}/orders/${orderId}/shipping`,
         body,
       },
-      () =>
-        this.deps.ebay.shipOrder(accountId, orderId, {
-          ...shipment,
-          shippedAt: shippedAt ?? new Date().toISOString(),
-        }),
+      (onWritten) =>
+        this.deps.ebay.shipOrder(
+          accountId,
+          orderId,
+          { ...shipment, shippedAt: shippedAt ?? new Date().toISOString() },
+          onWritten,
+        ),
       () => this.deps.ebay.getOrderSummary(accountId, orderId),
     );
   }

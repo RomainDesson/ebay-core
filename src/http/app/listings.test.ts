@@ -211,7 +211,7 @@ const setup = (account: Account | null = connectedAccount(), config = EBAY_CONFI
     logSerializer: toLogSafe,
     logger: makeTestLogger().logger,
   });
-  return { app, ebayRequest, tokenStore, idempotencyStore: idempotencyStore.store };
+  return { app, ebayRequest, tokenStore, idempotencyStore: idempotencyStore.store, accountStore };
 };
 
 /** Consumer-facing page of listings: GET /accounts/:id/listings. */
@@ -219,10 +219,12 @@ class ListingsPage {
   readonly ebayRequest: ReturnType<typeof setup>['ebayRequest'];
   readonly tokenStore: ReturnType<typeof setup>['tokenStore'];
   readonly idempotencyStore: ReturnType<typeof setup>['idempotencyStore'];
+  readonly accountStore: ReturnType<typeof setup>['accountStore'];
   private readonly app: ReturnType<typeof setup>['app'];
 
   constructor(account: Account | null = connectedAccount(), config = EBAY_CONFIG) {
-    const { app, ebayRequest, tokenStore, idempotencyStore } = setup(account, config);
+    const { app, ebayRequest, tokenStore, idempotencyStore, accountStore } = setup(account, config);
+    this.accountStore = accountStore;
     this.idempotencyStore = idempotencyStore;
     this.app = app;
     this.ebayRequest = ebayRequest;
@@ -2212,6 +2214,47 @@ describe.each([
       // Then
       expect(refused.status).toBe(409);
       expect(retry.status).toBe(200);
+      expect(page.tradingBodies('ReviseInventoryStatus')).toHaveLength(1);
+    });
+  });
+
+  describe('re-read refused after the write', () => {
+    it('should answer NOT_FOUND then keep the key IN_PROGRESS, so that a retry never writes twice', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersRevision({ reads: [reads()[0], tradingFailure('17')] });
+      const first = await send(page, 'key-1');
+
+      // When
+      const retry = await send(page, 'key-1');
+
+      // Then
+      expect(first.status).toBe(404);
+      expect(first.body.error.code).toBe('NOT_FOUND');
+      expect(retry.status).toBe(409);
+      expect(retry.body.error.code).toBe('IDEMPOTENCY_IN_PROGRESS');
+      expect(page.tradingBodies('ReviseInventoryStatus')).toHaveLength(1);
+    });
+
+    it('should answer EBAY_AUTH_REQUIRED then keep the key IN_PROGRESS, so that a retry never writes twice', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersRevision({ reads: reads() });
+      page.accountStore.get.mockImplementation(async () =>
+        connectedAccount(
+          page.tradingBodies('ReviseInventoryStatus').length > 0 ? 'NEEDS_REAUTH' : 'CONNECTED',
+        ),
+      );
+      const first = await send(page, 'key-1');
+
+      // When
+      const retry = await send(page, 'key-1');
+
+      // Then
+      expect(first.status).toBe(409);
+      expect(first.body.error.code).toBe('EBAY_AUTH_REQUIRED');
+      expect(retry.status).toBe(409);
+      expect(retry.body.error.code).toBe('IDEMPOTENCY_IN_PROGRESS');
       expect(page.tradingBodies('ReviseInventoryStatus')).toHaveLength(1);
     });
   });

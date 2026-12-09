@@ -66,7 +66,7 @@ export class ListingService {
         route: `PATCH /accounts/${accountId}/listings/${itemId}`,
         body,
       },
-      () => this.deps.ebay.reviseListing(accountId, itemId, revision),
+      (onWritten) => this.deps.ebay.reviseListing(accountId, itemId, revision, onWritten),
       () => this.deps.ebay.getListing(accountId, itemId),
     );
   }
@@ -90,7 +90,7 @@ export class ListingService {
         route: `PATCH /accounts/${accountId}/listings/${itemId}/variations/${sku}`,
         body,
       },
-      () => this.deps.ebay.reviseVariation(accountId, itemId, sku, revision),
+      (onWritten) => this.deps.ebay.reviseVariation(accountId, itemId, sku, revision, onWritten),
       () => this.deps.ebay.getListing(accountId, itemId),
     );
   }

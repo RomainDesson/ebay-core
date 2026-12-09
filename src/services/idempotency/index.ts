@@ -8,7 +8,8 @@ import { idempotencyKeySchema } from './schemas';
 export const IDEMPOTENCY_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 // Refused before any write, or by eBay: the key is released and the client may send it again.
-// Any other error leaves the write status unknown: the key stays IN_PROGRESS until it expires.
+// Any other error, or any error once eBay accepted the write (the read after it), leaves the
+// key IN_PROGRESS until it expires.
 const NOT_WRITTEN = new Set<string>([
   'VALIDATION_ERROR',
   'INVALID_JSON',
@@ -63,10 +64,10 @@ export class IdempotencyGuard {
 
   async run<T>(
     { accountId, key, route, body }: IdempotentRequest,
-    write: () => Promise<T>,
+    write: (onWritten: () => void) => Promise<T>,
     replay: () => Promise<T>,
   ): Promise<T> {
-    if (key === undefined) return write();
+    if (key === undefined) return write(() => undefined);
     parseWith(
       idempotencyKeySchema,
       key,
@@ -104,11 +105,14 @@ export class IdempotencyGuard {
       return replay();
     }
 
+    let written = false;
     let result: T;
     try {
-      result = await write();
+      result = await write(() => {
+        written = true;
+      });
     } catch (error) {
-      if (error instanceof AppError && NOT_WRITTEN.has(error.code)) {
+      if (!written && error instanceof AppError && NOT_WRITTEN.has(error.code)) {
         await this.deps.store.release(accountId, key);
       }
       throw error;

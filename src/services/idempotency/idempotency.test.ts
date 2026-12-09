@@ -333,6 +333,56 @@ describe('IdempotencyGuard', () => {
     });
   });
 
+  describe('write fails after onWritten', () => {
+    it.each(['NOT_FOUND', 'EBAY_AUTH_REQUIRED'])(
+      'should keep the key IN_PROGRESS on %s, so that a retry never writes again',
+      async (code) => {
+        // Given
+        const { store, entries, write, run } = setup();
+        write.mockImplementationOnce(async (onWritten: () => void) => {
+          onWritten();
+          throw new AppError(code as never, 'after the write');
+        });
+
+        // When
+        const error = await rejectionOf(run());
+        const retry = await rejectionOf(run());
+
+        // Then
+        expect(error.code).toBe(code);
+        expect(store.release).not.toHaveBeenCalled();
+        expect([...entries.values()][0].status).toBe('IN_PROGRESS');
+        expect(retry.code).toBe('IDEMPOTENCY_IN_PROGRESS');
+        expect(write).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it('should still release the key on a refusal raised before onWritten is called', async () => {
+      // Given
+      const { store, write, run } = setup();
+      write.mockImplementationOnce(async () => {
+        throw new AppError('NOT_FOUND', 'before the write');
+      });
+
+      // When
+      await rejectionOf(run());
+
+      // Then
+      expect(store.release).toHaveBeenCalledWith(ACCOUNT_ID, 'key-1');
+    });
+
+    it('should give write a callback to call even without a key', async () => {
+      // Given
+      const { write, run } = setup();
+
+      // When
+      await run({ key: undefined });
+
+      // Then
+      expect(write).toHaveBeenCalledWith(expect.any(Function));
+    });
+  });
+
   describe('replay', () => {
     it('should let a replay failure through without touching the key', async () => {
       // Given

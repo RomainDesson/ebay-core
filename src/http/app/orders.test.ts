@@ -304,7 +304,7 @@ const setup = (account: Account | null) => {
     logSerializer: toLogSafe,
     logger: testLogger.logger,
   });
-  return { app, ebayRequest, testLogger, tokenStore, idempotencyStore };
+  return { app, ebayRequest, testLogger, tokenStore, idempotencyStore, accountStore };
 };
 
 /** Consumer-facing page of orders: GET /accounts/:id/orders. */
@@ -1366,9 +1366,12 @@ class ShippingPage {
   private readonly app: ReturnType<typeof setup>['app'];
   readonly idempotencyStore: ReturnType<typeof setup>['idempotencyStore']['store'];
   private readonly tokenStore: ReturnType<typeof setup>['tokenStore'];
+  private readonly accountStore: ReturnType<typeof setup>['accountStore'];
 
   constructor(account: Account | null = connectedAccount()) {
-    const { app, ebayRequest, testLogger, tokenStore, idempotencyStore } = setup(account);
+    const { app, ebayRequest, testLogger, tokenStore, idempotencyStore, accountStore } =
+      setup(account);
+    this.accountStore = accountStore;
     this.idempotencyStore = idempotencyStore.store;
     this.app = app;
     this.ebayRequest = ebayRequest;
@@ -1384,6 +1387,25 @@ class ShippingPage {
       return { data: reads[Math.min(read++, reads.length - 1)] };
     });
     this.ebayRequest.post.mockResolvedValue({ data: { fulfillmentId: 'F1' } });
+  }
+
+  /** eBay accepts the write, then the order is gone: the re-read answers 404 (NOT_FOUND). */
+  ebayAcceptsTheWriteThenLosesTheOrder() {
+    this.ebayRequest.get.mockImplementation(async (url: string) => {
+      if (url === IDENTITY_URL) return { data: { userId: 'ebay-user-1', username: SELLER } };
+      if (this.ebayRequest.post.mock.calls.length > 0) throw httpError(404);
+      return { data: TO_SHIP };
+    });
+    this.ebayRequest.post.mockResolvedValue({ data: { fulfillmentId: 'F1' } });
+  }
+
+  /** eBay accepts the write, then the account needs a reconnection (EBAY_AUTH_REQUIRED). */
+  ebayAcceptsTheWriteThenTheAccountNeedsReauth() {
+    this.ebayAnswers([TO_SHIP, SHIPPED]);
+    this.ebayRequest.post.mockImplementation(async () => {
+      this.accountStore.get.mockResolvedValue(connectedAccount('NEEDS_REAUTH'));
+      return { data: { fulfillmentId: 'F1' } };
+    });
   }
 
   /** The token endpoint answers a refresh with a new access token. */
@@ -1850,6 +1872,35 @@ describe('POST /accounts/:id/orders/:orderId/shipping with an Idempotency-Key', 
       expect(retry.status).toBe(200);
       expect(page.writes).toHaveLength(1);
     });
+  });
+
+  describe('re-read refused after the write', () => {
+    it.each([
+      ['NOT_FOUND', 404, (page: ShippingPage) => page.ebayAcceptsTheWriteThenLosesTheOrder()],
+      [
+        'EBAY_AUTH_REQUIRED',
+        409,
+        (page: ShippingPage) => page.ebayAcceptsTheWriteThenTheAccountNeedsReauth(),
+      ],
+    ])(
+      'should answer %s then keep the key IN_PROGRESS, so that a retry never ships twice',
+      async (code, status, arrange) => {
+        // Given
+        const page = new ShippingPage();
+        arrange(page);
+        const first = await page.shipWithKey('key-1');
+
+        // When
+        const retry = await page.shipWithKey('key-1');
+
+        // Then
+        expect(first.status).toBe(status);
+        expect(first.body.error.code).toBe(code);
+        expect(retry.status).toBe(409);
+        expect(retry.body.error.code).toBe('IDEMPOTENCY_IN_PROGRESS');
+        expect(page.writes).toHaveLength(1);
+      },
+    );
   });
 
   describe('validation', () => {
