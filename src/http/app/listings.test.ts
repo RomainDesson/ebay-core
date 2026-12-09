@@ -4,11 +4,13 @@ import { EBAY_SCOPES } from '../../ebay/scopes';
 import { toLogSafe } from '../../errors';
 import { makeTestLogger } from '../../logging/testLogger';
 import { AccountService } from '../../services/accountService';
+import { IdempotencyGuard } from '../../services/idempotency';
 import { ListingService } from '../../services/listingService';
 import { createOAuthStateSigner } from '../../services/oauthState';
 import type { Account, AccountStore } from '../../store/accountStore';
 import type { TokenStore } from '../../store/tokenStore';
 import { EBAY_CONFIG, httpConfig } from '../../testing/fixtures';
+import { createInMemoryIdempotencyStore } from '../../testing/inMemoryIdempotencyStore';
 import { createApp } from '.';
 
 const API_KEY = 'listings-test-gateway-api-key-0123456789';
@@ -186,6 +188,8 @@ const setup = (account: Account | null = connectedAccount(), config = EBAY_CONFI
       request: ebayRequest,
     }),
   });
+  const idempotencyStore = createInMemoryIdempotencyStore();
+  const idempotency = new IdempotencyGuard({ store: idempotencyStore.store });
   const app = createApp({
     services: {
       accountService: new AccountService({
@@ -200,24 +204,28 @@ const setup = (account: Account | null = connectedAccount(), config = EBAY_CONFI
         stateSigner: createOAuthStateSigner('listings-test-state-secret-0123456789abcdef'),
         marketplaceId: 'EBAY_FR',
       }),
-      listingService: new ListingService({ ebay }),
+      listingService: new ListingService({ ebay, idempotency }),
       orderService: { listOrders: jest.fn(), getOrder: jest.fn(), shipOrder: jest.fn() },
     },
     http: HTTP,
     logSerializer: toLogSafe,
     logger: makeTestLogger().logger,
   });
-  return { app, ebayRequest, tokenStore };
+  return { app, ebayRequest, tokenStore, idempotencyStore: idempotencyStore.store, accountStore };
 };
 
 /** Consumer-facing page of listings: GET /accounts/:id/listings. */
 class ListingsPage {
   readonly ebayRequest: ReturnType<typeof setup>['ebayRequest'];
   readonly tokenStore: ReturnType<typeof setup>['tokenStore'];
+  readonly idempotencyStore: ReturnType<typeof setup>['idempotencyStore'];
+  readonly accountStore: ReturnType<typeof setup>['accountStore'];
   private readonly app: ReturnType<typeof setup>['app'];
 
   constructor(account: Account | null = connectedAccount(), config = EBAY_CONFIG) {
-    const { app, ebayRequest, tokenStore } = setup(account, config);
+    const { app, ebayRequest, tokenStore, idempotencyStore, accountStore } = setup(account, config);
+    this.accountStore = accountStore;
+    this.idempotencyStore = idempotencyStore;
     this.app = app;
     this.ebayRequest = ebayRequest;
     this.tokenStore = tokenStore;
@@ -2090,6 +2098,218 @@ describe('PATCH /accounts/:id/listings/:itemId/variations/:sku', () => {
       expect(res.status).toBe(409);
       expect(res.body.error.code).toBe('EBAY_AUTH_REQUIRED');
       expect(page.tradingBodies('ReviseInventoryStatus')).toHaveLength(0);
+    });
+  });
+});
+
+describe.each([
+  {
+    label: 'PATCH /accounts/:id/listings/:itemId',
+    send: (page: ListingsPage, key: string | undefined, body: unknown = { price: '15.00' }) => {
+      const call = page.patchItem(body);
+      return key === undefined ? call : call.set('Idempotency-Key', key);
+    },
+    reads: () => [getItemResponse(), getItemAtPrice('15.00')],
+    otherTarget: (page: ListingsPage, key: string) =>
+      page.patchItem({ price: '15.00' }, '110553212399').set('Idempotency-Key', key),
+  },
+  {
+    label: 'PATCH /accounts/:id/listings/:itemId/variations/:sku',
+    send: (page: ListingsPage, key: string | undefined, body: unknown = { price: '15.00' }) => {
+      const call = page.patchVariation(body, 'TS-1');
+      return key === undefined ? call : call.set('Idempotency-Key', key);
+    },
+    reads: () => [
+      getVariationItemResponse(),
+      getVariationItemResponse({
+        variations: [
+          { price: '12', quantity: 4, sold: 1 },
+          { price: '15.00', quantity: 5, sold: 2 },
+        ],
+      }),
+    ],
+    otherTarget: (page: ListingsPage, key: string) =>
+      page.patchVariation({ price: '15.00' }, 'TS-0').set('Idempotency-Key', key),
+  },
+])('$label with an Idempotency-Key', ({ send, reads, otherTarget }) => {
+  describe('retry after a success', () => {
+    it('should write once and answer the same body again, read from eBay', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersRevision({ reads: reads() });
+      const first = await send(page, 'key-1');
+
+      // When
+      const retry = await send(page, 'key-1');
+
+      // Then
+      expect(first.status).toBe(200);
+      expect(retry.status).toBe(200);
+      expect(retry.body).toEqual(first.body);
+      expect(page.tradingBodies('ReviseInventoryStatus')).toHaveLength(1);
+    });
+  });
+
+  describe('key reused', () => {
+    it('should answer 422 IDEMPOTENCY_KEY_REUSED, without writing, for another body', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersRevision({ reads: reads() });
+      await send(page, 'key-1');
+
+      // When
+      const res = await send(page, 'key-1', { price: '20.00' });
+
+      // Then
+      expect(res.status).toBe(422);
+      expect(res.body.error.code).toBe('IDEMPOTENCY_KEY_REUSED');
+      expect(page.tradingBodies('ReviseInventoryStatus')).toHaveLength(1);
+    });
+
+    it('should answer 422 IDEMPOTENCY_KEY_REUSED, without writing, for another target', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersRevision({ reads: reads() });
+      await send(page, 'key-1');
+
+      // When
+      const res = await otherTarget(page, 'key-1');
+
+      // Then
+      expect(res.status).toBe(422);
+      expect(res.body.error.code).toBe('IDEMPOTENCY_KEY_REUSED');
+      expect(page.tradingBodies('ReviseInventoryStatus')).toHaveLength(1);
+    });
+  });
+
+  describe('first call still in progress', () => {
+    it('should answer 409 IDEMPOTENCY_IN_PROGRESS, without writing again', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersRevision({ reads: reads(), revise: new Error('network down') });
+      const failed = await send(page, 'key-1');
+
+      // When
+      const retry = await send(page, 'key-1');
+
+      // Then
+      expect(failed.status).toBe(500);
+      expect(retry.status).toBe(409);
+      expect(retry.body.error.code).toBe('IDEMPOTENCY_IN_PROGRESS');
+      expect(page.tradingBodies('ReviseInventoryStatus')).toHaveLength(1);
+    });
+  });
+
+  describe('first call refused', () => {
+    it('should release the key so that a retry writes', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersRevision({ reads: [getItemResponse({ status: 'Completed' })] });
+      const refused = await send(page, 'key-1');
+      page.ebayAnswersRevision({ reads: reads() });
+
+      // When
+      const retry = await send(page, 'key-1');
+
+      // Then
+      expect(refused.status).toBe(409);
+      expect(retry.status).toBe(200);
+      expect(page.tradingBodies('ReviseInventoryStatus')).toHaveLength(1);
+    });
+  });
+
+  describe('re-read refused after the write', () => {
+    it('should answer NOT_FOUND then keep the key IN_PROGRESS, so that a retry never writes twice', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersRevision({ reads: [reads()[0], tradingFailure('17')] });
+      const first = await send(page, 'key-1');
+
+      // When
+      const retry = await send(page, 'key-1');
+
+      // Then
+      expect(first.status).toBe(404);
+      expect(first.body.error.code).toBe('NOT_FOUND');
+      expect(retry.status).toBe(409);
+      expect(retry.body.error.code).toBe('IDEMPOTENCY_IN_PROGRESS');
+      expect(page.tradingBodies('ReviseInventoryStatus')).toHaveLength(1);
+    });
+
+    it('should answer EBAY_AUTH_REQUIRED then keep the key IN_PROGRESS, so that a retry never writes twice', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersRevision({ reads: reads() });
+      page.accountStore.get.mockImplementation(async () =>
+        connectedAccount(
+          page.tradingBodies('ReviseInventoryStatus').length > 0 ? 'NEEDS_REAUTH' : 'CONNECTED',
+        ),
+      );
+      const first = await send(page, 'key-1');
+
+      // When
+      const retry = await send(page, 'key-1');
+
+      // Then
+      expect(first.status).toBe(409);
+      expect(first.body.error.code).toBe('EBAY_AUTH_REQUIRED');
+      expect(retry.status).toBe(409);
+      expect(retry.body.error.code).toBe('IDEMPOTENCY_IN_PROGRESS');
+      expect(page.tradingBodies('ReviseInventoryStatus')).toHaveLength(1);
+    });
+  });
+
+  describe('validation', () => {
+    it.each([
+      ['an empty key', ''],
+      ['a key of 256 characters', 'a'.repeat(256)],
+      ['a key with a non-ASCII character', 'clé-1'],
+    ])(
+      'should answer 400 VALIDATION_ERROR for %s, without writing nor reserving',
+      async (_label, key) => {
+        // Given
+        const page = new ListingsPage();
+        page.ebayAnswersRevision({ reads: reads() });
+
+        // When
+        const res = await send(page, key);
+
+        // Then
+        expect(res.status).toBe(400);
+        expect(res.body.error.code).toBe('VALIDATION_ERROR');
+        expect(page.tradingBodies('ReviseInventoryStatus')).toHaveLength(0);
+        expect(page.idempotencyStore.reserve).not.toHaveBeenCalled();
+      },
+    );
+
+    it('should answer the body error of today before looking at the key', async () => {
+      // Given
+      const page = new ListingsPage();
+
+      // When
+      const res = await send(page, 'key-1', { price: 'abc' });
+
+      // Then
+      expect(res.status).toBe(400);
+      expect(page.idempotencyStore.reserve).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('without the header', () => {
+    it('should write each time and leave the idempotency store alone', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersRevision({ reads: reads() });
+
+      // When
+      const first = await send(page, undefined);
+      const second = await send(page, undefined);
+
+      // Then
+      expect(first.status).toBe(200);
+      expect(second.status).toBe(200);
+      expect(page.tradingBodies('ReviseInventoryStatus')).toHaveLength(2);
+      expect(page.idempotencyStore.reserve).not.toHaveBeenCalled();
     });
   });
 });

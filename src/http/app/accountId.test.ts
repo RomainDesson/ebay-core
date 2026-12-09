@@ -9,6 +9,7 @@ import { OrderService } from '../../services/orderService';
 import type { Account, AccountStore } from '../../store/accountStore';
 import type { TokenStore } from '../../store/tokenStore';
 import { EBAY_CONFIG, httpConfig } from '../../testing/fixtures';
+import { createTestIdempotencyGuard } from '../../testing/inMemoryIdempotencyStore';
 import { createApp } from '.';
 
 const API_KEY = 'account-id-test-gateway-api-key-0123456789';
@@ -66,8 +67,8 @@ class AccountsPage {
           stateSigner: createOAuthStateSigner('account-id-test-state-secret-0123456789abcdef'),
           marketplaceId: 'EBAY_FR',
         }),
-        listingService: new ListingService({ ebay }),
-        orderService: new OrderService({ ebay }),
+        listingService: new ListingService({ ebay, idempotency: createTestIdempotencyGuard() }),
+        orderService: new OrderService({ ebay, idempotency: createTestIdempotencyGuard() }),
       },
       http: HTTP,
       logSerializer: toLogSafe,

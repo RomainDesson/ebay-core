@@ -28,6 +28,11 @@ jest.mock('./store/prismaClient', () => ({ createPrismaClient: jest.fn() }));
 jest.mock('./crypto/tokenCipher', () => ({ createTokenCipher: jest.fn() }));
 jest.mock('./store/prismaTokenStore', () => ({ PrismaTokenStore: jest.fn() }));
 jest.mock('./store/prismaAccountStore', () => ({ PrismaAccountStore: jest.fn() }));
+jest.mock('./store/prismaIdempotencyStore', () => ({ PrismaIdempotencyStore: jest.fn() }));
+jest.mock('./services/idempotency', () => ({
+  ...jest.requireActual('./services/idempotency'),
+  IdempotencyGuard: jest.fn(),
+}));
 
 const ACCOUNT_ID = '5b0e7c1e-0000-4000-8000-000000000001';
 
@@ -69,6 +74,10 @@ interface Mocks {
   createTokenCipher: jest.Mock;
   PrismaTokenStore: jest.Mock;
   PrismaAccountStore: jest.Mock;
+  PrismaIdempotencyStore: jest.Mock;
+  IdempotencyGuard: jest.Mock;
+  idempotencyStore: object;
+  idempotencyGuard: object;
   tokenStore: { get: jest.Mock; replace: jest.Mock };
   accountStore: Record<string, jest.Mock>;
   listen: jest.Mock;
@@ -129,6 +138,16 @@ const startServer = (setup: (mocks: Mocks) => void): Mocks => {
     createTokenCipher.mockReturnValue(cipher);
     PrismaTokenStore.mockImplementation(() => tokenStore);
     PrismaAccountStore.mockImplementation(() => accountStore);
+    const { PrismaIdempotencyStore } = require('./store/prismaIdempotencyStore') as {
+      PrismaIdempotencyStore: jest.Mock;
+    };
+    const { IdempotencyGuard } = require('./services/idempotency') as {
+      IdempotencyGuard: jest.Mock;
+    };
+    const idempotencyStore = { reserve: jest.fn(), complete: jest.fn(), release: jest.fn() };
+    const idempotencyGuard = { run: jest.fn() };
+    PrismaIdempotencyStore.mockImplementation(() => idempotencyStore);
+    IdempotencyGuard.mockImplementation(() => idempotencyGuard);
     mocks = {
       env,
       createApp,
@@ -142,6 +161,10 @@ const startServer = (setup: (mocks: Mocks) => void): Mocks => {
       createTokenCipher,
       PrismaTokenStore,
       PrismaAccountStore,
+      PrismaIdempotencyStore,
+      IdempotencyGuard,
+      idempotencyStore,
+      idempotencyGuard,
       tokenStore,
       accountStore,
       listen,
@@ -246,22 +269,35 @@ describe('src/index (server bootstrap)', () => {
       expect(PrismaAccountStore).toHaveBeenCalledWith(prisma, cipher);
     });
 
+    it('should build the idempotency store on the Prisma client and the guard on that store', async () => {
+      const { PrismaIdempotencyStore, IdempotencyGuard, prisma, idempotencyStore } =
+        startServer(validSetup);
+      await flush();
+
+      expect(PrismaIdempotencyStore).toHaveBeenCalledTimes(1);
+      expect(PrismaIdempotencyStore).toHaveBeenCalledWith(prisma);
+      expect(IdempotencyGuard).toHaveBeenCalledTimes(1);
+      expect(IdempotencyGuard).toHaveBeenCalledWith({ store: idempotencyStore });
+    });
+
     it('should give ListingService the eBay gateway', async () => {
-      const { ListingService } = startServer(validSetup);
+      const { ListingService, idempotencyGuard } = startServer(validSetup);
       await flush();
 
       expect(ListingService).toHaveBeenCalledTimes(1);
       const deps = ListingService.mock.calls[0][0];
       expect((deps.ebay as EbayGateway).listActiveListings).toEqual(expect.any(Function));
+      expect(deps.idempotency).toBe(idempotencyGuard);
     });
 
     it('should give OrderService the eBay gateway', async () => {
-      const { OrderService } = startServer(validSetup);
+      const { OrderService, idempotencyGuard } = startServer(validSetup);
       await flush();
 
       expect(OrderService).toHaveBeenCalledTimes(1);
       const deps = OrderService.mock.calls[0][0];
       expect((deps.ebay as EbayGateway).listOrders).toEqual(expect.any(Function));
+      expect(deps.idempotency).toBe(idempotencyGuard);
     });
 
     it('should give AccountService the eBay gateway and the account store, without its own scopes', async () => {

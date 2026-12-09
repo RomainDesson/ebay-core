@@ -131,8 +131,10 @@ Seule exception : le callback OAuth répond par une page HTML (ouverte dans le n
 | `LISTING_ENDED`               | 409  | Modification d'une annonce terminée                                                                                                         | Ne pas relancer                                                                                  |
 | `LISTING_HAS_VARIATIONS`      | 409  | `PATCH` d'annonce sur une annonce à variations                                                                                              | Modifier chaque variation par son SKU                                                            |
 | `ORDER_NOT_SHIPPABLE`         | 409  | Commande déjà expédiée ou annulée                                                                                                           | Ne pas relancer. Relire la commande                                                              |
+| `IDEMPOTENCY_IN_PROGRESS`     | 409  | Une requête avec la même `Idempotency-Key` est en cours, ou son issue est inconnue. Rien n'a été écrit par celle-ci                         | Attendre, puis voir [Clé d'idempotence](#clé-didempotence-idempotency-key)                       |
 | `EBAY_CONFLICT`               | 409  | eBay refuse le changement dans l'état actuel de la ressource                                                                                | Relire la ressource. Ne pas relancer tel quel                                                    |
 | `EBAY_REQUEST_REJECTED`       | 422  | eBay refuse la requête (règle métier). `details.ebayErrorCode` : code numérique eBay                                                        | Ne pas relancer tel quel. Le code eBay dit pourquoi                                              |
+| `IDEMPOTENCY_KEY_REUSED`      | 422  | `Idempotency-Key` déjà utilisée sur ce compte pour une autre route ou un autre corps. Rien n'a été écrit                                    | Une clé neuve par écriture voulue. Ne pas relancer tel quel                                      |
 | `RATE_LIMITED`                | 429  | Limite de débit de la gateway atteinte                                                                                                      | Attendre `Retry-After`, puis relancer                                                            |
 | `EBAY_RATE_LIMIT`             | 429  | Quota d'appels eBay épuisé                                                                                                                  | Attendre (plusieurs minutes, souvent jusqu'au lendemain pour le quota journalier), puis relancer |
 | `EBAY_AUTH_EXPIRED`           | 502  | eBay refuse le token même après un rafraîchissement forcé                                                                                   | Lecture : relancer plus tard. Écriture : voir [ci-dessous](#ebay_auth_expired-sur-une-écriture)  |
@@ -159,15 +161,15 @@ Une lecture se relance sans risque :
 
 Les écritures sont :
 
-| Route                                                  | Idempotente ?                                                                                           |
-| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------- |
-| `POST /accounts/:id/listings/:itemId/end`              | **Oui** : une annonce déjà terminée répond `200` sans rien écrire                                       |
-| `PATCH /accounts/:id/listings/:itemId`                 | Non : `quantityAvailable` est une valeur absolue, rejouée après une vente elle recrédite l'unité vendue |
-| `PATCH /accounts/:id/listings/:itemId/variations/:sku` | Non : même raison                                                                                       |
-| `POST /accounts/:id/orders/:orderId/shipping`          | **Non** : chaque appel qui passe crée un envoi chez eBay                                                |
-| `POST /accounts`                                       | Non : chaque appel crée un compte `PENDING`                                                             |
-| `PATCH /accounts/:id`                                  | Oui (renommage)                                                                                         |
-| `DELETE /accounts/:id`                                 | Oui en pratique : le second appel répond `404`, à traiter comme un succès                               |
+| Route                                                  | Idempotente ?                                                                                                                           |
+| ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /accounts/:id/listings/:itemId/end`              | **Oui** : une annonce déjà terminée répond `200` sans rien écrire                                                                       |
+| `PATCH /accounts/:id/listings/:itemId`                 | Non : `quantityAvailable` est une valeur absolue, rejouée après une vente elle recrédite l'unité vendue. **Oui avec `Idempotency-Key`** |
+| `PATCH /accounts/:id/listings/:itemId/variations/:sku` | Non : même raison. **Oui avec `Idempotency-Key`**                                                                                       |
+| `POST /accounts/:id/orders/:orderId/shipping`          | **Non** : chaque appel qui passe crée un envoi chez eBay. **Oui avec `Idempotency-Key`**                                                |
+| `POST /accounts`                                       | Non : chaque appel crée un compte `PENDING`                                                                                             |
+| `PATCH /accounts/:id`                                  | Oui (renommage)                                                                                                                         |
+| `DELETE /accounts/:id`                                 | Oui en pratique : le second appel répond `404`, à traiter comme un succès                                                               |
 
 Après une erreur sur une écriture, le client suit cette règle :
 
@@ -178,6 +180,33 @@ Après une erreur sur une écriture, le client suit cette règle :
 | `RATE_LIMITED`                                                                                                  | Non : refusée par la gateway avant tout traitement | Relancer après `Retry-After`                                                     |
 | `EBAY_AUTH_EXPIRED`, `EBAY_RATE_LIMIT`, `EBAY_API_ERROR`, `INTERNAL_ERROR`, timeout ou coupure réseau           | **Inconnu**                                        | **Relire la ressource, puis relancer seulement si le changement n'apparaît pas** |
 | Sur `POST …/end` : un des codes de la ligne précédente, ou `RATE_LIMITED`                                       | Sans importance : `end` est idempotent             | Relancer directement (après `Retry-After` pour un 429), sans relire              |
+
+### Clé d'idempotence (`Idempotency-Key`)
+
+Les trois écritures non idempotentes acceptent un en-tête facultatif `Idempotency-Key` : `PATCH /accounts/:id/listings/:itemId`, `PATCH /accounts/:id/listings/:itemId/variations/:sku` et `POST /accounts/:id/orders/:orderId/shipping`. Avec lui, une relance ne peut pas écrire deux fois.
+
+```bash
+curl -s -X POST $GW/accounts/$ACCOUNT/orders/12-34567-89012/shipping -H "$AUTH" \
+  -H 'Content-Type: application/json' -H "Idempotency-Key: $(uuidgen)" \
+  -d '{"carrier": "COLISSIMO", "trackingNumber": "6A12345678901"}'
+```
+
+- **La clé** : choisie par le client, une par écriture voulue (ex. un UUID). 1 à 255 caractères ASCII imprimables, sinon `400 VALIDATION_ERROR`. Garder la même clé pour toutes les relances de cette écriture.
+- **Portée** : la clé est propre au compte (`:id`) et vit 24 h à partir du premier envoi. Après, elle est oubliée : la même clé écrit de nouveau.
+- **Sans en-tête** : rien ne change, les règles ci-dessus s'appliquent.
+
+Même clé, même route et même corps (ordre des champs indifférent) :
+
+| Issue du premier envoi                                                                                                                                   | La relance                                                                                                                                                               |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Succès                                                                                                                                                   | N'écrit pas. Répond `200` avec la ressource **relue chez eBay**, au même format que la première réponse. Elle peut avoir changé depuis (ex. une vente)                   |
+| Encore en cours                                                                                                                                          | `409 IDEMPOTENCY_IN_PROGRESS`, sans rien écrire                                                                                                                          |
+| Refus connu : 400, 404, `LISTING_ENDED`, `LISTING_HAS_VARIATIONS`, `ORDER_NOT_SHIPPABLE`, `EBAY_AUTH_REQUIRED`, `EBAY_REQUEST_REJECTED`, `EBAY_CONFLICT` | La clé est libérée : la relance est traitée comme un premier envoi. Exception : si eBay avait déjà accepté l'écriture (erreur à la relecture), la clé reste « en cours » |
+| Statut inconnu : `EBAY_AUTH_EXPIRED`, `EBAY_RATE_LIMIT`, `EBAY_API_ERROR`, `INTERNAL_ERROR`, timeout                                                     | La clé reste « en cours » jusqu'à son expiration : `409 IDEMPOTENCY_IN_PROGRESS` pendant 24 h                                                                            |
+
+Même clé avec une autre route ou un autre corps : `422 IDEMPOTENCY_KEY_REUSED`, sans rien écrire.
+
+**Après un statut inconnu, la clé ne débloque rien.** La gateway ne sait pas si eBay a écrit. Le client suit [Relire avant de relancer](#relire-avant-de-relancer) : si le changement n'apparaît pas, il relance avec une **nouvelle** clé. La gateway ne garde jamais la réponse : seulement la clé, la route, une empreinte (SHA-256) du corps, l'état et les dates.
 
 #### Relire avant de relancer
 
@@ -195,7 +224,7 @@ eBay a refusé le token. La gateway a déjà forcé un rafraîchissement : l'app
 
 #### Envoi du suivi de commande
 
-L'envoi du suivi n'est pas idempotent chez eBay. La gateway relit la commande avant d'écrire et refuse une commande `SHIPPED`, mais si eBay n'a pas encore mis à jour le statut, un second appel crée un second envoi. Après une erreur au statut inconnu :
+L'envoi du suivi n'est pas idempotent chez eBay. Avec une [clé d'idempotence](#clé-didempotence-idempotency-key), une relance après succès n'envoie rien de plus. Sans clé : la gateway relit la commande avant d'écrire et refuse une commande `SHIPPED`, mais si eBay n'a pas encore mis à jour le statut, un second appel crée un second envoi. Après une erreur au statut inconnu :
 
 1. `GET /accounts/:id/orders/:orderId`.
 2. `status: "SHIPPED"` : l'envoi est passé, ne pas relancer.
@@ -550,7 +579,7 @@ Réponse : l'annonce relue, au format du détail. eBay applique les deux champs 
 
 `quantityAvailable: 0` est accepté : eBay décide de garder l'annonce active ou de la terminer, la réponse donne le statut relu. Si eBay le refuse, c'est `422 EBAY_REQUEST_REJECTED`.
 
-Erreurs propres : `409 LISTING_ENDED` (annonce terminée), `409 LISTING_HAS_VARIATIONS` (passer par la route des variations). **Écriture non rejouée** : voir [Relances](#relances-et-sûreté-des-écritures).
+Erreurs propres : `409 LISTING_ENDED` (annonce terminée), `409 LISTING_HAS_VARIATIONS` (passer par la route des variations). **Écriture non rejouée** : voir [Relances](#relances-et-sûreté-des-écritures). En-tête facultatif `Idempotency-Key` : voir [Clé d'idempotence](#clé-didempotence-idempotency-key).
 
 #### `PATCH /accounts/:id/listings/:itemId/variations/:sku` — une variation
 
@@ -561,7 +590,7 @@ curl -s -X PATCH $GW/accounts/$ACCOUNT/listings/123456789012/variations/TSHIRT-M
   -H 'Content-Type: application/json' -d '{"quantityAvailable": 10}'
 ```
 
-Réponse : l'annonce relue, avec toutes ses variations. SKU absent de l'annonce : `404 NOT_FOUND`. Annonce terminée : `409 LISTING_ENDED`. **Écriture non rejouée.**
+Réponse : l'annonce relue, avec toutes ses variations. SKU absent de l'annonce : `404 NOT_FOUND`. Annonce terminée : `409 LISTING_ENDED`. **Écriture non rejouée.** En-tête facultatif `Idempotency-Key`, comme le `PATCH` d'annonce.
 
 #### `POST /accounts/:id/listings/:itemId/end` — terminer une annonce
 
@@ -739,4 +768,4 @@ Réponse : la commande relue, sans `shipTo`, normalement en `"status": "SHIPPED"
 
 Erreurs propres : `409 ORDER_NOT_SHIPPABLE` (déjà expédiée ou annulée), `422 EBAY_REQUEST_REJECTED` ou `409 EBAY_CONFLICT` (refus d'eBay, ex. code transporteur inconnu).
 
-**Non idempotent : jamais de relance sans relecture.** Voir [Envoi du suivi de commande](#envoi-du-suivi-de-commande).
+**Non idempotent : jamais de relance sans relecture**, sauf avec un en-tête `Idempotency-Key` (voir [Clé d'idempotence](#clé-didempotence-idempotency-key)). Voir [Envoi du suivi de commande](#envoi-du-suivi-de-commande).

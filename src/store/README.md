@@ -8,8 +8,9 @@ Vue d'ensemble : [ARCHITECTURE.md](../../ARCHITECTURE.md). Schéma : [prisma/sch
 
 - Deux interfaces, seules connues du reste du code :
   - [`TokenStore`](tokenStore.ts) : `get` et `replace` des tokens d'un compte ;
-  - [`AccountStore`](accountStore.ts) : comptes et statuts (`PENDING`, `CONNECTED`, `NEEDS_REAUTH`), dont `connect`.
-- Deux implémentations Prisma : [prismaTokenStore](prismaTokenStore/index.ts) et [prismaAccountStore](prismaAccountStore/index.ts).
+  - [`AccountStore`](accountStore.ts) : comptes et statuts (`PENDING`, `CONNECTED`, `NEEDS_REAUTH`), dont `connect` ;
+  - [`IdempotencyStore`](idempotencyStore.ts) : clés d'idempotence (`reserve`, `complete`, `release`).
+- Leurs implémentations Prisma : [prismaTokenStore](prismaTokenStore/index.ts), [prismaAccountStore](prismaAccountStore/index.ts) et [prismaIdempotencyStore](prismaIdempotencyStore/index.ts).
 - Chiffrement du refresh token via le `TokenCipher` injecté (`crypto/`), avec l'`accountId` en donnée authentifiée.
 
 ## Imports
@@ -24,20 +25,23 @@ Vérifié par `architecture.test.ts` : « should not import src/services nor src
 
 ## Fichiers clés
 
-| Fichier                                                    | Rôle                                                                  |
-| ---------------------------------------------------------- | --------------------------------------------------------------------- |
-| [tokenStore.ts](tokenStore.ts)                             | Interface `TokenStore`, `AccountTokens`, `UnreadableTokenError`       |
-| [accountStore.ts](accountStore.ts)                         | Interface `AccountStore`, `Account`, erreurs de `connect`             |
-| [prismaTokenStore/index.ts](prismaTokenStore/index.ts)     | Tokens : lecture et déchiffrement, `replace` conditionnel             |
-| [prismaAccountStore/index.ts](prismaAccountStore/index.ts) | Comptes : `connect`, `requestReauth`, `markNeedsReauth` conditionnels |
-| [prismaErrors/index.ts](prismaErrors/index.ts)             | `StoreError`, `redactPrismaLog`                                       |
-| [prismaClient/index.ts](prismaClient/index.ts)             | Client Prisma (adaptateur `pg`), URL reçue de la config               |
+| Fichier                                                            | Rôle                                                                                           |
+| ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------- |
+| [tokenStore.ts](tokenStore.ts)                                     | Interface `TokenStore`, `AccountTokens`, `UnreadableTokenError`                                |
+| [accountStore.ts](accountStore.ts)                                 | Interface `AccountStore`, `Account`, erreurs de `connect`                                      |
+| [prismaTokenStore/index.ts](prismaTokenStore/index.ts)             | Tokens : lecture et déchiffrement, `replace` conditionnel                                      |
+| [prismaAccountStore/index.ts](prismaAccountStore/index.ts)         | Comptes : `connect`, `requestReauth`, `markNeedsReauth` conditionnels                          |
+| [idempotencyStore.ts](idempotencyStore.ts)                         | Interface `IdempotencyStore`, `IdempotencyRecord`, `IdempotencyReservation`                    |
+| [prismaIdempotencyStore/index.ts](prismaIdempotencyStore/index.ts) | Clés d'idempotence : réservation par insert, `complete` et `release` filtrés sur `IN_PROGRESS` |
+| [prismaErrors/index.ts](prismaErrors/index.ts)                     | `StoreError`, `redactPrismaLog`                                                                |
+| [prismaClient/index.ts](prismaClient/index.ts)                     | Client Prisma (adaptateur `pg`), URL reçue de la config                                        |
 
 ## Pièges
 
 - **Aucune écriture inconditionnelle sur l'état d'un compte.** `replace`, `markNeedsReauth`, `requestReauth` et `connect` mettent leur condition dans le `where` de la même écriture (`updateMany` ou `update`), jamais lire puis écrire. Elles rendent `false` (ou une erreur typée) si rien n'a été écrit.
   - Marqueur du refresh : l'access token stocké en clair, qui change à chaque refresh et à chaque connexion.
   - `connect` : `PENDING`, ou `NEEDS_REAUTH` avec le même `ebayUserId` (ou aucun). Tokens, `ebayUserId`, scopes et `CONNECTED` en une seule écriture (mise à jour avec `upsert` imbriqué, une transaction Prisma). Les lectures qui suivent un refus ne servent qu'à choisir l'erreur.
+- **Clés d'idempotence** : la réservation est l'insert sur la clé primaire (`accountId` + clé), jamais lire puis écrire ; P2002 → la ligne existante est lue seulement pour choisir l'erreur, P2003 → compte inconnu. Chaque réservation supprime d'abord les clés expirées (pas de tâche de fond). La table ne garde jamais la réponse ; elle part avec le compte (cascade).
 - **`TokenStore` ne change jamais un statut** : tout changement de statut passe par `AccountStore`.
 - **Jamais d'erreur Prisma brute** : tout sort en `StoreError` (nom de l'opération + nom et code Prisma). Le message Prisma recopie les arguments de l'appel : il n'est jamais gardé.
 - **Token illisible** (clé changée, ligne altérée) → `UnreadableTokenError` pour ce compte seulement. `ebay/` le traduit (compte `NEEDS_REAUTH`, `EBAY_AUTH_REQUIRED`).

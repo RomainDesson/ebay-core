@@ -152,7 +152,7 @@ describe('OpenAPI document', () => {
 
       // Then
       expect(doc.openapi).toBe('3.1.0');
-      expect(get(info, 'version')).toBe('1.3.0');
+      expect(get(info, 'version')).toBe('1.4.0');
       expect(typeof get(info, 'title')).toBe('string');
       expect((get(info, 'title') as string).length).toBeGreaterThan(0);
     });
@@ -362,6 +362,52 @@ describe('OpenAPI document', () => {
       // Then
       expect(html(responsesOf(op).find(([status]) => status === '200')?.[1])).toBe(true);
       for (const [, response] of errorResponses(op)) expect(html(response)).toBe(true);
+    });
+  });
+
+  describe('Idempotency-Key', () => {
+    const IDEMPOTENT = [
+      'POST /accounts/{id}/orders/{orderId}/shipping',
+      'PATCH /accounts/{id}/listings/{itemId}',
+      PATCH_VARIATION,
+    ];
+
+    it.each(IDEMPOTENT)('should declare the optional header on %s', (label) => {
+      // Given / When
+      const header = parameter(label, 'Idempotency-Key');
+
+      // Then
+      expect(header.in).toBe('header');
+      expect(header.required).toBe(false);
+      expect(get(header, 'schema', 'maxLength')).toBe(255);
+    });
+
+    it.each(IDEMPOTENT)('should list IDEMPOTENCY_KEY_REUSED under 422 on %s', (label) => {
+      // Given
+      const [, response] = responsesOf(find(label)).find(([status]) => status === '422') ?? [];
+
+      // When / Then
+      expect(get(response, 'x-error-codes')).toContain('IDEMPOTENCY_KEY_REUSED');
+    });
+
+    it.each(IDEMPOTENT)('should list IDEMPOTENCY_IN_PROGRESS under 409 on %s', (label) => {
+      // Given
+      const [, response] = responsesOf(find(label)).find(([status]) => status === '409') ?? [];
+
+      // When / Then
+      expect(get(response, 'x-error-codes')).toContain('IDEMPOTENCY_IN_PROGRESS');
+    });
+
+    it('should not declare the header on any other operation', () => {
+      // Given
+      const others = OPERATIONS.filter((op) => !IDEMPOTENT.includes(op.label));
+
+      // When / Then
+      for (const op of others) {
+        expect(parametersOf(op.label).map((param) => param.name)).not.toContain('Idempotency-Key');
+        expect(errorCodes(op)).not.toContain('IDEMPOTENCY_KEY_REUSED');
+        expect(errorCodes(op)).not.toContain('IDEMPOTENCY_IN_PROGRESS');
+      }
     });
   });
 

@@ -44,11 +44,13 @@ export interface EbayGateway {
   /**
    * Changes a listing of the account's seller, then reads it again. Ownership is checked first
    * (NOT_FOUND), an ended listing is LISTING_ENDED; the write itself is never replayed.
+   * `onWritten` runs once eBay accepted the write, before the read: any later error is not a refusal.
    */
   reviseListing(
     accountId: string,
     itemId: string,
     revision: ListingRevision,
+    onWritten?: () => void,
   ): Promise<ListingDetails>;
   /**
    * Changes one variation (by SKU) of a listing of the account's seller, then reads it again:
@@ -59,6 +61,7 @@ export interface EbayGateway {
     itemId: string,
     sku: string,
     revision: ListingRevision,
+    onWritten?: () => void,
   ): Promise<ListingDetails>;
   /**
    * Ends a listing of the account's seller, then reads it again. Ownership is checked first
@@ -69,11 +72,19 @@ export interface EbayGateway {
   listOrders(accountId: string, query: OrderQuery): Promise<{ items: Order[]; total: number }>;
   /** An order of the account's seller, with its shipping address; NOT_FOUND when unknown. */
   getOrder(accountId: string, orderId: string): Promise<OrderDetails>;
+  /** The same order without its address: the format of shipOrder's response. */
+  getOrderSummary(accountId: string, orderId: string): Promise<Order>;
   /**
    * Ships every line of an order of the account's seller not shipped yet, then reads it again
    * (without address). NOT_FOUND / ORDER_NOT_SHIPPABLE before any write; never replayed.
+   * `onWritten`: same as reviseListing.
    */
-  shipOrder(accountId: string, orderId: string, shipment: Shipment): Promise<Order>;
+  shipOrder(
+    accountId: string,
+    orderId: string,
+    shipment: Shipment,
+    onWritten?: () => void,
+  ): Promise<Order>;
 }
 
 export interface EbayGatewayDependencies {
@@ -97,6 +108,13 @@ export function createEbayGateway({ clients }: EbayGatewayDependencies): EbayGat
       { requiredScopes: [INVENTORY_READ_SCOPE] },
     );
 
+  const getOrderSummary = (accountId: string, orderId: string) =>
+    clients.withAccount(
+      accountId,
+      (client) => fetchOrderSummary(client, orderId, sellerUsernameOf(client)),
+      { requiredScopes: [FULFILLMENT_SCOPE] },
+    );
+
   /** Read before any write: ownership (NOT_FOUND) and status (LISTING_ENDED). */
   const changeableListing = async (accountId: string, itemId: string) => {
     const listing = await getListing(accountId, itemId);
@@ -111,6 +129,7 @@ export function createEbayGateway({ clients }: EbayGatewayDependencies): EbayGat
     accountId: string,
     itemId: string,
     revision: ListingRevision,
+    onWritten: (() => void) | undefined,
     sku?: string,
   ) => {
     await clients.withAccount(
@@ -118,6 +137,7 @@ export function createEbayGateway({ clients }: EbayGatewayDependencies): EbayGat
       (client) => reviseInventoryStatus(client, itemId, revision, sku),
       { requiredScopes: [INVENTORY_SCOPE], write: true },
     );
+    onWritten?.();
     // eBay may have applied the change from here: if this read fails, the client gets an error anyway.
     return getListing(accountId, itemId);
   };
@@ -142,7 +162,7 @@ export function createEbayGateway({ clients }: EbayGatewayDependencies): EbayGat
 
     getListing,
 
-    async reviseListing(accountId, itemId, revision) {
+    async reviseListing(accountId, itemId, revision, onWritten) {
       const listing = await changeableListing(accountId, itemId);
       // ReviseInventoryStatus needs the SKU of a variation: changed one at a time (reviseVariation).
       if (listing.hasVariations) {
@@ -151,15 +171,15 @@ export function createEbayGateway({ clients }: EbayGatewayDependencies): EbayGat
           'Listings with variations are changed one variation at a time',
         );
       }
-      return revise(accountId, itemId, revision);
+      return revise(accountId, itemId, revision, onWritten);
     },
 
-    async reviseVariation(accountId, itemId, sku, revision) {
+    async reviseVariation(accountId, itemId, sku, revision, onWritten) {
       const listing = await changeableListing(accountId, itemId);
       if (!listing.variations.some((variation) => variation.sku === sku)) {
         throw new AppError('NOT_FOUND', 'Variation not found');
       }
-      return revise(accountId, itemId, revision, sku);
+      return revise(accountId, itemId, revision, onWritten, sku);
     },
 
     async endListing(accountId, itemId, reason) {
@@ -193,7 +213,9 @@ export function createEbayGateway({ clients }: EbayGatewayDependencies): EbayGat
       );
     },
 
-    async shipOrder(accountId, orderId, shipment) {
+    getOrderSummary,
+
+    async shipOrder(accountId, orderId, shipment, onWritten) {
       const scopes = { requiredScopes: [FULFILLMENT_SCOPE] };
       const lines = await clients.withAccount(
         accountId,
@@ -205,12 +227,9 @@ export function createEbayGateway({ clients }: EbayGatewayDependencies): EbayGat
         (client) => createShippingFulfillment(client, orderId, lines, shipment),
         { ...scopes, write: true },
       );
+      onWritten?.();
       // The shipment exists from here: if this read fails, the client gets an error anyway.
-      return clients.withAccount(
-        accountId,
-        (client) => fetchOrderSummary(client, orderId, sellerUsernameOf(client)),
-        scopes,
-      );
+      return getOrderSummary(accountId, orderId);
     },
   };
 }

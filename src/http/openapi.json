@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "ebay-core",
-    "version": "1.3.0",
+    "version": "1.4.0",
     "description": "Gateway for eBay seller accounts. Errors: { \"error\": { \"code\", \"message\", \"details\"? } }."
   },
   "security": [
@@ -3385,6 +3385,19 @@
               "type": "string",
               "pattern": "^\\d+$"
             }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "Opaque key (e.g. a UUID), 1 to 255 printable ASCII characters: the same key with the same request within 24 h writes once",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "pattern": "^[\\x20-\\x7E]*$",
+              "description": "Opaque key (e.g. a UUID), 1 to 255 printable ASCII characters: the same key with the same request within 24 h writes once"
+            }
           }
         ],
         "requestBody": {
@@ -3719,12 +3732,13 @@
             }
           },
           "409": {
-            "description": "Error: EBAY_AUTH_REQUIRED, EBAY_CONFLICT, LISTING_ENDED, LISTING_HAS_VARIATIONS",
+            "description": "Error: EBAY_AUTH_REQUIRED, EBAY_CONFLICT, LISTING_ENDED, LISTING_HAS_VARIATIONS, IDEMPOTENCY_IN_PROGRESS",
             "x-error-codes": [
               "EBAY_AUTH_REQUIRED",
               "EBAY_CONFLICT",
               "LISTING_ENDED",
-              "LISTING_HAS_VARIATIONS"
+              "LISTING_HAS_VARIATIONS",
+              "IDEMPOTENCY_IN_PROGRESS"
             ],
             "content": {
               "application/json": {
@@ -3740,7 +3754,8 @@
                             "EBAY_AUTH_REQUIRED",
                             "EBAY_CONFLICT",
                             "LISTING_ENDED",
-                            "LISTING_HAS_VARIATIONS"
+                            "LISTING_HAS_VARIATIONS",
+                            "IDEMPOTENCY_IN_PROGRESS"
                           ]
                         },
                         "message": {
@@ -3848,9 +3863,10 @@
             }
           },
           "422": {
-            "description": "Error: EBAY_REQUEST_REJECTED",
+            "description": "Error: EBAY_REQUEST_REJECTED, IDEMPOTENCY_KEY_REUSED",
             "x-error-codes": [
-              "EBAY_REQUEST_REJECTED"
+              "EBAY_REQUEST_REJECTED",
+              "IDEMPOTENCY_KEY_REUSED"
             ],
             "content": {
               "application/json": {
@@ -3863,7 +3879,8 @@
                         "code": {
                           "type": "string",
                           "enum": [
-                            "EBAY_REQUEST_REJECTED"
+                            "EBAY_REQUEST_REJECTED",
+                            "IDEMPOTENCY_KEY_REUSED"
                           ]
                         },
                         "message": {
@@ -4054,6 +4071,19 @@
               "minLength": 1,
               "maxLength": 80
             }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "Opaque key (e.g. a UUID), 1 to 255 printable ASCII characters: the same key with the same request within 24 h writes once",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "pattern": "^[\\x20-\\x7E]*$",
+              "description": "Opaque key (e.g. a UUID), 1 to 255 printable ASCII characters: the same key with the same request within 24 h writes once"
+            }
           }
         ],
         "requestBody": {
@@ -4388,11 +4418,12 @@
             }
           },
           "409": {
-            "description": "Error: EBAY_AUTH_REQUIRED, EBAY_CONFLICT, LISTING_ENDED",
+            "description": "Error: EBAY_AUTH_REQUIRED, EBAY_CONFLICT, LISTING_ENDED, IDEMPOTENCY_IN_PROGRESS",
             "x-error-codes": [
               "EBAY_AUTH_REQUIRED",
               "EBAY_CONFLICT",
-              "LISTING_ENDED"
+              "LISTING_ENDED",
+              "IDEMPOTENCY_IN_PROGRESS"
             ],
             "content": {
               "application/json": {
@@ -4407,7 +4438,8 @@
                           "enum": [
                             "EBAY_AUTH_REQUIRED",
                             "EBAY_CONFLICT",
-                            "LISTING_ENDED"
+                            "LISTING_ENDED",
+                            "IDEMPOTENCY_IN_PROGRESS"
                           ]
                         },
                         "message": {
@@ -4515,9 +4547,10 @@
             }
           },
           "422": {
-            "description": "Error: EBAY_REQUEST_REJECTED",
+            "description": "Error: EBAY_REQUEST_REJECTED, IDEMPOTENCY_KEY_REUSED",
             "x-error-codes": [
-              "EBAY_REQUEST_REJECTED"
+              "EBAY_REQUEST_REJECTED",
+              "IDEMPOTENCY_KEY_REUSED"
             ],
             "content": {
               "application/json": {
@@ -4530,7 +4563,8 @@
                         "code": {
                           "type": "string",
                           "enum": [
-                            "EBAY_REQUEST_REJECTED"
+                            "EBAY_REQUEST_REJECTED",
+                            "IDEMPOTENCY_KEY_REUSED"
                           ]
                         },
                         "message": {
@@ -6612,6 +6646,19 @@
               "type": "string",
               "pattern": "^\\d{2}-\\d{5}-\\d{5}$"
             }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "Opaque key (e.g. a UUID), 1 to 255 printable ASCII characters: the same key with the same request within 24 h writes once",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "pattern": "^[\\x20-\\x7E]*$",
+              "description": "Opaque key (e.g. a UUID), 1 to 255 printable ASCII characters: the same key with the same request within 24 h writes once"
+            }
           }
         ],
         "requestBody": {
@@ -6944,11 +6991,12 @@
             }
           },
           "409": {
-            "description": "Error: EBAY_AUTH_REQUIRED, EBAY_CONFLICT, ORDER_NOT_SHIPPABLE",
+            "description": "Error: EBAY_AUTH_REQUIRED, EBAY_CONFLICT, ORDER_NOT_SHIPPABLE, IDEMPOTENCY_IN_PROGRESS",
             "x-error-codes": [
               "EBAY_AUTH_REQUIRED",
               "EBAY_CONFLICT",
-              "ORDER_NOT_SHIPPABLE"
+              "ORDER_NOT_SHIPPABLE",
+              "IDEMPOTENCY_IN_PROGRESS"
             ],
             "content": {
               "application/json": {
@@ -6963,7 +7011,8 @@
                           "enum": [
                             "EBAY_AUTH_REQUIRED",
                             "EBAY_CONFLICT",
-                            "ORDER_NOT_SHIPPABLE"
+                            "ORDER_NOT_SHIPPABLE",
+                            "IDEMPOTENCY_IN_PROGRESS"
                           ]
                         },
                         "message": {
@@ -7071,9 +7120,10 @@
             }
           },
           "422": {
-            "description": "Error: EBAY_REQUEST_REJECTED",
+            "description": "Error: EBAY_REQUEST_REJECTED, IDEMPOTENCY_KEY_REUSED",
             "x-error-codes": [
-              "EBAY_REQUEST_REJECTED"
+              "EBAY_REQUEST_REJECTED",
+              "IDEMPOTENCY_KEY_REUSED"
             ],
             "content": {
               "application/json": {
@@ -7086,7 +7136,8 @@
                         "code": {
                           "type": "string",
                           "enum": [
-                            "EBAY_REQUEST_REJECTED"
+                            "EBAY_REQUEST_REJECTED",
+                            "IDEMPOTENCY_KEY_REUSED"
                           ]
                         },
                         "message": {

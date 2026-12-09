@@ -45,6 +45,13 @@ Contrôle automatique : le job CI `contract` ([.github/workflows/ci.yml](.github
 
 Ce que l'outil ne voit pas (sens d'un champ, nouvelle règle métier sur une même forme) reste à juger en revue.
 
+## 1.4.0
+
+Ajout non cassant.
+
+- En-tête facultatif `Idempotency-Key` sur `PATCH /accounts/{id}/listings/{itemId}`, `PATCH /accounts/{id}/listings/{itemId}/variations/{sku}` et `POST /accounts/{id}/orders/{orderId}/shipping` : même clé, même route et même corps dans les 24 h → une seule écriture eBay ; une relance après succès rend la ressource relue. Sans en-tête, rien ne change.
+- Nouveaux codes sur ces trois opérations : `422 IDEMPOTENCY_KEY_REUSED` (clé déjà utilisée pour une autre route ou un autre corps) et `409 IDEMPOTENCY_IN_PROGRESS` (première requête en cours, ou à l'issue inconnue). Règles : [API.md, « Clé d'idempotence »](src/http/API.md#clé-didempotence-idempotency-key).
+
 ## 1.3.0
 
 Ajout non cassant.

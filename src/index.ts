@@ -10,12 +10,14 @@ import { createLogSerializer } from './errors';
 import { createApp } from './http/app';
 import { createLogger } from './logging';
 import { AccountService } from './services/accountService';
+import { IdempotencyGuard } from './services/idempotency';
 import { ListingService } from './services/listingService';
 import { createOAuthStateSigner } from './services/oauthState';
 import { OrderService } from './services/orderService';
 import { PrismaAccountStore } from './store/prismaAccountStore';
 import { createPrismaClient } from './store/prismaClient';
 import { redactPrismaLog } from './store/prismaErrors';
+import { PrismaIdempotencyStore } from './store/prismaIdempotencyStore';
 import { PrismaTokenStore } from './store/prismaTokenStore';
 
 const logSafe = createLogSerializer([redactEbayError, redactPrismaLog]);
@@ -42,8 +44,9 @@ async function main(): Promise<void> {
     stateSigner: createOAuthStateSigner(config.oauth.stateSecret),
     marketplaceId: config.ebay.marketplaceId,
   });
-  const listingService = new ListingService({ ebay });
-  const orderService = new OrderService({ ebay });
+  const idempotency = new IdempotencyGuard({ store: new PrismaIdempotencyStore(prisma) });
+  const listingService = new ListingService({ ebay, idempotency });
+  const orderService = new OrderService({ ebay, idempotency });
   const app = createApp({
     services: { accountService, listingService, orderService },
     http: config.http,
