@@ -45,6 +45,12 @@ Contrôle automatique : le job CI `contract` ([.github/workflows/ci.yml](.github
 
 Ce que l'outil ne voit pas (sens d'un champ, nouvelle règle métier sur une même forme) reste à juger en revue.
 
+## 1.3.0
+
+Ajout non cassant.
+
+- Détail d'une commande (`GET /accounts/{id}/orders/{orderId}`) : nouveaux champs `refunds` (remboursements eBay de la commande : `amount`, `date`, `status` parmi `PENDING`, `REFUNDED`, `FAILED` ; `[]` sans remboursement) et `refundedTotal` (somme des remboursements `REFUNDED`, `"0.00"` sans remboursement), pour émettre un avoir total ou partiel. La liste et la réponse de l'envoi du suivi ne changent pas.
+
 ## 1.2.0
 
 Ajout non cassant.
