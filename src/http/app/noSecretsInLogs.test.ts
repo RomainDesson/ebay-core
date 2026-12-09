@@ -16,6 +16,7 @@ import { createOAuthStateSigner } from '../../services/oauthState';
 import { OrderService } from '../../services/orderService';
 import type { AccountStore } from '../../store/accountStore';
 import type { TokenStore } from '../../store/tokenStore';
+import { createTestIdempotencyGuard } from '../../testing/inMemoryIdempotencyStore';
 import { createApp } from '.';
 
 const SECRETS = [
@@ -155,8 +156,8 @@ const makeApp = async (accessTokenExpiresAt: Date | null) => {
   const app = createApp({
     services: {
       accountService,
-      listingService: new ListingService({ ebay }),
-      orderService: new OrderService({ ebay }),
+      listingService: new ListingService({ ebay, idempotency: createTestIdempotencyGuard() }),
+      orderService: new OrderService({ ebay, idempotency: createTestIdempotencyGuard() }),
     },
     http: {
       apiKey: API_KEY,

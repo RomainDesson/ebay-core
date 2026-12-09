@@ -1,6 +1,9 @@
-import { Router } from 'express';
+import { type Request, Router } from 'express';
 import { asyncHandler } from '../asyncHandler';
 import type { AccountServicePort, ListingServicePort, OrderServicePort } from './types';
+
+/** The Idempotency-Key header, as sent (validated by the service); undefined when absent. */
+const idempotencyKeyOf = (req: Request): string | undefined => req.get('Idempotency-Key');
 
 export function accountsRouter(
   accountService: AccountServicePort,
@@ -83,10 +86,12 @@ export function accountsRouter(
   );
 
   // Changes the price and/or quantity of a listing: { "price"?, "quantityAvailable"? }; never replayed.
+  // Optional Idempotency-Key header (same for the variation and shipping writes below).
   router.patch(
     '/accounts/:id/listings/:itemId',
     asyncHandler(async (req, res) => {
-      res.json(await listingService.updateListing(req.params.id, req.params.itemId, req.body));
+      const { id, itemId } = req.params;
+      res.json(await listingService.updateListing(id, itemId, req.body, idempotencyKeyOf(req)));
     }),
   );
 
@@ -95,7 +100,9 @@ export function accountsRouter(
     '/accounts/:id/listings/:itemId/variations/:sku',
     asyncHandler(async (req, res) => {
       const { id, itemId, sku } = req.params;
-      res.json(await listingService.updateVariation(id, itemId, sku, req.body));
+      res.json(
+        await listingService.updateVariation(id, itemId, sku, req.body, idempotencyKeyOf(req)),
+      );
     }),
   );
 
@@ -128,7 +135,8 @@ export function accountsRouter(
   router.post(
     '/accounts/:id/orders/:orderId/shipping',
     asyncHandler(async (req, res) => {
-      res.json(await orderService.shipOrder(req.params.id, req.params.orderId, req.body));
+      const { id, orderId } = req.params;
+      res.json(await orderService.shipOrder(id, orderId, req.body, idempotencyKeyOf(req)));
     }),
   );
 

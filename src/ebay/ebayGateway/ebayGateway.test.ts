@@ -10,6 +10,7 @@ import { createEbayGateway } from '.';
 
 const config = EBAY_CONFIG;
 const INVENTORY_READ_SCOPE = 'https://api.ebay.com/oauth/api_scope/sell.inventory.readonly';
+const INVENTORY_WRITE_SCOPE = 'https://api.ebay.com/oauth/api_scope/sell.inventory';
 const NOW = 1_800_000_000_000;
 const ACCOUNT_ID = '11111111-2222-4333-8444-555555555555';
 
@@ -1223,6 +1224,282 @@ describe('createEbayGateway', () => {
 
         // Then
         expect(error.code).toBe('EBAY_API_ERROR');
+      });
+    });
+  });
+
+  describe('onWritten of the writes', () => {
+    const WRITE_ACCOUNT: Account = {
+      ...ACCOUNT,
+      marketplaceId: 'EBAY_FR',
+      scopes: ['scope/a', FULFILLMENT_SCOPE, INVENTORY_READ_SCOPE, INVENTORY_WRITE_SCOPE],
+    };
+    const ITEM_ID = '110553212345';
+    const ORDER_ID = '27-12345-67890';
+    const SHIPMENT = {
+      carrier: 'COLISSIMO',
+      trackingNumber: '6A123',
+      shippedAt: '2026-12-09T10:00:00.000Z',
+    };
+    const REVISION = { price: '15.00' };
+
+    const ebayOrder = (status: string) => ({
+      orderId: ORDER_ID,
+      sellerId: 'seller_shop',
+      creationDate: '2026-11-02T10:15:30.000Z',
+      orderFulfillmentStatus: status,
+      orderPaymentStatus: 'PAID',
+      cancelStatus: { cancelState: 'NONE_REQUESTED' },
+      buyer: { username: 'buyer_one' },
+      pricingSummary: { total: { value: '10.50', currency: 'EUR' } },
+      lineItems: [
+        {
+          lineItemId: '1',
+          legacyItemId: ITEM_ID,
+          title: 'Vintage lamp',
+          quantity: 1,
+          lineItemFulfillmentStatus: status === 'NOT_STARTED' ? 'NOT_STARTED' : 'FULFILLED',
+          lineItemCost: { value: '10.50', currency: 'EUR' },
+        },
+      ],
+    });
+
+    const getItemXml = (variations = false) =>
+      `<?xml version="1.0" encoding="UTF-8"?><GetItemResponse xmlns="urn:ebay:apis:eBLBaseComponents"><Ack>Success</Ack><Item><ItemID>${ITEM_ID}</ItemID><Title>Vintage lamp</Title><Quantity>3</Quantity><Seller><UserID>seller_shop</UserID></Seller><SellingStatus><CurrentPrice currencyID="EUR">12.50</CurrentPrice><QuantitySold>1</QuantitySold><ListingStatus>Active</ListingStatus></SellingStatus><ListingDetails><ViewItemURL>https://www.ebay.fr/itm/${ITEM_ID}</ViewItemURL></ListingDetails>${variations ? '<Variations><Variation><SKU>TS-0</SKU><StartPrice currencyID="EUR">12.50</StartPrice><Quantity>3</Quantity><SellingStatus><QuantitySold>1</QuantitySold></SellingStatus><VariationSpecifics><NameValueList><Name>Size</Name><Value>S</Value></NameValueList></VariationSpecifics></Variation></Variations>' : ''}</Item></GetItemResponse>`;
+
+    const reviseXml = `<?xml version="1.0" encoding="UTF-8"?><ReviseInventoryStatusResponse xmlns="urn:ebay:apis:eBLBaseComponents"><Ack>Success</Ack></ReviseInventoryStatusResponse>`;
+    const reviseFailureXml = (code: string) =>
+      `<?xml version="1.0" encoding="UTF-8"?><ReviseInventoryStatusResponse xmlns="urn:ebay:apis:eBLBaseComponents"><Ack>Failure</Ack><Errors><ErrorCode>${code}</ErrorCode><SeverityCode>Error</SeverityCode></Errors></ReviseInventoryStatusResponse>`;
+
+    const isWrite = (body: unknown) => String(body).includes('ReviseInventoryStatusRequest');
+
+    /** Listing: reads answer `reads` in turn (an Error rejects), the write answers `write`. */
+    const listingSetup = (options: { reads: (string | Error)[]; write?: string | Error }) => {
+      const ctx = setup({ found: WRITE_ACCOUNT });
+      const reads = [...options.reads];
+      ctx.request.get.mockResolvedValue({ data: EBAY_USER });
+      ctx.request.post.mockImplementation(async (_url: string, body: unknown) => {
+        const next = isWrite(body) ? (options.write ?? reviseXml) : reads.shift();
+        if (next instanceof Error) throw next;
+        return { data: next };
+      });
+      return ctx;
+    };
+
+    /** Order: the order reads answer `orders` in turn, the write answers `write`. */
+    const orderSetup = (options: { orders: (unknown | Error)[]; write?: Error }) => {
+      const ctx = setup({ found: WRITE_ACCOUNT });
+      const orders = [...options.orders];
+      ctx.request.get.mockImplementation(async (url: string) => {
+        if (url.includes('/commerce/identity/')) return { data: EBAY_USER };
+        if (url.includes('shipping_fulfillment')) return { data: { fulfillments: [] } };
+        const next = orders.shift();
+        if (next instanceof Error) throw next;
+        return { data: next };
+      });
+      ctx.request.post.mockImplementation(async () => {
+        if (options.write) throw options.write;
+        return { data: {} };
+      });
+      return ctx;
+    };
+
+    describe('shipOrder', () => {
+      it('should call onWritten once, after the write and before the re-read', async () => {
+        // Given
+        const { gateway, request } = orderSetup({
+          orders: [ebayOrder('NOT_STARTED'), ebayOrder('FULFILLED')],
+        });
+        const getsWhenCalled: number[] = [];
+        const onWritten = jest.fn(() => {
+          getsWhenCalled.push(request.get.mock.calls.length);
+        });
+
+        // When
+        await gateway.shipOrder(ACCOUNT_ID, ORDER_ID, SHIPMENT, onWritten);
+
+        // Then
+        expect(onWritten).toHaveBeenCalledTimes(1);
+        expect(request.post).toHaveBeenCalledTimes(1);
+        expect(request.get.mock.calls.length).toBeGreaterThan(getsWhenCalled[0]);
+      });
+
+      it('should have called onWritten once when the re-read fails', async () => {
+        // Given
+        const notFound = httpError(404, { errors: [{ errorId: 32100, message: 'nope' }] });
+        const { gateway } = orderSetup({ orders: [ebayOrder('NOT_STARTED'), notFound] });
+        const onWritten = jest.fn();
+
+        // When
+        const error = await rejectionOf(
+          gateway.shipOrder(ACCOUNT_ID, ORDER_ID, SHIPMENT, onWritten),
+        );
+
+        // Then
+        expect(error.code).toBe('NOT_FOUND');
+        expect(onWritten).toHaveBeenCalledTimes(1);
+      });
+
+      it('should not call onWritten when the write fails', async () => {
+        // Given
+        const { gateway } = orderSetup({
+          orders: [ebayOrder('NOT_STARTED')],
+          write: httpError(400, { errors: [{ errorId: 1, message: 'nope' }] }),
+        });
+        const onWritten = jest.fn();
+
+        // When
+        await rejectionOf(gateway.shipOrder(ACCOUNT_ID, ORDER_ID, SHIPMENT, onWritten));
+
+        // Then
+        expect(onWritten).not.toHaveBeenCalled();
+      });
+
+      it('should not call onWritten when the order is not shippable', async () => {
+        // Given
+        const { gateway, request } = orderSetup({ orders: [ebayOrder('FULFILLED')] });
+        const onWritten = jest.fn();
+
+        // When
+        const error = await rejectionOf(
+          gateway.shipOrder(ACCOUNT_ID, ORDER_ID, SHIPMENT, onWritten),
+        );
+
+        // Then
+        expect(error.code).toBe('ORDER_NOT_SHIPPABLE');
+        expect(request.post).not.toHaveBeenCalled();
+        expect(onWritten).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('reviseListing', () => {
+      it('should call onWritten once, after the write and before the re-read', async () => {
+        // Given
+        const { gateway, request } = listingSetup({ reads: [getItemXml(), getItemXml()] });
+        const writesWhenCalled: number[] = [];
+        const onWritten = jest.fn(() => {
+          writesWhenCalled.push(request.post.mock.calls.length);
+        });
+
+        // When
+        await gateway.reviseListing(ACCOUNT_ID, ITEM_ID, REVISION, onWritten);
+
+        // Then
+        expect(onWritten).toHaveBeenCalledTimes(1);
+        // GetItem + write done, the second GetItem not yet
+        expect(writesWhenCalled).toEqual([2]);
+      });
+
+      it('should have called onWritten once when the re-read fails', async () => {
+        // Given
+        const { gateway } = listingSetup({ reads: [getItemXml(), tradingHttpError(500)] });
+        const onWritten = jest.fn();
+
+        // When
+        const error = await rejectionOf(
+          gateway.reviseListing(ACCOUNT_ID, ITEM_ID, REVISION, onWritten),
+        );
+
+        // Then
+        expect(error.code).toBe('EBAY_API_ERROR');
+        expect(onWritten).toHaveBeenCalledTimes(1);
+      });
+
+      it('should not call onWritten when the write fails', async () => {
+        // Given
+        const { gateway } = listingSetup({
+          reads: [getItemXml()],
+          write: reviseFailureXml('21916750'),
+        });
+        const onWritten = jest.fn();
+
+        // When
+        await rejectionOf(gateway.reviseListing(ACCOUNT_ID, ITEM_ID, REVISION, onWritten));
+
+        // Then
+        expect(onWritten).not.toHaveBeenCalled();
+      });
+
+      it('should not call onWritten when the listing has variations', async () => {
+        // Given
+        const { gateway } = listingSetup({ reads: [getItemXml(true)] });
+        const onWritten = jest.fn();
+
+        // When
+        const error = await rejectionOf(
+          gateway.reviseListing(ACCOUNT_ID, ITEM_ID, REVISION, onWritten),
+        );
+
+        // Then
+        expect(error.code).toBe('LISTING_HAS_VARIATIONS');
+        expect(onWritten).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('reviseVariation', () => {
+      it('should call onWritten once, after the write and before the re-read', async () => {
+        // Given
+        const { gateway, request } = listingSetup({
+          reads: [getItemXml(true), getItemXml(true)],
+        });
+        const writesWhenCalled: number[] = [];
+        const onWritten = jest.fn(() => {
+          writesWhenCalled.push(request.post.mock.calls.length);
+        });
+
+        // When
+        await gateway.reviseVariation(ACCOUNT_ID, ITEM_ID, 'TS-0', REVISION, onWritten);
+
+        // Then
+        expect(onWritten).toHaveBeenCalledTimes(1);
+        expect(writesWhenCalled).toEqual([2]);
+      });
+
+      it('should have called onWritten once when the re-read fails', async () => {
+        // Given
+        const { gateway } = listingSetup({ reads: [getItemXml(true), tradingHttpError(500)] });
+        const onWritten = jest.fn();
+
+        // When
+        const error = await rejectionOf(
+          gateway.reviseVariation(ACCOUNT_ID, ITEM_ID, 'TS-0', REVISION, onWritten),
+        );
+
+        // Then
+        expect(error.code).toBe('EBAY_API_ERROR');
+        expect(onWritten).toHaveBeenCalledTimes(1);
+      });
+
+      it('should not call onWritten when the SKU is unknown', async () => {
+        // Given
+        const { gateway } = listingSetup({ reads: [getItemXml(true)] });
+        const onWritten = jest.fn();
+
+        // When
+        const error = await rejectionOf(
+          gateway.reviseVariation(ACCOUNT_ID, ITEM_ID, 'NOPE', REVISION, onWritten),
+        );
+
+        // Then
+        expect(error.code).toBe('NOT_FOUND');
+        expect(onWritten).not.toHaveBeenCalled();
+      });
+
+      it('should not call onWritten when the write fails', async () => {
+        // Given
+        const { gateway } = listingSetup({
+          reads: [getItemXml(true)],
+          write: reviseFailureXml('21916750'),
+        });
+        const onWritten = jest.fn();
+
+        // When
+        await rejectionOf(
+          gateway.reviseVariation(ACCOUNT_ID, ITEM_ID, 'TS-0', REVISION, onWritten),
+        );
+
+        // Then
+        expect(onWritten).not.toHaveBeenCalled();
       });
     });
   });

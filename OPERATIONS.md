@@ -17,6 +17,7 @@ La clé de la gateway étant unique, sa limite (`RATE_LIMIT_MAX`) est partagée 
 - L'**access token** (durée de vie d'environ 2 h) est stocké tel quel : il expire seul et sert de repère aux écritures conditionnelles du refresh.
 - Les identifiants de l'application eBay et les autres secrets ne sont jamais en base : variables d'environnement seulement.
 - Aucun token ni secret dans les logs ni dans les réponses de l'API.
+- La table `IdempotencyKey` (clés d'idempotence des écritures, 24 h) ne contient ni token ni réponse : clé, route, empreinte du corps, état et dates. Elle est dans les sauvegardes avec le reste de la base ; ses lignes expirent seules (supprimées à la réservation suivante), elle reste petite.
 
 ## Sauvegarde et restauration
 
