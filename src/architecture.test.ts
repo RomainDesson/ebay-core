@@ -171,7 +171,7 @@ const disallowedSrcFiles = (files: string[]): string[] =>
   );
 
 /** A service folder never imports another service folder, except the shared modules. */
-const SHARED_SERVICE_MODULES = ['pagination', 'oauthState'];
+const SHARED_SERVICE_MODULES = ['pagination', 'oauthState', 'idempotency'];
 const forbiddenCrossService = (specifier: string, file: string): boolean => {
   const target = resolveRelative(file, specifier);
   if (target === undefined || !isInside(target, SERVICES_DIR)) return false;
@@ -556,6 +556,7 @@ describe('architecture', () => {
       expect(forbiddenCrossService('@/services/accountService', file)).toBe(true);
       expect(forbiddenCrossService('../pagination', file)).toBe(false);
       expect(forbiddenCrossService('../oauthState', file)).toBe(false);
+      expect(forbiddenCrossService('../idempotency', file)).toBe(false);
       expect(forbiddenCrossService('./schemas', file)).toBe(false);
       expect(forbiddenCrossService('../../validation', file)).toBe(false);
     });

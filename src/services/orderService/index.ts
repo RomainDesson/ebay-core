@@ -1,10 +1,12 @@
 import type { EbayGateway, Order, OrderDetails } from '../../ebay';
 import { parseAccountId, parseId, parseWith } from '../../validation';
+import type { IdempotencyGuard } from '../idempotency';
 import type { Page } from '../pagination';
 import { listOrdersQuerySchema, orderIdSchema, shipOrderSchema } from './schemas';
 
 export interface OrderServiceDependencies {
-  ebay: Pick<EbayGateway, 'listOrders' | 'getOrder' | 'shipOrder'>;
+  ebay: Pick<EbayGateway, 'listOrders' | 'getOrder' | 'getOrderSummary' | 'shipOrder'>;
+  idempotency: Pick<IdempotencyGuard, 'run'>;
 }
 
 /** Order use cases, per account; eBay is called on each request (no cache). */
@@ -37,8 +39,16 @@ export class OrderService {
     return this.deps.ebay.getOrder(accountId, orderId);
   }
 
-  /** Ships the whole order with a tracking number (shippedAt: now by default); bad input first. */
-  async shipOrder(accountId: string, orderId: string, body: unknown): Promise<Order> {
+  /**
+   * Ships the whole order with a tracking number (shippedAt: now by default); bad input first.
+   * With an Idempotency-Key, a retry after success reads the order again instead of shipping.
+   */
+  async shipOrder(
+    accountId: string,
+    orderId: string,
+    body: unknown,
+    idempotencyKey?: string,
+  ): Promise<Order> {
     parseAccountId(accountId);
     parseId(orderIdSchema, orderId, 'Order not found');
     const { shippedAt, ...shipment } = parseWith(
@@ -46,9 +56,19 @@ export class OrderService {
       body,
       'Invalid body: carrier (letters, digits, _ and -), trackingNumber (letters and digits), shippedAt? (ISO 8601 UTC, not in the future), and nothing else',
     );
-    return this.deps.ebay.shipOrder(accountId, orderId, {
-      ...shipment,
-      shippedAt: shippedAt ?? new Date().toISOString(),
-    });
+    return this.deps.idempotency.run(
+      {
+        accountId,
+        key: idempotencyKey,
+        route: `POST /accounts/${accountId}/orders/${orderId}/shipping`,
+        body,
+      },
+      () =>
+        this.deps.ebay.shipOrder(accountId, orderId, {
+          ...shipment,
+          shippedAt: shippedAt ?? new Date().toISOString(),
+        }),
+      () => this.deps.ebay.getOrderSummary(accountId, orderId),
+    );
   }
 }

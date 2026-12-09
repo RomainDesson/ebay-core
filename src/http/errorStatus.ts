@@ -16,6 +16,9 @@ export const HTTP_STATUS_BY_CODE: Record<ErrorCode, number> = {
   LISTING_ENDED: 409,
   LISTING_HAS_VARIATIONS: 409,
   ORDER_NOT_SHIPPABLE: 409,
+  // Same key, other request: the request itself is wrong, not the resource state (IETF draft).
+  IDEMPOTENCY_KEY_REUSED: 422,
+  IDEMPOTENCY_IN_PROGRESS: 409,
   VALIDATION_ERROR: 400,
   NOT_FOUND: 404,
   RATE_LIMITED: 429,

@@ -11,6 +11,7 @@ import {
 } from '../../contract';
 import type { ErrorCode } from '../../errors';
 import { labelSchema } from '../../services/accountService/schemas';
+import { idempotencyKeySchema } from '../../services/idempotency/schemas';
 import {
   endListingSchema,
   itemIdSchema,
@@ -29,7 +30,7 @@ import { PUBLIC_ROUTES } from '../app';
 import { HTTP_STATUS_BY_CODE } from '../errorStatus';
 
 /** Version of the REST contract (semver). */
-const API_VERSION = '1.3.0';
+const API_VERSION = '1.4.0';
 
 type Method = 'get' | 'post' | 'patch' | 'delete';
 
@@ -45,6 +46,8 @@ type RouteSpec = {
   response: z.ZodType | 'html';
   /** Codes specific to the route; the common ones are added by `commonErrors`. */
   errors: ErrorCode[];
+  /** Accepts the optional Idempotency-Key header (non-idempotent eBay writes). */
+  idempotent?: true;
 };
 
 const PATH_PARAMS: Record<string, { schema: z.ZodType; description: string }> = {
@@ -184,6 +187,7 @@ const ROUTES: RouteSpec[] = [
     path: '/accounts/{id}/listings/{itemId}',
     operationId: 'updateListing',
     summary: 'Changes the price and/or quantity of a listing; never replayed',
+    idempotent: true,
     body: updateListingSchema,
     response: listingDetailsSchema,
     errors: [...EBAY_WRITE, 'LISTING_ENDED', 'LISTING_HAS_VARIATIONS'],
@@ -193,6 +197,7 @@ const ROUTES: RouteSpec[] = [
     path: '/accounts/{id}/listings/{itemId}/variations/{sku}',
     operationId: 'updateVariation',
     summary: 'Changes the price and/or quantity of one variation; never replayed',
+    idempotent: true,
     body: updateListingSchema,
     response: listingDetailsSchema,
     errors: [...EBAY_WRITE, 'LISTING_ENDED'],
@@ -228,6 +233,7 @@ const ROUTES: RouteSpec[] = [
     path: '/accounts/{id}/orders/{orderId}/shipping',
     operationId: 'shipOrder',
     summary: 'Ships the whole order with a tracking number; never replayed',
+    idempotent: true,
     body: shipOrderSchema,
     response: orderSchema,
     errors: [...EBAY_WRITE, 'ORDER_NOT_SHIPPABLE'],
@@ -266,6 +272,7 @@ const commonErrors = (route: RouteSpec): ErrorCode[] => [
   ...(route.path === '/health' ? [] : (['RATE_LIMITED'] as const)),
   ...(route.body ? BODY_ERRORS : []),
   ...(route.path.includes('{id}') ? (['NOT_FOUND'] as const) : []),
+  ...(route.idempotent ? (['IDEMPOTENCY_KEY_REUSED', 'IDEMPOTENCY_IN_PROGRESS'] as const) : []),
 ];
 
 const ALL_CODES = Object.keys(HTTP_STATUS_BY_CODE) as ErrorCode[];
@@ -322,6 +329,17 @@ const parametersOf = (route: RouteSpec): JsonSchema[] => [
     // Output side: the query string is coerced before the rules apply (page "2" → 2).
     schema: toSchema(schema, 'output'),
   })),
+  ...(route.idempotent
+    ? [
+        {
+          name: 'Idempotency-Key',
+          in: 'header',
+          required: false,
+          description: idempotencyKeySchema.description,
+          schema: toSchema(idempotencyKeySchema, 'input'),
+        },
+      ]
+    : []),
 ];
 
 const operationOf = (route: RouteSpec): JsonSchema => {

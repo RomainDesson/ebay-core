@@ -69,6 +69,8 @@ export interface EbayGateway {
   listOrders(accountId: string, query: OrderQuery): Promise<{ items: Order[]; total: number }>;
   /** An order of the account's seller, with its shipping address; NOT_FOUND when unknown. */
   getOrder(accountId: string, orderId: string): Promise<OrderDetails>;
+  /** The same order without its address: the format of shipOrder's response. */
+  getOrderSummary(accountId: string, orderId: string): Promise<Order>;
   /**
    * Ships every line of an order of the account's seller not shipped yet, then reads it again
    * (without address). NOT_FOUND / ORDER_NOT_SHIPPABLE before any write; never replayed.
@@ -95,6 +97,13 @@ export function createEbayGateway({ clients }: EbayGatewayDependencies): EbayGat
       accountId,
       (client) => fetchListing(client, itemId, sellerUsernameOf(client)),
       { requiredScopes: [INVENTORY_READ_SCOPE] },
+    );
+
+  const getOrderSummary = (accountId: string, orderId: string) =>
+    clients.withAccount(
+      accountId,
+      (client) => fetchOrderSummary(client, orderId, sellerUsernameOf(client)),
+      { requiredScopes: [FULFILLMENT_SCOPE] },
     );
 
   /** Read before any write: ownership (NOT_FOUND) and status (LISTING_ENDED). */
@@ -193,6 +202,8 @@ export function createEbayGateway({ clients }: EbayGatewayDependencies): EbayGat
       );
     },
 
+    getOrderSummary,
+
     async shipOrder(accountId, orderId, shipment) {
       const scopes = { requiredScopes: [FULFILLMENT_SCOPE] };
       const lines = await clients.withAccount(
@@ -206,11 +217,7 @@ export function createEbayGateway({ clients }: EbayGatewayDependencies): EbayGat
         { ...scopes, write: true },
       );
       // The shipment exists from here: if this read fails, the client gets an error anyway.
-      return clients.withAccount(
-        accountId,
-        (client) => fetchOrderSummary(client, orderId, sellerUsernameOf(client)),
-        scopes,
-      );
+      return getOrderSummary(accountId, orderId);
     },
   };
 }

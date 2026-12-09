@@ -1,5 +1,6 @@
 import type { EbayGateway, Listing, ListingDetails } from '../../ebay';
 import { parseAccountId, parseId, parseWith } from '../../validation';
+import type { IdempotencyGuard } from '../idempotency';
 import type { Page } from '../pagination';
 import {
   END_REASONS,
@@ -19,6 +20,7 @@ export interface ListingServiceDependencies {
     EbayGateway,
     'listActiveListings' | 'getListing' | 'reviseListing' | 'reviseVariation' | 'endListing'
   >;
+  idempotency: Pick<IdempotencyGuard, 'run'>;
 }
 
 /** Listing use cases, per account; eBay is called on each request (no cache). */
@@ -44,26 +46,53 @@ export class ListingService {
     return this.deps.ebay.getListing(accountId, itemId);
   }
 
-  /** Price and/or quantity in one eBay write, then read again; bad input fails before any call. */
-  async updateListing(accountId: string, itemId: string, body: unknown): Promise<ListingDetails> {
+  /**
+   * Price and/or quantity in one eBay write, then read again; bad input fails before any call.
+   * With an Idempotency-Key, a retry after success reads the listing again instead of writing.
+   */
+  async updateListing(
+    accountId: string,
+    itemId: string,
+    body: unknown,
+    idempotencyKey?: string,
+  ): Promise<ListingDetails> {
     parseAccountId(accountId);
     parseId(itemIdSchema, itemId, 'Listing not found');
     const revision = parseWith(updateListingSchema, body, INVALID_REVISION);
-    return this.deps.ebay.reviseListing(accountId, itemId, revision);
+    return this.deps.idempotency.run(
+      {
+        accountId,
+        key: idempotencyKey,
+        route: `PATCH /accounts/${accountId}/listings/${itemId}`,
+        body,
+      },
+      () => this.deps.ebay.reviseListing(accountId, itemId, revision),
+      () => this.deps.ebay.getListing(accountId, itemId),
+    );
   }
 
-  /** One variation (by SKU) in one eBay write, then read again; bad input fails before any call. */
+  /** One variation (by SKU) in one eBay write, then read again; same Idempotency-Key rules. */
   async updateVariation(
     accountId: string,
     itemId: string,
     sku: string,
     body: unknown,
+    idempotencyKey?: string,
   ): Promise<ListingDetails> {
     parseAccountId(accountId);
     parseId(itemIdSchema, itemId, 'Listing not found');
     parseId(skuSchema, sku, 'Variation not found');
     const revision = parseWith(updateListingSchema, body, INVALID_REVISION);
-    return this.deps.ebay.reviseVariation(accountId, itemId, sku, revision);
+    return this.deps.idempotency.run(
+      {
+        accountId,
+        key: idempotencyKey,
+        route: `PATCH /accounts/${accountId}/listings/${itemId}/variations/${sku}`,
+        body,
+      },
+      () => this.deps.ebay.reviseVariation(accountId, itemId, sku, revision),
+      () => this.deps.ebay.getListing(accountId, itemId),
+    );
   }
 
   /** Ends a listing early, then reads it again; an ended one is returned without any write. */

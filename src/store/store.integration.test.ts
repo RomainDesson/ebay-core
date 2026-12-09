@@ -15,6 +15,7 @@ import {
 } from './accountStore';
 import { PrismaAccountStore } from './prismaAccountStore';
 import { createPrismaClient } from './prismaClient';
+import { PrismaIdempotencyStore } from './prismaIdempotencyStore';
 import { PrismaTokenStore } from './prismaTokenStore';
 import { type AccountTokens, UnreadableTokenError } from './tokenStore';
 
@@ -133,12 +134,14 @@ class Stores {
   readonly prisma: PrismaClient;
   readonly accounts: PrismaAccountStore;
   readonly tokens: PrismaTokenStore;
+  readonly idempotency: PrismaIdempotencyStore;
 
   constructor(key: Buffer) {
     const cipher = createTokenCipher(key);
     this.prisma = createPrismaClient(databaseUrl as string);
     this.accounts = new PrismaAccountStore(this.prisma, cipher);
     this.tokens = new PrismaTokenStore(this.prisma, cipher);
+    this.idempotency = new PrismaIdempotencyStore(this.prisma);
   }
 
   createAccount(label = 'shop'): Promise<Account> {
@@ -455,6 +458,174 @@ describe('store on Postgres', () => {
 
       // Then
       expect(deleted).toBe(false);
+    });
+  });
+
+  describe('idempotency keys', () => {
+    const NOW = new Date('2026-12-09T10:00:00Z');
+    const reservation = (accountId: string, overrides: Record<string, unknown> = {}) => ({
+      accountId,
+      key: 'key-1',
+      route: 'POST /accounts/x/orders/1/shipping',
+      bodyHash: 'hash-1',
+      now: NOW,
+      expiresAt: new Date(NOW.getTime() + 24 * 60 * 60 * 1000),
+      ...overrides,
+    });
+
+    it('should reserve a key once when two reservations race', async () => {
+      // Given
+      const account = await stores.createAccount();
+
+      // When
+      const outcomes = await Promise.all([
+        stores.idempotency.reserve(reservation(account.id)),
+        stores.idempotency.reserve(reservation(account.id)),
+      ]);
+
+      // Then
+      expect(outcomes.map((o) => o.outcome).sort()).toEqual(['RESERVED', 'TAKEN']);
+    });
+
+    it('should answer TAKEN with the stored route, hash and status', async () => {
+      // Given
+      const account = await stores.createAccount();
+      await stores.idempotency.reserve(reservation(account.id));
+
+      // When
+      const second = await stores.idempotency.reserve(reservation(account.id));
+
+      // Then
+      expect(second).toEqual({
+        outcome: 'TAKEN',
+        record: {
+          route: 'POST /accounts/x/orders/1/shipping',
+          bodyHash: 'hash-1',
+          status: 'IN_PROGRESS',
+        },
+      });
+    });
+
+    it('should delete an expired key and reserve it again', async () => {
+      // Given
+      const account = await stores.createAccount();
+      await stores.idempotency.reserve(reservation(account.id));
+      const later = new Date(NOW.getTime() + 24 * 60 * 60 * 1000);
+
+      // When
+      const again = await stores.idempotency.reserve(
+        reservation(account.id, {
+          now: later,
+          expiresAt: new Date(later.getTime() + 24 * 60 * 60 * 1000),
+          bodyHash: 'hash-2',
+        }),
+      );
+
+      // Then
+      expect(again).toEqual({ outcome: 'RESERVED' });
+      const row = await stores.prisma.idempotencyKey.findUniqueOrThrow({
+        where: { accountId_key: { accountId: account.id, key: 'key-1' } },
+      });
+      expect(row.bodyHash).toBe('hash-2');
+    });
+
+    it('should delete the expired keys of the other accounts too', async () => {
+      // Given
+      const other = await stores.createAccount('other');
+      const account = await stores.createAccount('mine');
+      await stores.idempotency.reserve(reservation(other.id));
+      const later = new Date(NOW.getTime() + 25 * 60 * 60 * 1000);
+
+      // When
+      await stores.idempotency.reserve(
+        reservation(account.id, {
+          now: later,
+          expiresAt: new Date(later.getTime() + 24 * 60 * 60 * 1000),
+        }),
+      );
+
+      // Then
+      expect(await stores.prisma.idempotencyKey.count({ where: { accountId: other.id } })).toBe(0);
+    });
+
+    it('should answer TAKEN DONE once the key is completed', async () => {
+      // Given
+      const account = await stores.createAccount();
+      await stores.idempotency.reserve(reservation(account.id));
+      await stores.idempotency.complete(account.id, 'key-1');
+
+      // When
+      const second = await stores.idempotency.reserve(reservation(account.id));
+
+      // Then
+      expect(second).toEqual({
+        outcome: 'TAKEN',
+        record: expect.objectContaining({ status: 'DONE' }),
+      });
+    });
+
+    it('should reserve a key again once it is released', async () => {
+      // Given
+      const account = await stores.createAccount();
+      await stores.idempotency.reserve(reservation(account.id));
+      await stores.idempotency.release(account.id, 'key-1');
+
+      // When
+      const second = await stores.idempotency.reserve(reservation(account.id));
+
+      // Then
+      expect(second).toEqual({ outcome: 'RESERVED' });
+    });
+
+    it('should not release a completed key', async () => {
+      // Given
+      const account = await stores.createAccount();
+      await stores.idempotency.reserve(reservation(account.id));
+      await stores.idempotency.complete(account.id, 'key-1');
+
+      // When
+      await stores.idempotency.release(account.id, 'key-1');
+
+      // Then
+      const second = await stores.idempotency.reserve(reservation(account.id));
+      expect(second.outcome).toBe('TAKEN');
+    });
+
+    it('should answer ACCOUNT_NOT_FOUND for an unknown account', async () => {
+      // When
+      const outcome = await stores.idempotency.reserve(reservation(randomUUID()));
+
+      // Then
+      expect(outcome).toEqual({ outcome: 'ACCOUNT_NOT_FOUND' });
+    });
+
+    it('should delete the keys of a deleted account', async () => {
+      // Given
+      const account = await stores.createAccount();
+      await stores.idempotency.reserve(reservation(account.id));
+
+      // When
+      await stores.accounts.delete(account.id);
+
+      // Then
+      expect(await stores.prisma.idempotencyKey.count({ where: { accountId: account.id } })).toBe(
+        0,
+      );
+    });
+
+    it('should accept the same key on two accounts', async () => {
+      // Given
+      const first = await stores.createAccount('first');
+      const second = await stores.createAccount('second');
+
+      // When
+      const outcomes = await Promise.all([
+        stores.idempotency.reserve(reservation(first.id)),
+        stores.idempotency.reserve(reservation(second.id)),
+      ]);
+
+      // Then
+      expect(outcomes).toEqual([{ outcome: 'RESERVED' }, { outcome: 'RESERVED' }]);
     });
   });
 

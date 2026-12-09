@@ -5,12 +5,14 @@ import { FULFILLMENT_SCOPE } from '../../ebay/scopes';
 import { toLogSafe } from '../../errors';
 import { makeTestLogger } from '../../logging/testLogger';
 import { AccountService } from '../../services/accountService';
+import { IdempotencyGuard } from '../../services/idempotency';
 import { ListingService } from '../../services/listingService';
 import { createOAuthStateSigner } from '../../services/oauthState';
 import { OrderService } from '../../services/orderService';
 import type { Account, AccountStore } from '../../store/accountStore';
 import type { TokenStore } from '../../store/tokenStore';
 import { EBAY_CONFIG, httpConfig } from '../../testing/fixtures';
+import { createInMemoryIdempotencyStore } from '../../testing/inMemoryIdempotencyStore';
 import { createApp } from '.';
 
 const API_KEY = 'orders-test-gateway-api-key-0123456789';
@@ -279,6 +281,8 @@ const setup = (account: Account | null) => {
     }),
   });
   const testLogger = makeTestLogger();
+  const idempotencyStore = createInMemoryIdempotencyStore();
+  const idempotency = new IdempotencyGuard({ store: idempotencyStore.store });
   const app = createApp({
     services: {
       accountService: new AccountService({
@@ -293,14 +297,14 @@ const setup = (account: Account | null) => {
         stateSigner: createOAuthStateSigner('orders-test-state-secret-0123456789abcdef'),
         marketplaceId: 'EBAY_FR',
       }),
-      listingService: new ListingService({ ebay }),
-      orderService: new OrderService({ ebay }),
+      listingService: new ListingService({ ebay, idempotency }),
+      orderService: new OrderService({ ebay, idempotency }),
     },
     http: HTTP,
     logSerializer: toLogSafe,
     logger: testLogger.logger,
   });
-  return { app, ebayRequest, testLogger, tokenStore };
+  return { app, ebayRequest, testLogger, tokenStore, idempotencyStore };
 };
 
 /** Consumer-facing page of orders: GET /accounts/:id/orders. */
@@ -1360,10 +1364,12 @@ class ShippingPage {
   readonly ebayRequest: ReturnType<typeof setup>['ebayRequest'];
   readonly testLogger: ReturnType<typeof setup>['testLogger'];
   private readonly app: ReturnType<typeof setup>['app'];
+  readonly idempotencyStore: ReturnType<typeof setup>['idempotencyStore']['store'];
   private readonly tokenStore: ReturnType<typeof setup>['tokenStore'];
 
   constructor(account: Account | null = connectedAccount()) {
-    const { app, ebayRequest, testLogger, tokenStore } = setup(account);
+    const { app, ebayRequest, testLogger, tokenStore, idempotencyStore } = setup(account);
+    this.idempotencyStore = idempotencyStore.store;
     this.app = app;
     this.ebayRequest = ebayRequest;
     this.testLogger = testLogger;
@@ -1392,6 +1398,11 @@ class ShippingPage {
   ship(body: unknown = SHIPMENT, orderId = ORDER_ID, id = ACCOUNT_ID) {
     const call = request(this.app).post(`/accounts/${id}/orders/${orderId}/shipping`).set(AUTH);
     return body === null ? call : call.send(body as object);
+  }
+
+  /** Same as `ship`, with an Idempotency-Key header. */
+  shipWithKey(key: string, body: unknown = SHIPMENT, orderId = ORDER_ID) {
+    return this.ship(body, orderId).set('Idempotency-Key', key);
   }
 
   /** Writes sent to eBay so far, with the body parsed. */
@@ -1715,6 +1726,201 @@ describe('POST /accounts/:id/orders/:orderId/shipping', () => {
       for (const value of ['Marie Martin', '3 avenue Foch', ...PERSONAL]) {
         expect(output).not.toContain(value);
       }
+    });
+  });
+});
+
+describe('POST /accounts/:id/orders/:orderId/shipping with an Idempotency-Key', () => {
+  describe('retry after a success', () => {
+    it('should write once and answer the same body again, read from eBay', async () => {
+      // Given
+      const page = new ShippingPage();
+      page.ebayAnswers([TO_SHIP, SHIPPED]);
+      const first = await page.shipWithKey('key-1');
+
+      // When
+      const retry = await page.shipWithKey('key-1');
+
+      // Then
+      expect(first.status).toBe(200);
+      expect(retry.status).toBe(200);
+      expect(retry.body).toEqual(first.body);
+      expect(retry.body).toEqual(shippedOrderFormat());
+      expect(page.writes).toHaveLength(1);
+    });
+
+    it('should accept the same JSON body with its keys in another order', async () => {
+      // Given
+      const page = new ShippingPage();
+      page.ebayAnswers([TO_SHIP, SHIPPED]);
+      await page.shipWithKey('key-1', { carrier: 'COLISSIMO', trackingNumber: '6A12345678901' });
+
+      // When
+      const retry = await page.shipWithKey('key-1', {
+        trackingNumber: '6A12345678901',
+        carrier: 'COLISSIMO',
+      });
+
+      // Then
+      expect(retry.status).toBe(200);
+      expect(page.writes).toHaveLength(1);
+    });
+
+    it('should never leak personal data in the replayed answer', async () => {
+      // Given
+      const page = new ShippingPage();
+      page.ebayAnswers([TO_SHIP, SHIPPED]);
+      await page.shipWithKey('key-1');
+
+      // When
+      const retry = await page.shipWithKey('key-1');
+
+      // Then
+      for (const value of ['Marie Martin', '3 avenue Foch', ...PERSONAL]) {
+        expect(retry.text).not.toContain(value);
+      }
+    });
+  });
+
+  describe('key reused', () => {
+    it('should answer 422 IDEMPOTENCY_KEY_REUSED, without writing, for another body', async () => {
+      // Given
+      const page = new ShippingPage();
+      page.ebayAnswers([TO_SHIP, SHIPPED]);
+      await page.shipWithKey('key-1');
+
+      // When
+      const res = await page.shipWithKey('key-1', { ...SHIPMENT, trackingNumber: 'OTHER123' });
+
+      // Then
+      expect(res.status).toBe(422);
+      expect(res.body.error.code).toBe('IDEMPOTENCY_KEY_REUSED');
+      expect(page.writes).toHaveLength(1);
+    });
+
+    it('should answer 422 IDEMPOTENCY_KEY_REUSED, without writing, for another order', async () => {
+      // Given
+      const page = new ShippingPage();
+      page.ebayAnswers([TO_SHIP, SHIPPED]);
+      await page.shipWithKey('key-1');
+
+      // When
+      const res = await page.shipWithKey('key-1', SHIPMENT, '27-12345-67891');
+
+      // Then
+      expect(res.status).toBe(422);
+      expect(res.body.error.code).toBe('IDEMPOTENCY_KEY_REUSED');
+      expect(page.writes).toHaveLength(1);
+    });
+  });
+
+  describe('first call still in progress', () => {
+    it('should answer 409 IDEMPOTENCY_IN_PROGRESS, without writing', async () => {
+      // Given
+      const page = new ShippingPage();
+      page.ebayAnswers([TO_SHIP, SHIPPED]);
+      page.ebayRequest.post.mockRejectedValueOnce(httpError(500, TO_SHIP));
+      const failed = await page.shipWithKey('key-1');
+
+      // When
+      const retry = await page.shipWithKey('key-1');
+
+      // Then
+      expect(failed.status).toBe(502);
+      expect(retry.status).toBe(409);
+      expect(retry.body.error.code).toBe('IDEMPOTENCY_IN_PROGRESS');
+      expect(page.writes).toHaveLength(1);
+    });
+  });
+
+  describe('first call refused', () => {
+    it('should release the key so that a retry writes', async () => {
+      // Given
+      const page = new ShippingPage();
+      page.ebayAnswers([SHIPPED]);
+      const refused = await page.shipWithKey('key-1');
+      page.ebayAnswers([TO_SHIP, SHIPPED]);
+
+      // When
+      const retry = await page.shipWithKey('key-1');
+
+      // Then
+      expect(refused.status).toBe(409);
+      expect(refused.body.error.code).toBe('ORDER_NOT_SHIPPABLE');
+      expect(retry.status).toBe(200);
+      expect(page.writes).toHaveLength(1);
+    });
+  });
+
+  describe('validation', () => {
+    it.each([
+      ['an empty key', ''],
+      ['a key of 256 characters', 'a'.repeat(256)],
+      ['a key with a non-ASCII character', 'clé-1'],
+    ])(
+      'should answer 400 VALIDATION_ERROR for %s, without writing nor reserving',
+      async (_label, key) => {
+        // Given
+        const page = new ShippingPage();
+        page.ebayAnswers([TO_SHIP, SHIPPED]);
+
+        // When
+        const res = await page.ship().set('Idempotency-Key', key);
+
+        // Then
+        expect(res.status).toBe(400);
+        expect(res.body.error.code).toBe('VALIDATION_ERROR');
+        expect(page.writes).toHaveLength(0);
+        expect(page.idempotencyStore.reserve).not.toHaveBeenCalled();
+      },
+    );
+
+    it('should answer the path and body errors of today before looking at the key', async () => {
+      // Given
+      const page = new ShippingPage();
+
+      // When
+      const badOrder = await page.shipWithKey('key-1', SHIPMENT, '12345-1');
+      const badBody = await page.shipWithKey('key-1', { carrier: 'COLISSIMO' });
+
+      // Then
+      expect(badOrder.status).toBe(404);
+      expect(badBody.status).toBe(400);
+      expect(page.idempotencyStore.reserve).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('account', () => {
+    it('should answer 404 NOT_FOUND without writing when the store does not know the account', async () => {
+      // Given
+      const page = new ShippingPage();
+      page.ebayAnswers([TO_SHIP, SHIPPED]);
+      page.idempotencyStore.reserve.mockResolvedValueOnce({ outcome: 'ACCOUNT_NOT_FOUND' });
+
+      // When
+      const res = await page.shipWithKey('key-1');
+
+      // Then
+      expect(res.status).toBe(404);
+      expect(res.body.error.code).toBe('NOT_FOUND');
+      expect(page.writes).toHaveLength(0);
+    });
+  });
+
+  describe('without the header', () => {
+    it('should write each time and leave the idempotency store alone', async () => {
+      // Given
+      const page = new ShippingPage();
+      page.ebayAnswers([TO_SHIP, SHIPPED]);
+
+      // When
+      const res = await page.ship();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(page.writes).toHaveLength(1);
+      expect(page.idempotencyStore.reserve).not.toHaveBeenCalled();
+      expect(page.idempotencyStore.complete).not.toHaveBeenCalled();
     });
   });
 });

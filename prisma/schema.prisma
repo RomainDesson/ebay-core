@@ -18,16 +18,17 @@ enum AccountStatus {
 }
 
 model Account {
-  id            String        @id @default(uuid()) @db.Uuid
-  label         String
+  id              String           @id @default(uuid()) @db.Uuid
+  label           String
   /// One gateway account per eBay seller (several NULLs allowed for PENDING accounts).
-  ebayUserId    String?       @unique
-  marketplaceId String
-  status        AccountStatus @default(PENDING)
-  scopes        String[]
-  createdAt     DateTime      @default(now())
-  updatedAt     DateTime      @updatedAt
-  token         Token?
+  ebayUserId      String?          @unique
+  marketplaceId   String
+  status          AccountStatus    @default(PENDING)
+  scopes          String[]
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+  token           Token?
+  idempotencyKeys IdempotencyKey[]
 }
 
 model Token {
@@ -39,4 +40,27 @@ model Token {
   refreshTokenEncrypted String
   refreshTokenExpiresAt DateTime?
   updatedAt             DateTime  @updatedAt
+}
+
+enum IdempotencyStatus {
+  IN_PROGRESS
+  DONE
+}
+
+/// Idempotency-Key of a write (#120): never the response, only what identifies the request.
+model IdempotencyKey {
+  accountId String            @db.Uuid
+  account   Account           @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  key       String
+  /// Method + path of the write, e.g. "POST /accounts/<id>/orders/<orderId>/shipping".
+  route     String
+  /// SHA-256 (hex) of the canonical JSON body.
+  bodyHash  String
+  status    IdempotencyStatus @default(IN_PROGRESS)
+  createdAt DateTime          @default(now())
+  /// Expired keys are deleted by the next reservation (no background job).
+  expiresAt DateTime
+
+  @@id([accountId, key])
+  @@index([expiresAt])
 }
