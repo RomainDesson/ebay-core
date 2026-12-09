@@ -30,6 +30,10 @@ export function ebayStatusOf(error: unknown): number | undefined {
   return undefined;
 }
 
+/** True when the first error of a failed REST call has this errorId (ebay-api's `errorCode`). */
+export const hasEbayErrorId = (error: unknown, errorId: string): boolean =>
+  String((Object(error) as LibError).errorCode) === errorId;
+
 /**
  * Trading answers a refused token in HTTP 200 + Ack Failure (IAF token expired or invalid, auth
  * token invalid or hard expired): ebay-api throws them without any HTTP status.

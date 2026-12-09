@@ -45,6 +45,12 @@ Contrôle automatique : le job CI `contract` ([.github/workflows/ci.yml](.github
 
 Ce que l'outil ne voit pas (sens d'un champ, nouvelle règle métier sur une même forme) reste à juger en revue.
 
+## 1.1.1
+
+Corrections.
+
+- Détail d'une commande (`GET /accounts/{id}/orders/{orderId}`) et envoi du suivi (`POST /accounts/{id}/orders/{orderId}/shipping`) : une commande inconnue répond `404 NOT_FOUND`, comme le contrat le déclare, et non plus `502 EBAY_API_ERROR`. eBay production répond à une commande inconnue par une erreur 400 (32100) et non par un 404.
+
 ## 1.1.0
 
 Ajouts non cassants.
