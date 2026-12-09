@@ -157,6 +157,8 @@ const orderDetails = () => ({
   paidAt: null,
   shippedAt: null,
   shippingService: null,
+  refunds: [],
+  refundedTotal: { amount: '0.00', currency: 'EUR' },
   items: [{ ...order(1).items[0], deliveryCost: null, ebayCollectedTaxes: [] }],
   shipTo: {
     fullName: 'Marie Martin',
@@ -202,6 +204,21 @@ const billedOrder = () => {
     ],
   };
 };
+
+const ebayRefund = (override: Record<string, unknown> = {}) => ({
+  refundId: 'secret-refund-id',
+  refundReferenceId: 'secret-refund-reference',
+  amount: { value: '5.5', currency: 'EUR' },
+  refundDate: '2026-11-05T09:00:00+01:00',
+  refundStatus: 'REFUNDED',
+  ...override,
+});
+
+// Order carrying refunds in its payment summary.
+const refundedOrder = (refunds: unknown[] = [ebayRefund()]) => ({
+  ...ebayOrderDetail(),
+  paymentSummary: { refunds },
+});
 
 const httpError = (
   status: number,
@@ -417,6 +434,20 @@ describe('GET /accounts/:id/orders', () => {
 
       // Then
       for (const value of PERSONAL) expect(res.text).not.toContain(value);
+    });
+
+    it('should not expose the refunds of the detail', async () => {
+      // Given
+      const page = new OrdersPage();
+      page.ebayAnswersOrders([refundedOrder()]);
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(Object.keys(res.body.items[0])).not.toContain('refunds');
+      expect(Object.keys(res.body.items[0])).not.toContain('refundedTotal');
     });
 
     it('should not expose the billing fields of the detail', async () => {
@@ -847,6 +878,91 @@ describe('GET /accounts/:id/orders/:orderId', () => {
       // Then
       expect(res.status).toBe(200);
       expect(res.body.buyer).toMatchObject({ email: null, fullName: null, address: null });
+    });
+  });
+
+  describe('refunds', () => {
+    it('should answer no refund and a zero refundedTotal in the order currency when eBay sends none', async () => {
+      // Given
+      const page = new OrderDetailsPage();
+      page.ebayAnswers(ebayOrderDetail());
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.refunds).toEqual([]);
+      expect(res.body.refundedTotal).toEqual({ amount: '0.00', currency: 'EUR' });
+    });
+
+    it('should expose a partial refund with its amount, date and status but not its eBay ids', async () => {
+      // Given
+      const page = new OrderDetailsPage();
+      page.ebayAnswers(refundedOrder());
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.refunds).toEqual([
+        {
+          amount: { amount: '5.50', currency: 'EUR' },
+          date: '2026-11-05T08:00:00.000Z',
+          status: 'REFUNDED',
+        },
+      ]);
+      expect(res.body.refundedTotal).toEqual({ amount: '5.50', currency: 'EUR' });
+      expect(res.text).not.toContain('secret-refund');
+    });
+
+    it('should sum only the REFUNDED refunds, in cents', async () => {
+      // Given
+      const page = new OrderDetailsPage();
+      page.ebayAnswers(
+        refundedOrder([
+          ebayRefund({ amount: { value: '0.10', currency: 'EUR' } }),
+          ebayRefund({ amount: { value: '0.20', currency: 'EUR' } }),
+          ebayRefund({ amount: { value: '7.00', currency: 'EUR' }, refundStatus: 'PENDING' }),
+          ebayRefund({ amount: { value: '3.00', currency: 'EUR' }, refundStatus: 'FAILED' }),
+        ]),
+      );
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.refunds.map((r: { status: string }) => r.status)).toEqual([
+        'REFUNDED',
+        'REFUNDED',
+        'PENDING',
+        'FAILED',
+      ]);
+      expect(res.body.refundedTotal).toEqual({ amount: '0.30', currency: 'EUR' });
+    });
+
+    it.each([
+      ['an unknown status', { refundStatus: 'SOMETHING_NEW' }],
+      ['no status', { refundStatus: undefined }],
+      ['no amount', { amount: undefined }],
+      ['no currency', { amount: { value: '5.50' } }],
+      ['no date', { refundDate: undefined }],
+      ['an invalid amount', { amount: { value: '1.234', currency: 'EUR' } }],
+      ['an invalid date', { refundDate: 'yesterday' }],
+      ['a currency different from the order', { amount: { value: '5.50', currency: 'USD' } }],
+    ])('should answer 502 EBAY_API_ERROR when a refund has %s', async (_label, override) => {
+      // Given
+      const page = new OrderDetailsPage();
+      page.ebayAnswers(refundedOrder([ebayRefund(override)]));
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(502);
+      expect(res.body.error.code).toBe('EBAY_API_ERROR');
     });
   });
 

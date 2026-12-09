@@ -651,6 +651,8 @@ Même format, plus l'adresse de livraison et les champs utiles à une facture. S
 | `shippingService`            | chaîne ou `null`                      | Service d'expédition choisi (`shippingServiceCode` d'eBay)                                                                                                                                                         |
 | `items[].deliveryCost`       | `{ amount, currency }` ou `null`      | Frais de port de la ligne                                                                                                                                                                                          |
 | `items[].ebayCollectedTaxes` | tableau de `{ type, amount, method }` | Taxes collectées et reversées par eBay (ex. `VAT`, méthode `NET`) ; `[]` sans taxe                                                                                                                                 |
+| `refunds`                    | tableau de `{ amount, date, status }` | Remboursements eBay de la commande (`date` ISO UTC ; `status` : `PENDING`, `REFUNDED`, `FAILED`) ; `[]` sans remboursement                                                                                         |
+| `refundedTotal`              | `{ amount, currency }`                | Somme des remboursements `REFUNDED` seulement, calculée par la gateway ; `"0.00"` sans remboursement. Montant d'un avoir                                                                                           |
 
 ```bash
 curl -s $GW/accounts/$ACCOUNT/orders/12-34567-89012 -H "$AUTH"
@@ -691,6 +693,14 @@ curl -s $GW/accounts/$ACCOUNT/orders/12-34567-89012 -H "$AUTH"
   "paidAt": "2026-11-30T09:16:00.000Z",
   "shippedAt": null,
   "shippingService": "FR_ColiposteColissimo",
+  "refunds": [
+    {
+      "amount": { "amount": "10.00", "currency": "EUR" },
+      "date": "2026-12-02T14:00:00.000Z",
+      "status": "REFUNDED"
+    }
+  ],
+  "refundedTotal": { "amount": "10.00", "currency": "EUR" },
   "shipTo": {
     "fullName": "Camille Exemple",
     "addressLine1": "1 rue de l'Exemple",
@@ -704,6 +714,8 @@ curl -s $GW/accounts/$ACCOUNT/orders/12-34567-89012 -H "$AUTH"
 ```
 
 Chaque champ de `shipTo` et de `buyer.address` peut être `null` ; `shipTo` vaut `null` si eBay n'envoie aucune adresse. eBay cesse d'envoyer certaines données de l'acheteur : l'e-mail 14 jours après la commande, le nom et les lignes de rue de l'adresse (`addressLine1`, `addressLine2`) 90 jours après. Ces champs passent alors à `null`. Source : doc eBay Sell Fulfillment `getOrder`, types `ExtendedContact` (`buyer.buyerRegistrationAddress`, champs `email` et `fullName`) et `Address` (`addressLine1`, `addressLine2`).
+
+Remboursements : `refunds` reprend `paymentSummary.refunds` de `getOrder` (remboursements de toute la commande, pas ceux d'une ligne). Un remboursement `PENDING` ou `FAILED` n'entre pas dans `refundedTotal`. Ce montant suffit pour un avoir, total ou partiel ; `paymentStatus` (`PARTIALLY_REFUNDED`, `FULLY_REFUNDED`) dit s'il y en a un. La liste des commandes n'a ni `refunds` ni `refundedTotal`.
 
 **Conséquence pour un client de facturation** : lire le détail de la commande peu après la vente, dans les 14 jours pour avoir l'e-mail, et garder de son côté ce dont la facture a besoin. ebay-core ne stocke rien et ne pourra pas les rendre plus tard.
 

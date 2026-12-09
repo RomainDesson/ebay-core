@@ -29,7 +29,7 @@ import { PUBLIC_ROUTES } from '../app';
 import { HTTP_STATUS_BY_CODE } from '../errorStatus';
 
 /** Version of the REST contract (semver). */
-const API_VERSION = '1.2.0';
+const API_VERSION = '1.3.0';
 
 type Method = 'get' | 'post' | 'patch' | 'delete';
 
