@@ -3,7 +3,9 @@ import {
   type Amount,
   type Order,
   type OrderDetails,
+  orderDetailsSchema,
   orderSchema,
+  type Refund,
   type ShipTo,
 } from '../../contract';
 import { AppError } from '../../errors';
@@ -59,7 +61,10 @@ interface EbayOrder {
     };
   };
   pricingSummary?: { total?: EbayAmount; deliveryCost?: EbayAmount };
-  paymentSummary?: { payments?: { paymentDate?: string }[] };
+  paymentSummary?: {
+    payments?: { paymentDate?: string }[];
+    refunds?: { amount?: EbayAmount; refundDate?: string; refundStatus?: string }[];
+  };
   lineItems?: {
     lineItemId?: string;
     /** NOT_STARTED, IN_PROGRESS or FULFILLED. */
@@ -256,6 +261,26 @@ const paidAtOf = (order: EbayOrderDetails): string | null =>
     'payment date',
   );
 
+// Whitelist: refundId and refundReferenceId are never read.
+const refundsOf = (order: EbayOrderDetails, currency: string): Refund[] =>
+  (order.paymentSummary?.refunds ?? []).map((refund) => {
+    const amount = amountOf(refund.amount, 'refund');
+    if (amount.currency !== currency) throw invalidResponse('refund currency differs from order');
+    const status = orderDetailsSchema.shape.refunds.element.shape.status.safeParse(
+      required(refund.refundStatus, 'refund status'),
+    );
+    if (!status.success) throw invalidResponse('refund status unknown');
+    return { amount, date: dateOf(refund.refundDate, 'refund date'), status: status.data };
+  });
+
+// Integer cents, never a float: "0.10" + "0.20" is "0.30".
+const refundedTotalOf = (refunds: Refund[], currency: string): OrderDetails['refundedTotal'] => {
+  const cents = refunds
+    .filter((refund) => refund.status === 'REFUNDED')
+    .reduce((sum, refund) => sum + Number(refund.amount.amount.replace('.', '')), 0);
+  return { amount: `${Math.floor(cents / 100)}.${String(cents % 100).padStart(2, '0')}`, currency };
+};
+
 /**
  * Date of the latest shipment (Fulfillment getShippingFulfillments): getOrder has none. Skipped
  * for an order not shipped at all.
@@ -287,6 +312,7 @@ export async function fetchOrder(
 ): Promise<OrderDetails> {
   const data = await readOrder(client, orderId, sellerUsername);
   const order = toOrder(data);
+  const refunds = refundsOf(data, order.total.currency);
   return {
     ...order,
     buyer: buyerOf(data),
@@ -297,6 +323,8 @@ export async function fetchOrder(
     shippedAt: await shippedAtOf(client, data, orderId),
     shippingService:
       data.fulfillmentStartInstructions?.[0]?.shippingStep?.shippingServiceCode ?? null,
+    refunds,
+    refundedTotal: refundedTotalOf(refunds, order.total.currency),
   };
 }
 

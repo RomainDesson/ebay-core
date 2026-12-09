@@ -168,6 +168,15 @@ const orderDetailsItemSchema = orderSchema.shape.items.element.extend({
   ebayCollectedTaxes: z.array(ebayCollectedTaxSchema).describe('Empty when eBay collects none'),
 });
 
+/** A refund of the whole order, as eBay reports it. */
+const refundSchema = z.object({
+  amount: amountSchema,
+  date: z.string().describe('ISO 8601, UTC'),
+  status: z.enum(['PENDING', 'REFUNDED', 'FAILED']),
+});
+
+export type Refund = z.infer<typeof refundSchema>;
+
 /**
  * One order with its shipping address and billing data: only the detail exposes the buyer's
  * name, email and addresses.
@@ -182,6 +191,10 @@ export const orderDetailsSchema = orderSchema.extend({
   paidAt: z.string().nullable().describe('ISO 8601, UTC; null while unpaid'),
   shippedAt: z.string().nullable().describe('ISO 8601, UTC, latest shipment; null if not shipped'),
   shippingService: z.string().nullable().describe('eBay shippingServiceCode'),
+  refunds: z.array(refundSchema).describe('Refunds of the whole order; empty when none'),
+  refundedTotal: amountSchema.describe(
+    'Sum of the REFUNDED refunds, computed by the gateway; 0.00 in the order currency when none',
+  ),
 });
 
 export type OrderDetails = z.infer<typeof orderDetailsSchema>;
