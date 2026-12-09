@@ -42,6 +42,7 @@ Contrôle automatique : le job CI `contract` ([.github/workflows/ci.yml](.github
 - `info.version` qui descend : la PR échoue.
 - Pas encore de contrat sur `main` : rien à comparer, le job passe.
 - Les avertissements (`WARN`, ex. nouveau status d'erreur) n'échouent pas : ils restent dans le log, à relire en revue.
+- Seule exception aux erreurs : un nouveau code d'erreur. oasdiff le signale en erreur (`response-property-enum-value-added` sur la propriété `error/code`), alors que la politique le classe en mineur. Le job lance oasdiff en sortie JSON, et le filtre [scripts/lib/oasdiffBreaking.jq](scripts/lib/oasdiffBreaking.jq) écarte ces seules entrées, en les affichant dans le log. Une valeur ajoutée à un autre enum de réponse (statuts, `paymentStatus`…) bloque toujours.
 
 Ce que l'outil ne voit pas (sens d'un champ, nouvelle règle métier sur une même forme) reste à juger en revue.
 

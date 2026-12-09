@@ -73,7 +73,20 @@ jobs:
             # Major bump: breaking changes are allowed, still listed in the log.
             "$RUNNER_TEMP/oasdiff" breaking "$RUNNER_TEMP/base.json" "$contract"
           else
-            "$RUNNER_TEMP/oasdiff" breaking "$RUNNER_TEMP/base.json" "$contract" --fail-on ERR
+            # A new error code is a minor change: scripts/lib/oasdiffBreaking.jq sets those
+            # oasdiff errors aside; any other error blocks. Full report (warnings too) first.
+            "$RUNNER_TEMP/oasdiff" breaking "$RUNNER_TEMP/base.json" "$contract"
+            "$RUNNER_TEMP/oasdiff" breaking "$RUNNER_TEMP/base.json" "$contract" \
+              --format json --lang en > "$RUNNER_TEMP/breaking.json"
+            jq -f scripts/lib/oasdiffBreaking.jq "$RUNNER_TEMP/breaking.json" > "$RUNNER_TEMP/verdict.json"
+            line='"\(.operation) \(.path): [\(.id)] \(.text)"'
+            echo "Ignored (new error code, minor):"
+            jq -r ".ignored[] | \"  \" + $line" "$RUNNER_TEMP/verdict.json"
+            if [ "$(jq '.blocking | length' "$RUNNER_TEMP/verdict.json")" -gt 0 ]; then
+              jq -r ".blocking[] | \"::error::\" + $line" "$RUNNER_TEMP/verdict.json"
+              exit 1
+            fi
+            echo "No breaking change."
           fi
 
   smoke:
