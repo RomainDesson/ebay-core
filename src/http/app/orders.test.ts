@@ -43,6 +43,7 @@ const ebayOrder = (n: number) => ({
   sellerId: SELLER,
   creationDate: `2026-11-0${n}T10:15:30.000Z`,
   orderFulfillmentStatus: n === 1 ? 'NOT_STARTED' : 'FULFILLED',
+  orderPaymentStatus: n === 1 ? 'PAID' : 'PENDING',
   cancelStatus: { cancelState: 'NONE_REQUESTED' },
   buyer: {
     username: `buyer_${n}`,
@@ -71,6 +72,7 @@ const order = (n: number) => ({
   id: `27-12345-6789${n}`,
   createdAt: `2026-11-0${n}T10:15:30.000Z`,
   status: n === 1 ? 'TO_SHIP' : 'SHIPPED',
+  paymentStatus: n === 1 ? 'PAID' : 'PENDING',
   buyer: { username: `buyer_${n}` },
   total: { amount: `${n}5.00`, currency: 'EUR' },
   items: [

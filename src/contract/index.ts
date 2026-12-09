@@ -100,6 +100,11 @@ export const orderSchema = z.object({
   id: z.string(),
   createdAt: z.string().describe('ISO 8601, UTC'),
   status: z.enum(['TO_SHIP', 'PARTIALLY_SHIPPED', 'SHIPPED', 'CANCELLED']),
+  paymentStatus: z
+    .enum(['PAID', 'PENDING', 'FAILED', 'PARTIALLY_REFUNDED', 'FULLY_REFUNDED'])
+    .describe(
+      'eBay orderPaymentStatus, copied as is; a refunded order keeps its shipping status, only this field says it',
+    ),
   buyer: z.object({ username: z.string() }),
   total: amountSchema.describe('Total paid by the buyer'),
   items: z.array(
