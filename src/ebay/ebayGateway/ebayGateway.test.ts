@@ -981,6 +981,7 @@ describe('createEbayGateway', () => {
       sellerId: 'seller_shop',
       creationDate: '2026-11-02T10:15:30.000Z',
       orderFulfillmentStatus: 'NOT_STARTED',
+      orderPaymentStatus: 'PAID',
       cancelStatus: { cancelState: 'NONE_REQUESTED' },
       buyer: {
         username: 'buyer_one',
@@ -1079,6 +1080,7 @@ describe('createEbayGateway', () => {
               id: '27-12345-67890',
               createdAt: '2026-11-02T10:15:30.000Z',
               status: 'TO_SHIP',
+              paymentStatus: 'PAID',
               buyer: { username: 'buyer_one' },
               total: { amount: '25.00', currency: 'EUR' },
               items: [
@@ -1101,6 +1103,21 @@ describe('createEbayGateway', () => {
           ],
         });
       });
+
+      it.each(['PENDING', 'FAILED', 'PARTIALLY_REFUNDED', 'FULLY_REFUNDED'])(
+        'should copy the eBay payment status %s as is',
+        async (paymentStatus) => {
+          // Given
+          const { gateway, request } = ordersSetup();
+          ebayAnswers(request, [ebayOrder({ orderPaymentStatus: paymentStatus })], 1);
+
+          // When
+          const page = await gateway.listOrders(ACCOUNT_ID, QUERY);
+
+          // Then
+          expect(page.items[0].paymentStatus).toBe(paymentStatus);
+        },
+      );
 
       it.each([
         ['NOT_STARTED', 'NONE_REQUESTED', 'TO_SHIP'],
@@ -1135,6 +1152,8 @@ describe('createEbayGateway', () => {
         ['pricingSummary.total.currency', { pricingSummary: { total: { value: '1.00' } } }],
         ['orderFulfillmentStatus', { orderFulfillmentStatus: undefined }],
         ['an unknown orderFulfillmentStatus', { orderFulfillmentStatus: 'WHATEVER' }],
+        ['orderPaymentStatus', { orderPaymentStatus: undefined }],
+        ['an unknown orderPaymentStatus', { orderPaymentStatus: 'WHATEVER' }],
       ])('should answer EBAY_API_ERROR when an order has %s', async (_label, overrides) => {
         // Given
         const { gateway, request } = ordersSetup();

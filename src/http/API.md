@@ -580,15 +580,16 @@ Réponse : l'annonce relue, `"status": "ENDED"`. Termine toute l'annonce, variat
 
 Format d'une commande :
 
-| Champ       | Type                                                   | Sens                                                                                                                               |
-| ----------- | ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `id`        | chaîne                                                 | N° de commande eBay (`12-34567-89012`)                                                                                             |
-| `createdAt` | date ISO UTC                                           | Date de la commande                                                                                                                |
-| `status`    | `TO_SHIP`, `PARTIALLY_SHIPPED`, `SHIPPED`, `CANCELLED` | Statut d'expédition                                                                                                                |
-| `buyer`     | `{ username }`                                         | Pseudo de l'acheteur (ni nom ni adresse)                                                                                           |
-| `total`     | `{ amount, currency }`                                 | Total payé par l'acheteur                                                                                                          |
-| `items`     | tableau                                                | Lignes : `listingId`, `title`, `sku` (ou `null`), `quantity` (quantité achetée), `lineTotal` (prix de la ligne, quantité comprise) |
-| `shipTo`    | objet ou `null`                                        | **Détail seulement** : adresse de livraison                                                                                        |
+| Champ           | Type                                                                | Sens                                                                                                                               |
+| --------------- | ------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `id`            | chaîne                                                              | N° de commande eBay (`12-34567-89012`)                                                                                             |
+| `createdAt`     | date ISO UTC                                                        | Date de la commande                                                                                                                |
+| `status`        | `TO_SHIP`, `PARTIALLY_SHIPPED`, `SHIPPED`, `CANCELLED`              | Statut d'expédition                                                                                                                |
+| `paymentStatus` | `PAID`, `PENDING`, `FAILED`, `PARTIALLY_REFUNDED`, `FULLY_REFUNDED` | Statut de paiement eBay, recopié tel quel. Une commande remboursée garde son `status` d'expédition : seul ce champ le dit          |
+| `buyer`         | `{ username }`                                                      | Pseudo de l'acheteur (ni nom ni adresse)                                                                                           |
+| `total`         | `{ amount, currency }`                                              | Total payé par l'acheteur                                                                                                          |
+| `items`         | tableau                                                             | Lignes : `listingId`, `title`, `sku` (ou `null`), `quantity` (quantité achetée), `lineTotal` (prix de la ligne, quantité comprise) |
+| `shipTo`        | objet ou `null`                                                     | **Détail seulement** : adresse de livraison                                                                                        |
 
 Le détail ajoute aussi les champs de facturation (voir plus bas).
 
@@ -614,6 +615,7 @@ curl -s "$GW/accounts/$ACCOUNT/orders?status=to_ship&since=2026-11-01T00:00:00Z"
       "id": "12-34567-89012",
       "createdAt": "2026-11-30T09:15:00.000Z",
       "status": "TO_SHIP",
+      "paymentStatus": "PAID",
       "buyer": { "username": "acheteur_exemple" },
       "total": { "amount": "44.80", "currency": "EUR" },
       "items": [
@@ -659,6 +661,7 @@ curl -s $GW/accounts/$ACCOUNT/orders/12-34567-89012 -H "$AUTH"
   "id": "12-34567-89012",
   "createdAt": "2026-11-30T09:15:00.000Z",
   "status": "TO_SHIP",
+  "paymentStatus": "PAID",
   "buyer": {
     "username": "acheteur_exemple",
     "email": "relais-exemple@members.ebay.fr",

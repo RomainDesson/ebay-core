@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "ebay-core",
-    "version": "1.1.1",
+    "version": "1.2.0",
     "description": "Gateway for eBay seller accounts. Errors: { \"error\": { \"code\", \"message\", \"details\"? } }."
   },
   "security": [
@@ -5430,6 +5430,17 @@
                               "CANCELLED"
                             ]
                           },
+                          "paymentStatus": {
+                            "type": "string",
+                            "enum": [
+                              "PAID",
+                              "PENDING",
+                              "FAILED",
+                              "PARTIALLY_REFUNDED",
+                              "FULLY_REFUNDED"
+                            ],
+                            "description": "eBay orderPaymentStatus, copied as is; a refunded order keeps its shipping status, only this field says it"
+                          },
                           "buyer": {
                             "type": "object",
                             "properties": {
@@ -5514,6 +5525,7 @@
                           "id",
                           "createdAt",
                           "status",
+                          "paymentStatus",
                           "buyer",
                           "total",
                           "items"
@@ -5892,6 +5904,17 @@
                         "CANCELLED"
                       ]
                     },
+                    "paymentStatus": {
+                      "type": "string",
+                      "enum": [
+                        "PAID",
+                        "PENDING",
+                        "FAILED",
+                        "PARTIALLY_REFUNDED",
+                        "FULLY_REFUNDED"
+                      ],
+                      "description": "eBay orderPaymentStatus, copied as is; a refunded order keeps its shipping status, only this field says it"
+                    },
                     "buyer": {
                       "type": "object",
                       "properties": {
@@ -6232,6 +6255,7 @@
                     "id",
                     "createdAt",
                     "status",
+                    "paymentStatus",
                     "buyer",
                     "total",
                     "items",
@@ -6582,6 +6606,17 @@
                         "CANCELLED"
                       ]
                     },
+                    "paymentStatus": {
+                      "type": "string",
+                      "enum": [
+                        "PAID",
+                        "PENDING",
+                        "FAILED",
+                        "PARTIALLY_REFUNDED",
+                        "FULLY_REFUNDED"
+                      ],
+                      "description": "eBay orderPaymentStatus, copied as is; a refunded order keeps its shipping status, only this field says it"
+                    },
                     "buyer": {
                       "type": "object",
                       "properties": {
@@ -6666,6 +6701,7 @@
                     "id",
                     "createdAt",
                     "status",
+                    "paymentStatus",
                     "buyer",
                     "total",
                     "items"
