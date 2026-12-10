@@ -1040,4 +1040,19 @@ describe('createApp', () => {
       expect(build).toEqual(expect.any(Function));
     });
   });
+
+  describe('reads with a trailing slash', () => {
+    it('should keep the account list unchanged with a trailing slash', async () => {
+      // Given
+      const app = makeApp();
+      const plain = await request(app).get('/accounts').set(AUTH);
+
+      // When
+      const slashed = await request(app).get('/accounts/').set(AUTH);
+
+      // Then
+      expect(slashed.status).toBe(plain.status);
+      expect(slashed.body).toEqual(plain.body);
+    });
+  });
 });
