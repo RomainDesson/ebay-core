@@ -9,6 +9,11 @@ export interface ListingPagination {
   pageSize: number;
 }
 
+/** One page of listings, optionally searched: title contains `q` (case-insensitive) or exact SKU. */
+export interface ListingQuery extends ListingPagination {
+  q?: string;
+}
+
 /** The XML parser gives one element as an object, several as an array. */
 type OneOrMany<T> = T | T[];
 
@@ -29,6 +34,7 @@ interface TradingVariation {
 interface TradingItem {
   ItemID?: string;
   Title?: string;
+  SKU?: string;
   Quantity?: string;
   Seller?: { UserID?: string };
   SellingStatus?: {
@@ -45,6 +51,11 @@ interface GetMyeBaySellingResponse {
     ItemArray?: { Item?: TradingItem[] };
     PaginationResult?: { TotalNumberOfEntries?: string };
   };
+}
+
+interface GetSellerListResponse {
+  ItemArray?: { Item?: TradingItem[] };
+  PaginationResult?: { TotalNumberOfEntries?: string };
 }
 
 /** Ack Success always carries the item; failures are thrown by ebay-api. */
@@ -168,26 +179,157 @@ const toListing = (
   };
 };
 
+/** One page of raw eBay items and eBay's total. */
+type TradingPage = { items: TradingItem[]; total: number };
+
 /** `total` is required as soon as eBay sends an ActiveList (absent: no active listing). */
 const totalOf = (activeList: GetMyeBaySellingResponse['ActiveList']): number =>
   activeList === undefined ? 0 : count(activeList.PaginationResult?.TotalNumberOfEntries, 'total');
 
-/** Active listings of the client's seller (Trading GetMyeBaySelling), one page. */
-export async function fetchActiveListings(
+const fetchActivePage = async (
   client: EbayApiClient,
-  { page, pageSize }: ListingPagination,
-): Promise<{ items: Listing[]; total: number }> {
+  page: number,
+  pageSize: number,
+): Promise<TradingPage> => {
   const data: GetMyeBaySellingResponse = await callTrading(client, () =>
     client.trading.GetMyeBaySelling(
       { ActiveList: { Include: true, Pagination: { EntriesPerPage: pageSize, PageNumber: page } } },
       STRING_VALUES,
     ),
   );
-  const activeList = data.ActiveList;
+  return { items: data.ActiveList?.ItemArray?.Item ?? [], total: totalOf(data.ActiveList) };
+};
+
+/** Ended listings are kept about 90 days by eBay; GetSellerList windows stay under 120 days. */
+const ENDED_WINDOW_MS = 90 * 24 * 60 * 60 * 1000;
+
+/**
+ * Listings ended between `from` and `to` (Trading GetSellerList), most recent first. Only
+ * ReturnAll returns the variations; the descriptions it also returns never leave this module.
+ */
+const fetchEndedPage = async (
+  client: EbayApiClient,
+  window: { from: string; to: string },
+  page: number,
+  pageSize: number,
+): Promise<TradingPage> => {
+  const data = (await callTrading(client, () =>
+    client.trading.GetSellerList(
+      {
+        EndTimeFrom: window.from,
+        EndTimeTo: window.to,
+        IncludeVariations: true,
+        DetailLevel: 'ReturnAll',
+        Sort: 1,
+        Pagination: { EntriesPerPage: pageSize, PageNumber: page },
+      },
+      STRING_VALUES,
+    ),
+  )) as unknown as GetSellerListResponse;
   return {
-    items: (activeList?.ItemArray?.Item ?? []).map((item) => toListing(client, item, 'ACTIVE')),
-    total: totalOf(activeList),
+    items: data.ItemArray?.Item ?? [],
+    total: count(data.PaginationResult?.TotalNumberOfEntries, 'total'),
   };
+};
+
+/** How a search reads eBay: page size, bound and pages read at once. */
+interface SearchPlan {
+  ebayPageSize: number;
+  maxPages: number;
+  concurrency: number;
+}
+
+/** Active listings: eBay's own cap is 25,000 (125 pages of 200); light pages, 5 at once. */
+const ACTIVE_SEARCH: SearchPlan = { ebayPageSize: 200, maxPages: 125, concurrency: 5 };
+/** Ended listings: heavy ReturnAll pages, one at a time, at most 1,000 listings (~30 s). */
+const ENDED_SEARCH: SearchPlan = { ebayPageSize: 100, maxPages: 10, concurrency: 1 };
+
+/** Title contains `q` (case-insensitive), or the SKU of the listing or one of its variations is `q`. */
+const matches = (item: TradingItem, listing: Listing, q: string): boolean =>
+  listing.title.toLowerCase().includes(q.toLowerCase()) ||
+  item.SKU === q ||
+  variationsOf(item).some((variation) => variation.SKU === q);
+
+/**
+ * Reads every eBay page, keeps the matching listings (each page is mapped and filtered, then
+ * dropped), and paginates them. Beyond the plan's bound: LISTING_SEARCH_TOO_LARGE after one call.
+ */
+const search = async (
+  fetchPage: (page: number, pageSize: number) => Promise<TradingPage>,
+  toListingOf: (item: TradingItem) => Listing,
+  { q, page, pageSize }: Required<ListingQuery>,
+  { ebayPageSize, maxPages, concurrency }: SearchPlan,
+): Promise<{ items: Listing[]; total: number }> => {
+  const found = ({ items }: TradingPage): Listing[] =>
+    items
+      .map((item) => ({ item, listing: toListingOf(item) }))
+      .filter(({ item, listing }) => matches(item, listing, q))
+      .map(({ listing }) => listing);
+
+  const first = await fetchPage(1, ebayPageSize);
+  const pages = Math.ceil(first.total / ebayPageSize);
+  if (pages > maxPages) {
+    const limit = maxPages * ebayPageSize;
+    throw new AppError('LISTING_SEARCH_TOO_LARGE', `Too many listings to search (over ${limit})`, {
+      details: { limit },
+    });
+  }
+  const listings = found(first);
+  for (let start = 2; start <= pages; start += concurrency) {
+    const batch = Array.from(
+      { length: Math.min(concurrency, pages - start + 1) },
+      (_, index) => start + index,
+    );
+    const results = await Promise.all(
+      batch.map(async (number) => found(await fetchPage(number, ebayPageSize))),
+    );
+    listings.push(...results.flat());
+  }
+  const offset = (page - 1) * pageSize;
+  return { items: listings.slice(offset, offset + pageSize), total: listings.length };
+};
+
+/** Active listings of the client's seller (Trading GetMyeBaySelling), one page or a search. */
+export async function fetchActiveListings(
+  client: EbayApiClient,
+  { page, pageSize, q }: ListingQuery,
+): Promise<{ items: Listing[]; total: number }> {
+  const toActive = (item: TradingItem) => toListing(client, item, 'ACTIVE');
+  if (q !== undefined) {
+    return search(
+      (number, size) => fetchActivePage(client, number, size),
+      toActive,
+      { q, page, pageSize },
+      ACTIVE_SEARCH,
+    );
+  }
+  const { items, total } = await fetchActivePage(client, page, pageSize);
+  return { items: items.map(toActive), total };
+}
+
+/** Listings of the client's seller ended in the last 90 days, sold or not (GetSellerList). */
+export async function fetchEndedListings(
+  client: EbayApiClient,
+  { page, pageSize, q }: ListingQuery,
+): Promise<{ items: Listing[]; total: number }> {
+  // One window for every page of a search.
+  const now = Date.now();
+  const window = {
+    from: new Date(now - ENDED_WINDOW_MS).toISOString(),
+    to: new Date(now).toISOString(),
+  };
+  // The end time is past: the listing is ended, whatever eBay's ListingStatus says.
+  const toEnded = (item: TradingItem) => toListing(client, item, 'ENDED');
+  if (q !== undefined) {
+    return search(
+      (number, size) => fetchEndedPage(client, window, number, size),
+      toEnded,
+      { q, page, pageSize },
+      ENDED_SEARCH,
+    );
+  }
+  const { items, total } = await fetchEndedPage(client, window, page, pageSize);
+  return { items: items.map(toEnded), total };
 }
 
 /**

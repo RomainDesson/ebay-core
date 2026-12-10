@@ -6,8 +6,9 @@ import {
   type EndReason,
   endFixedPriceItem,
   fetchActiveListings,
+  fetchEndedListings,
   fetchListing,
-  type ListingPagination,
+  type ListingQuery,
   type ListingRevision,
   reviseInventoryStatus,
 } from '../ebayListings';
@@ -35,9 +36,15 @@ export type { OrderQuery, Shipment } from '../ebayOrders';
 /** eBay operations per account, returning gateway types (never raw eBay JSON). */
 export interface EbayGateway {
   getSellerIdentity(accountId: string): Promise<SellerIdentity>;
+  /** Active listings, one page; with `q`, a search over every page (title or exact SKU). */
   listActiveListings(
     accountId: string,
-    pagination: ListingPagination,
+    query: ListingQuery,
+  ): Promise<{ items: Listing[]; total: number }>;
+  /** Listings ended in the last 90 days, sold or not; same `q` search as the active ones. */
+  listEndedListings(
+    accountId: string,
+    query: ListingQuery,
   ): Promise<{ items: Listing[]; total: number }>;
   /** A listing of the account's seller, with its variations; NOT_FOUND when unknown or another seller's. */
   getListing(accountId: string, itemId: string): Promise<ListingDetails>;
@@ -154,8 +161,14 @@ export function createEbayGateway({ clients }: EbayGatewayDependencies): EbayGat
       };
     },
 
-    async listActiveListings(accountId, pagination) {
-      return clients.withAccount(accountId, (client) => fetchActiveListings(client, pagination), {
+    async listActiveListings(accountId, query) {
+      return clients.withAccount(accountId, (client) => fetchActiveListings(client, query), {
+        requiredScopes: [INVENTORY_READ_SCOPE],
+      });
+    },
+
+    async listEndedListings(accountId, query) {
+      return clients.withAccount(accountId, (client) => fetchEndedListings(client, query), {
         requiredScopes: [INVENTORY_READ_SCOPE],
       });
     },

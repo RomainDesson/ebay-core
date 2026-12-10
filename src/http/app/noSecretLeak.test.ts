@@ -136,6 +136,27 @@ const TRADING_LISTINGS_XML = `<?xml version="1.0" encoding="UTF-8"?>
   </ActiveList>
 </GetMyeBaySellingResponse>`;
 
+/** Trading GetSellerList answer: one ended listing, markers in the fields the gateway does not map. */
+const TRADING_ENDED_LISTINGS_XML = `<?xml version="1.0" encoding="UTF-8"?>
+<GetSellerListResponse xmlns="urn:ebay:apis:eBLBaseComponents">
+  <Ack>Success</Ack>
+  <ItemArray>
+    <Item>
+      <ItemID>110553212345</ItemID>
+      <Title>Vintage lamp</Title>
+      <Quantity>3</Quantity>
+      <Description>${ACCESS_TOKEN}</Description>
+      <PrivateNotes>${REFRESH_TOKEN}</PrivateNotes>
+      <Seller><UserID>seller</UserID><Email>${CERT_ID}</Email><SellerInfo><Street1>${ACCESS_TOKEN}</Street1></SellerInfo></Seller>
+      <SellerContactDetails><Street1>${REFRESH_TOKEN}</Street1></SellerContactDetails>
+      <ShippingDetails><SellerPaymentAddress>${CERT_ID}</SellerPaymentAddress></ShippingDetails>
+      <SellingStatus><CurrentPrice currencyID="EUR">12.50</CurrentPrice><QuantitySold>1</QuantitySold><ListingStatus>Completed</ListingStatus></SellingStatus>
+      <ListingDetails><ViewItemURL>https://www.ebay.fr/itm/110553212345</ViewItemURL></ListingDetails>
+    </Item>
+  </ItemArray>
+  <PaginationResult><TotalNumberOfEntries>1</TotalNumberOfEntries><TotalNumberOfPages>1</TotalNumberOfPages></PaginationResult>
+</GetSellerListResponse>`;
+
 /** Trading GetItem answer: a listing of the seller named in the identity below. */
 const TRADING_ITEM_XML = `<?xml version="1.0" encoding="UTF-8"?>
 <GetItemResponse xmlns="urn:ebay:apis:eBLBaseComponents">
@@ -179,6 +200,7 @@ const tradingData = (url: string, call: unknown) => {
   if (call === 'ReviseInventoryStatus' || call === 'EndFixedPriceItem') {
     return tradingWriteXml(call);
   }
+  if (call === 'GetSellerList') return TRADING_ENDED_LISTINGS_XML;
   if (call === 'GetItem') return variationListing ? TRADING_VARIATION_ITEM_XML : TRADING_ITEM_XML;
   return TRADING_LISTINGS_XML;
 };
@@ -555,6 +577,25 @@ describe('no secret in any response of any route', () => {
     expect(res.body.buyer.email).toBe('jean.dupont@example.com');
     assertNoLeak(res);
   });
+
+  it.each(['?status=ended', '?status=ended&q=lamp'])(
+    'should answer GET /accounts/:id/listings%s with the ended listing and no marker',
+    async (query) => {
+      // Given
+      const { app } = makeStack();
+
+      // When
+      const res = await request(app)
+        .get(`/accounts/${UUID}/listings${query}`)
+        .set('Authorization', `Bearer ${API_KEY}`);
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.items).toHaveLength(1);
+      expect(res.body.items[0].status).toBe('ENDED');
+      assertNoLeak(res);
+    },
+  );
 
   it.each(routeCases(ROUTES))('%s: answer without the key', async (_name, route) => {
     // Given
