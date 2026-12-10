@@ -11,9 +11,11 @@ export function accountsRouter(
   orderService: OrderServicePort,
 ): Router {
   const router = Router();
+  // Writes match their exact path: a trailing slash finds no route (NOT_FOUND). Reads stay lenient.
+  const writes = Router({ strict: true });
 
   // Creates a PENDING account; the seller then opens `authUrl` to connect it.
-  router.post(
+  writes.post(
     '/accounts',
     asyncHandler(async (req, res) => {
       // express.json() always leaves an object (or array) in req.body.
@@ -37,7 +39,7 @@ export function accountsRouter(
     }),
   );
 
-  router.patch(
+  writes.patch(
     '/accounts/:id',
     asyncHandler(async (req, res) => {
       const { label } = req.body as { label?: unknown };
@@ -46,14 +48,14 @@ export function accountsRouter(
   );
 
   // New authorization URL: PENDING or NEEDS_REAUTH account, or CONNECTED one lacking a scope.
-  router.post(
+  writes.post(
     '/accounts/:id/reauth',
     asyncHandler(async (req, res) => {
       res.json(await accountService.reauthorizeAccount(req.params.id));
     }),
   );
 
-  router.delete(
+  writes.delete(
     '/accounts/:id',
     asyncHandler(async (req, res) => {
       await accountService.deleteAccount(req.params.id);
@@ -87,7 +89,7 @@ export function accountsRouter(
 
   // Changes the price and/or quantity of a listing: { "price"?, "quantityAvailable"? }; never replayed.
   // Optional Idempotency-Key header (same for the variation and shipping writes below).
-  router.patch(
+  writes.patch(
     '/accounts/:id/listings/:itemId',
     asyncHandler(async (req, res) => {
       const { id, itemId } = req.params;
@@ -96,7 +98,7 @@ export function accountsRouter(
   );
 
   // Changes the price and/or quantity of one variation, by SKU: same body; never replayed.
-  router.patch(
+  writes.patch(
     '/accounts/:id/listings/:itemId/variations/:sku',
     asyncHandler(async (req, res) => {
       const { id, itemId, sku } = req.params;
@@ -107,7 +109,7 @@ export function accountsRouter(
   );
 
   // Ends a listing early: { "reason"? }; an already ended listing answers 200 without any write.
-  router.post(
+  writes.post(
     '/accounts/:id/listings/:itemId/end',
     asyncHandler(async (req, res) => {
       res.json(await listingService.endListing(req.params.id, req.params.itemId, req.body));
@@ -132,7 +134,7 @@ export function accountsRouter(
 
   // Ships the whole order with a tracking number: { carrier, trackingNumber, shippedAt? }.
   // 200, not 201: statuses are only set by the error handler (architecture.test.ts).
-  router.post(
+  writes.post(
     '/accounts/:id/orders/:orderId/shipping',
     asyncHandler(async (req, res) => {
       const { id, orderId } = req.params;
@@ -140,5 +142,6 @@ export function accountsRouter(
     }),
   );
 
+  router.use(writes);
   return router;
 }

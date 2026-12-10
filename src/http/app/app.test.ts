@@ -1040,4 +1040,53 @@ describe('createApp', () => {
       expect(build).toEqual(expect.any(Function));
     });
   });
+
+  describe('write routes with a trailing slash', () => {
+    const ID = ACCOUNT.id;
+    const WRITES = [
+      ['POST /accounts/', 'post', '/accounts/', { label: 'Shop' }],
+      ['PATCH /accounts/:id/', 'patch', `/accounts/${ID}/`, { label: 'Shop' }],
+      ['DELETE /accounts/:id/', 'delete', `/accounts/${ID}/`, undefined],
+      [
+        'POST /accounts/:id/orders/:orderId/shipping/',
+        'post',
+        `/accounts/${ID}/orders/12-34567-89012/shipping/`,
+        { carrier: 'DHL', trackingNumber: '123456' },
+      ],
+    ] as const;
+
+    it.each(WRITES)(
+      'should refuse %s with 404 NOT_FOUND, without reaching a service',
+      async (_label, method, path, body) => {
+        // Given
+        const accountService = makeAccountService();
+        const orderService = makeOrderService();
+        const app = makeApp(HTTP, accountService, makeListingService(), orderService);
+
+        // When
+        const call = request(app)[method](path).set(AUTH);
+        const res = await (body === undefined ? call : call.send(body));
+
+        // Then
+        expect(res.status).toBe(404);
+        expect(res.body.error.code).toBe('NOT_FOUND');
+        for (const fn of [...Object.values(accountService), ...Object.values(orderService)]) {
+          expect(fn).not.toHaveBeenCalled();
+        }
+      },
+    );
+
+    it('should keep the account list unchanged with a trailing slash', async () => {
+      // Given
+      const app = makeApp();
+      const plain = await request(app).get('/accounts').set(AUTH);
+
+      // When
+      const slashed = await request(app).get('/accounts/').set(AUTH);
+
+      // Then
+      expect(slashed.status).toBe(plain.status);
+      expect(slashed.body).toEqual(plain.body);
+    });
+  });
 });
