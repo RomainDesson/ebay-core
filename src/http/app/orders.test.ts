@@ -1876,15 +1876,14 @@ describe('POST /accounts/:id/orders/:orderId/shipping with an Idempotency-Key', 
 
   describe('re-read refused after the write', () => {
     it.each([
-      ['NOT_FOUND', 404, (page: ShippingPage) => page.ebayAcceptsTheWriteThenLosesTheOrder()],
+      ['the order is gone', (page: ShippingPage) => page.ebayAcceptsTheWriteThenLosesTheOrder()],
       [
-        'EBAY_AUTH_REQUIRED',
-        409,
+        'the account needs a reconnection',
         (page: ShippingPage) => page.ebayAcceptsTheWriteThenTheAccountNeedsReauth(),
       ],
     ])(
-      'should answer %s then keep the key IN_PROGRESS, so that a retry never ships twice',
-      async (code, status, arrange) => {
+      'should answer 502 EBAY_API_ERROR when %s, then keep the key IN_PROGRESS, so that a retry never ships twice',
+      async (_label, arrange) => {
         // Given
         const page = new ShippingPage();
         arrange(page);
@@ -1894,13 +1893,27 @@ describe('POST /accounts/:id/orders/:orderId/shipping with an Idempotency-Key', 
         const retry = await page.shipWithKey('key-1');
 
         // Then
-        expect(first.status).toBe(status);
-        expect(first.body.error.code).toBe(code);
+        expect(first.status).toBe(502);
+        expect(first.body.error).toEqual({ code: 'EBAY_API_ERROR', message: expect.any(String) });
         expect(retry.status).toBe(409);
         expect(retry.body.error.code).toBe('IDEMPOTENCY_IN_PROGRESS');
         expect(page.writes).toHaveLength(1);
       },
     );
+
+    it('should answer 502 EBAY_API_ERROR without a key too', async () => {
+      // Given
+      const page = new ShippingPage();
+      page.ebayAcceptsTheWriteThenLosesTheOrder();
+
+      // When
+      const res = await page.ship();
+
+      // Then
+      expect(res.status).toBe(502);
+      expect(res.body.error).toEqual({ code: 'EBAY_API_ERROR', message: expect.any(String) });
+      expect(page.writes).toHaveLength(1);
+    });
   });
 
   describe('validation', () => {

@@ -108,6 +108,20 @@ const usernameOf = (user: EbayUser): string => {
 const sellerUsernameOf = (client: EbayApiClient) => async () =>
   usernameOf(await fetchEbayUser(client));
 
+/**
+ * The re-read that answers a write eBay has accepted: whatever its error, the write is done, so
+ * the client gets a status-unknown EBAY_API_ERROR (cause kept for the logs), never a refusal code.
+ */
+const readAfterWrite = async <T>(read: () => Promise<T>): Promise<T> => {
+  try {
+    return await read();
+  } catch (error) {
+    throw new AppError('EBAY_API_ERROR', 'eBay accepted the write, but reading the result failed', {
+      cause: error,
+    });
+  }
+};
+
 export function createEbayGateway({ clients }: EbayGatewayDependencies): EbayGateway {
   const getListing = (accountId: string, itemId: string) =>
     clients.withAccount(
@@ -146,8 +160,7 @@ export function createEbayGateway({ clients }: EbayGatewayDependencies): EbayGat
       { requiredScopes: [INVENTORY_SCOPE], write: true },
     );
     onWritten?.();
-    // eBay may have applied the change from here: if this read fails, the client gets an error anyway.
-    return getListing(accountId, itemId);
+    return readAfterWrite(() => getListing(accountId, itemId));
   };
 
   return {
@@ -204,7 +217,7 @@ export function createEbayGateway({ clients }: EbayGatewayDependencies): EbayGat
         requiredScopes: [INVENTORY_SCOPE],
         write: true,
       });
-      return getListing(accountId, itemId);
+      return readAfterWrite(() => getListing(accountId, itemId));
     },
 
     async listOrders(accountId, query) {
@@ -242,8 +255,7 @@ export function createEbayGateway({ clients }: EbayGatewayDependencies): EbayGat
         { ...scopes, write: true },
       );
       onWritten?.();
-      // The shipment exists from here: if this read fails, the client gets an error anyway.
-      return getOrderSummary(accountId, orderId);
+      return readAfterWrite(() => getOrderSummary(accountId, orderId));
     },
   };
 }

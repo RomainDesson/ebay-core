@@ -46,6 +46,12 @@ Contrôle automatique : le job CI `contract` ([.github/workflows/ci.yml](.github
 
 Ce que l'outil ne voit pas (sens d'un champ, nouvelle règle métier sur une même forme) reste à juger en revue.
 
+## 1.6.2
+
+Correction, sans changement de forme.
+
+- Écritures (`PATCH` d'annonce et de variation, fin d'annonce, envoi du suivi), avec ou sans `Idempotency-Key` : une erreur survenue après une écriture acceptée par eBay (à la relecture de la réponse) sort désormais en `502 EBAY_API_ERROR`, statut inconnu. Avant, le code de la relecture remontait tel quel (ex. `404 NOT_FOUND`) et pouvait faire croire à un refus avant écriture. Les erreurs avant l'écriture gardent leur code. Règles : [API.md, « Écritures »](src/http/API.md#écritures).
+
 ## 1.6.1
 
 Durcissement de la validation des routes d'écriture, sans changement de forme.

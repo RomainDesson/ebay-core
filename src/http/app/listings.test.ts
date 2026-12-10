@@ -2231,7 +2231,7 @@ describe.each([
   });
 
   describe('re-read refused after the write', () => {
-    it('should answer NOT_FOUND then keep the key IN_PROGRESS, so that a retry never writes twice', async () => {
+    it('should answer 502 EBAY_API_ERROR then keep the key IN_PROGRESS, so that a retry never writes twice', async () => {
       // Given
       const page = new ListingsPage();
       page.ebayAnswersRevision({ reads: [reads()[0], tradingFailure('17')] });
@@ -2241,14 +2241,14 @@ describe.each([
       const retry = await send(page, 'key-1');
 
       // Then
-      expect(first.status).toBe(404);
-      expect(first.body.error.code).toBe('NOT_FOUND');
+      expect(first.status).toBe(502);
+      expect(first.body.error).toEqual({ code: 'EBAY_API_ERROR', message: expect.any(String) });
       expect(retry.status).toBe(409);
       expect(retry.body.error.code).toBe('IDEMPOTENCY_IN_PROGRESS');
       expect(page.tradingBodies('ReviseInventoryStatus')).toHaveLength(1);
     });
 
-    it('should answer EBAY_AUTH_REQUIRED then keep the key IN_PROGRESS, so that a retry never writes twice', async () => {
+    it('should answer 502 EBAY_API_ERROR when the account needs a reconnection after the write, then keep the key IN_PROGRESS', async () => {
       // Given
       const page = new ListingsPage();
       page.ebayAnswersRevision({ reads: reads() });
@@ -2263,10 +2263,26 @@ describe.each([
       const retry = await send(page, 'key-1');
 
       // Then
-      expect(first.status).toBe(409);
-      expect(first.body.error.code).toBe('EBAY_AUTH_REQUIRED');
+      expect(first.status).toBe(502);
+      expect(first.body.error.code).toBe('EBAY_API_ERROR');
       expect(retry.status).toBe(409);
       expect(retry.body.error.code).toBe('IDEMPOTENCY_IN_PROGRESS');
+      expect(page.tradingBodies('ReviseInventoryStatus')).toHaveLength(1);
+    });
+  });
+
+  describe('re-read refused after the write, without a key', () => {
+    it('should answer 502 EBAY_API_ERROR', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersRevision({ reads: [reads()[0], tradingFailure('17')] });
+
+      // When
+      const res = await send(page, undefined);
+
+      // Then
+      expect(res.status).toBe(502);
+      expect(res.body.error).toEqual({ code: 'EBAY_API_ERROR', message: expect.any(String) });
       expect(page.tradingBodies('ReviseInventoryStatus')).toHaveLength(1);
     });
   });
