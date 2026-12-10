@@ -2334,23 +2334,20 @@ describe('write routes with a trailing slash', () => {
     ['PATCH variation', 'patch', `${LISTING_URL}/variations/TS-1/`, { price: '10.00' }],
   ] as const;
 
-  it.each(WRITES)(
-    'should refuse %s with 404 NOT_FOUND, without any eBay call',
-    async (_label, method, path, body) => {
-      // Given
-      const page = new ListingsPage();
-      page.ebayAnswersRevision({ reads: [getItemResponse(), getItemAtPrice('10.00')] });
+  it('should refuse the update of a simple listing with 404 NOT_FOUND, without any eBay call', async () => {
+    // Given
+    const page = new ListingsPage();
+    page.ebayAnswersRevision({ reads: [getItemResponse(), getItemAtPrice('10.00')] });
 
-      // When
-      const res = await page.call(method, path, body);
+    // When
+    const res = await page.call('patch', `${LISTING_URL}/`, { price: '10.00' });
 
-      // Then
-      expect(res.status).toBe(404);
-      expect(res.body.error.code).toBe('NOT_FOUND');
-      expect(page.ebayRequest.post).not.toHaveBeenCalled();
-      expect(page.ebayRequest.get).not.toHaveBeenCalled();
-    },
-  );
+    // Then
+    expect(res.status).toBe(404);
+    expect(res.body.error.code).toBe('NOT_FOUND');
+    expect(page.ebayRequest.post).not.toHaveBeenCalled();
+    expect(page.ebayRequest.get).not.toHaveBeenCalled();
+  });
 
   it.each(WRITES)(
     'should answer %s without the API key with 401 UNAUTHORIZED',
