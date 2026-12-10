@@ -51,15 +51,16 @@ Chaque changement demande un redémarrage de l'application.
 |---|---|---|
 | `GATEWAY_API_KEY` | Les clients ayant l'ancienne clé reçoivent 401 | Générer (`openssl rand -base64 32`), changer la variable, redémarrer, donner la nouvelle clé aux clients |
 | `GATEWAY_READONLY_API_KEY` | Les clients ayant l'ancienne clé en lecture seule reçoivent 401 ; la clé principale n'est pas touchée | Générer (`openssl rand -base64 32`, différente de `GATEWAY_API_KEY`), changer la variable, redémarrer, donner la nouvelle clé au client en lecture seule (ex. variable d'environnement de l'app de facturation sur Vercel). La retirer (variable vide ou absente) coupe tout accès en lecture seule |
+| `GATEWAY_SCOPED_KEYS` (une clé à périmètres) | Le client de cette clé reçoit 401 ; les autres clés ne sont pas touchées | Voir « Clé à périmètres et URL de retour » : nouvelle clé générée sur le poste, nouvelle empreinte à la place de l'ancienne, recréer le conteneur, donner la clé au client |
 | `OAUTH_STATE_SECRET` | Les connexions eBay en cours (ouvertes depuis moins de 15 min) échouent ; les comptes connectés ne sont pas touchés | Changer, redémarrer, relancer les connexions en cours |
 | `TOKEN_ENCRYPTION_KEY` | Tous les refresh tokens deviennent illisibles : chaque compte répond `EBAY_AUTH_REQUIRED` | Changer, redémarrer, puis reconnecter **chaque compte** (`POST /accounts/:id/reauth`). Les anciennes sauvegardes ne se déchiffrent qu'avec l'ancienne clé : la conserver tant qu'elles servent |
 | `EBAY_CERT_ID` (et App ID, Dev ID) | Les appels eBay échouent tant que la variable n'est pas à jour ; les tokens des comptes restent valables s'il s'agit de la même application | Régénérer le keyset sur le portail développeur eBay, changer la variable, redémarrer |
 
-Rotation suite à une fuite : changer d'abord la clé qui a fuité (`GATEWAY_API_KEY` ou `GATEWAY_READONLY_API_KEY`), puis les autres selon ce qui a fuité ; si une base ou une sauvegarde a fuité avec la clé de chiffrement, changer aussi `TOKEN_ENCRYPTION_KEY` et révoquer les consentements côté eBay.
+Rotation suite à une fuite : changer d'abord la clé qui a fuité (`GATEWAY_API_KEY`, `GATEWAY_READONLY_API_KEY` ou une clé de `GATEWAY_SCOPED_KEYS`), puis les autres selon ce qui a fuité ; si une base ou une sauvegarde a fuité avec la clé de chiffrement, changer aussi `TOKEN_ENCRYPTION_KEY` et révoquer les consentements côté eBay.
 
 ## Variables obligatoires
 
-`EBAY_SANDBOX`, `EBAY_APP_ID`, `EBAY_CERT_ID`, `EBAY_DEV_ID`, `EBAY_RUNAME`, `GATEWAY_API_KEY` (32 caractères minimum), `DATABASE_URL`, `TOKEN_ENCRYPTION_KEY` (32 octets en base64), `OAUTH_STATE_SECRET` (32 caractères minimum). Une variable manquante ou invalide arrête le démarrage avec la liste des problèmes. Optionnelles : `PORT`, `EBAY_MARKETPLACE_ID`, `TRUST_PROXY`, `LOG_LEVEL`, `RATE_LIMIT_*`, `CORS_ORIGINS`, `GATEWAY_READONLY_API_KEY` (clé en lecture seule : 32 caractères minimum, différente de `GATEWAY_API_KEY`, n'ouvre que `GET` et `HEAD` ; générer avec `openssl rand -base64 32`).
+`EBAY_SANDBOX`, `EBAY_APP_ID`, `EBAY_CERT_ID`, `EBAY_DEV_ID`, `EBAY_RUNAME`, `GATEWAY_API_KEY` (32 caractères minimum), `DATABASE_URL`, `TOKEN_ENCRYPTION_KEY` (32 octets en base64), `OAUTH_STATE_SECRET` (32 caractères minimum). Une variable manquante ou invalide arrête le démarrage avec la liste des problèmes. Optionnelles : `PORT`, `EBAY_MARKETPLACE_ID`, `TRUST_PROXY`, `LOG_LEVEL`, `RATE_LIMIT_*`, `CORS_ORIGINS`, `GATEWAY_READONLY_API_KEY` (clé en lecture seule : 32 caractères minimum, différente de `GATEWAY_API_KEY`, n'ouvre que `GET` et `HEAD` ; générer avec `openssl rand -base64 32`), `GATEWAY_SCOPED_KEYS` (clés à périmètres : tableau JSON de `{ name, sha256, scopes }`, empreinte seulement), `OAUTH_RETURN_URLS` (URL de retour du callback OAuth autorisées, https, séparées par des virgules).
 
 ## Healthcheck
 
@@ -450,6 +451,48 @@ sudo tailscale serve --bg --https=9443 http://127.0.0.1:3001   # facultatif : l'
 tailscale funnel status
 ```
 Une clé qui a fuité se change aussi (« Rotation des secrets ») : la fermeture coupe l'accès, la rotation rend la clé inutile.
+
+### Clé à périmètres et URL de retour (app de facturation)
+
+But : l'app de facturation connecte elle-même des comptes eBay (bouton « Connecter un compte eBay »), sans la clé principale. Il lui faut une clé à périmètres `read` + `accounts:connect` (API 1.7.0) et son URL de retour dans `OAUTH_RETURN_URLS`. Le serveur ne garde que l'**empreinte** SHA-256 de la clé, jamais la clé. Pas de `sudo` : l'utilisateur `deploy` suffit (comme `deploy.sh`).
+
+**Ne lancer cette procédure qu'une fois la release 1.7.0 déployée** : une version plus ancienne ignore les deux variables.
+
+1. **Générer la clé sur le poste de Romain** (macOS), sans l'afficher :
+   ```bash
+   read -r KEY < <(openssl rand -base64 32)
+   printf '%s' "$KEY" | pbcopy                          # à coller dans le gestionnaire de mots de passe, puis dans Vercel
+   printf '%s' "$KEY" | shasum -a 256 | cut -d' ' -f1   # empreinte : 64 caractères hexadécimaux, à copier pour l'étape 2
+   unset KEY
+   ```
+   Elle remplace la clé en lecture seule dans l'app de facturation (variable d'environnement Vercel). Une fois l'app passée sur la nouvelle clé, `GATEWAY_READONLY_API_KEY` peut être retirée si rien d'autre ne s'en sert.
+2. **Déclarer la clé et l'URL de retour** dans `.env.production` (`ssh ebay-vps`, puis `cd /opt/ebay-core && nano .env.production`). Une ligne chacune, JSON sur une seule ligne, sans guillemets autour :
+   ```
+   GATEWAY_SCOPED_KEYS=[{"name":"facturbay","sha256":"<empreinte de l'étape 1>","scopes":["read","accounts:connect"]}]
+   OAUTH_RETURN_URLS=https://<domaine de l'app de facturation>/<chemin de retour>
+   ```
+   `name` : minuscules, chiffres et `-`. Plusieurs clés : plusieurs objets dans le tableau, noms et empreintes différents. Plusieurs URL de retour : séparées par des virgules, `https://` seulement, sans `#`. Le client doit envoyer l'URL **à l'identique** (même chemin, même `/` final). Une erreur de format arrête le démarrage avec la variable en cause (jamais sa valeur).
+3. **Recréer l'instance** (un conteneur ne relit son fichier d'environnement qu'à sa création ; la version reste celle de `.env`) :
+   ```bash
+   cd /opt/ebay-core
+   stat -c '%a %n' .env.production   # 600
+   docker compose --profile production up -d --force-recreate --wait app-production
+   curl -s 127.0.0.1:3001/health     # {"status":"ok"}
+   ```
+   Échec (`--wait` en erreur) : `docker compose logs --tail 20 app-production` montre la variable refusée ; corriger et relancer.
+4. **Vérifier**, avec la nouvelle clé (`read -rs KEY`, coller ; rien ne s'affiche) :
+   ```bash
+   H=https://<hote>:10000
+   curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $KEY" $H/accounts                       # 200 (read)
+   curl -s -X DELETE -H "Authorization: Bearer $KEY" $H/accounts/00000000-0000-4000-8000-000000000000          # 403 API_KEY_SCOPE_MISSING
+   curl -s -X POST -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
+     -d '{"label":"check","returnUrl":"https://autre.example/"}' $H/accounts                                   # 400 VALIDATION_ERROR, rien n'est créé
+   unset KEY
+   ```
+   Puis depuis l'app de facturation : connecter un compte, accepter sur eBay ; le navigateur revient sur l'URL de retour avec `result=connected`, et le compte est `CONNECTED` dans `GET /accounts`.
+5. **Sandbox** (facultatif) : même procédure dans `.env.sandbox`, instance `app-sandbox` (port 3000, sans `--profile production`).
+
+Rotation ou fuite de cette clé : refaire les étapes 1 à 3 avec une nouvelle clé (nouvelle empreinte à la place de l'ancienne), puis mettre la nouvelle clé dans Vercel. Retirer l'objet du tableau coupe l'accès.
 
 ### Exploitation courante
 

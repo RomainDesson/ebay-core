@@ -82,6 +82,7 @@ describe('token leak through Prisma errors (OAuth callback)', () => {
     const accountStore = new PrismaAccountStore(prisma, cipher);
     const stateSigner = createOAuthStateSigner('test-oauth-state-secret-0123456789abcdef');
     const accountService = new AccountService({
+      returnUrls: [],
       accountStore,
       oauthClient: createEbayOAuthClient(config, ebayRequest),
       ebay: { getSellerIdentity: jest.fn() },
@@ -105,6 +106,7 @@ describe('token leak through Prisma errors (OAuth callback)', () => {
         rateLimit: { windowMs: 60_000, max: 1000, publicMax: 1000 },
         trustProxy: 0,
         corsOrigins: [],
+        scopedApiKeys: [],
       },
       logSerializer: toLogSafe,
       logger: testLogger.logger,

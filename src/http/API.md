@@ -46,7 +46,20 @@ Routes publiques (sans clé), et seulement celles-ci :
 | `GET /health`, `HEAD /health` | Sonde de vie : `{"status":"ok"}`, aucune donnée      |
 | `GET /auth/ebay/callback`     | Retour d'eBay après connexion du vendeur (page HTML) |
 
-Une gateway peut aussi avoir une **clé en lecture seule** (`GATEWAY_READONLY_API_KEY`), donnée aux clients qui ne font que lire (ex. une app hébergée chez un tiers). Elle s'envoie de la même façon. Elle n'ouvre que `GET` et `HEAD` : toute autre méthode répond `403 API_KEY_READ_ONLY`, sans rien écrire. `POST /accounts` et toutes les écritures restent réservés à la clé principale.
+Une gateway peut aussi avoir une **clé en lecture seule** (`GATEWAY_READONLY_API_KEY`), donnée aux clients qui ne font que lire (ex. une app hébergée chez un tiers). Elle s'envoie de la même façon. Elle n'ouvre que `GET` et `HEAD` : toute autre méthode répond `403 API_KEY_READ_ONLY`, sans rien écrire.
+
+### Clés à périmètres
+
+L'exploitant peut aussi donner à un client une **clé à périmètres** (`GATEWAY_SCOPED_KEYS`, API 1.7.0). Elle s'envoie de la même façon et n'ouvre que les routes de ses périmètres :
+
+| Périmètre          | Routes ouvertes                                 |
+| ------------------ | ----------------------------------------------- |
+| `read`             | toute route en `GET` ou `HEAD`                  |
+| `accounts:connect` | `POST /accounts` et `POST /accounts/:id/reauth` |
+
+Exemple : une app de facturation reçoit `read` + `accounts:connect` ; elle lit et connecte des comptes, mais ne modifie ni annonce ni commande. Toute autre route répond `403 API_KEY_SCOPE_MISSING`, sans atteindre la route. `details.requiredScope` donne le périmètre qui manque, ou `null` si aucun périmètre n'ouvre cette route (clé principale seulement). Une route ajoutée plus tard est fermée aux clés à périmètres tant qu'aucun périmètre ne la déclare.
+
+Seule la clé principale (`GATEWAY_API_KEY`) ouvre toutes les routes.
 
 Clé absente, mal formée ou fausse : même réponse `401 UNAUTHORIZED`, avec l'en-tête `WWW-Authenticate: Bearer`. 401 ne sert qu'à la clé de la gateway : un problème d'autorisation eBay n'est jamais un 401 (voir `EBAY_AUTH_REQUIRED`).
 
@@ -83,10 +96,10 @@ Réponse :
 
 Deux limites, sur une fenêtre de 15 min (réglages par défaut de la gateway) :
 
-| Compteur    | Limite par défaut | S'applique à                                                                          |
-| ----------- | ----------------- | ------------------------------------------------------------------------------------- |
-| Par clé API | 100 requêtes      | toutes les requêtes authentifiées (un compteur par clé : principale et lecture seule) |
-| Par IP      | 20 requêtes       | routes publiques (sauf `/health`) et refus de clé                                     |
+| Compteur    | Limite par défaut | S'applique à                                                                                                   |
+| ----------- | ----------------- | -------------------------------------------------------------------------------------------------------------- |
+| Par clé API | 100 requêtes      | toutes les requêtes authentifiées (un compteur par clé : principale, lecture seule et chaque clé à périmètres) |
+| Par IP      | 20 requêtes       | routes publiques (sauf `/health`) et refus de clé                                                              |
 
 Dépassement : `429 RATE_LIMITED`, avec `Retry-After` (secondes). Chaque réponse comptée porte aussi `RateLimit-Limit`, `RateLimit-Remaining` et `RateLimit-Reset` : le client peut ralentir avant d'atteindre la limite.
 
@@ -110,7 +123,7 @@ Toute erreur a la même forme :
 - `message` : en anglais, pour un humain. Il peut changer : ne pas le comparer.
 - `details` : présent seulement pour certains codes (voir la table). Ne pas compter dessus pour les autres.
 
-Seule exception : le callback OAuth répond par une page HTML (ouverte dans le navigateur du vendeur), avec le même code et le même message.
+Seule exception : le callback OAuth répond par une page HTML (ouverte dans le navigateur du vendeur), avec le même code et le même message, ou par une redirection vers l'URL de retour du client (voir [URL de retour](#url-de-retour)).
 
 ### Table des codes
 
@@ -118,6 +131,7 @@ Seule exception : le callback OAuth répond par une page HTML (ouverte dans le n
 | ----------------------------- | ---- | ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
 | `UNAUTHORIZED`                | 401  | Clé de la gateway absente ou fausse                                                                                                         | Corriger la clé. Ne pas relancer en boucle (compté par IP)                                       |
 | `API_KEY_READ_ONLY`           | 403  | Écriture (méthode autre que `GET` / `HEAD`) avec la clé en lecture seule. Rien n'a été écrit                                                | Utiliser la clé principale, ou ne pas faire cette écriture. Ne pas relancer                      |
+| `API_KEY_SCOPE_MISSING`       | 403  | Route hors des périmètres de la clé à périmètres. `details.requiredScope` : périmètre manquant, ou `null` (clé principale seulement)        | Demander ce périmètre à l'exploitant, ou ne pas appeler cette route. Ne pas relancer             |
 | `VALIDATION_ERROR`            | 400  | Entrée invalide (query, corps, `state` OAuth). Pour la query et le corps, `details.issues` : `[{ path, message }]`                          | Corriger la requête. Aucun appel eBay n'a eu lieu                                                |
 | `INVALID_JSON`                | 400  | Corps qui n'est pas du JSON                                                                                                                 | Corriger le corps                                                                                |
 | `BAD_REQUEST`                 | 400  | Autre requête mal formée (rejet du lecteur de corps)                                                                                        | Corriger la requête                                                                              |
@@ -253,12 +267,44 @@ CONNECTED ◄──(même vendeur se reconnecte via /reauth)──── NEEDS_R
 
 1. Le client appelle `POST /accounts` avec un `label`. Il reçoit le compte (`PENDING`) et `authUrl`.
 2. Le vendeur ouvre `authUrl` dans son navigateur et accepte sur eBay. Le lien est valable 15 min.
-3. eBay renvoie le navigateur vers le callback de la gateway, qui affiche une page « connecté » ou une page d'erreur. **Le client n'est pas prévenu.**
+3. eBay renvoie le navigateur vers le callback de la gateway, qui affiche une page « connecté » ou une page d'erreur. **Le client n'est pas prévenu**, sauf s'il a donné une [URL de retour](#url-de-retour).
 4. Le client relit `GET /accounts/:id` jusqu'à voir `status: "CONNECTED"`.
 
 Lien expiré ou perdu : `POST /accounts/:id/reauth` donne un nouveau `authUrl`, pour un compte `PENDING` comme `NEEDS_REAUTH`.
 
 Erreurs possibles au callback (affichées au vendeur, pas au client) : refus du vendeur, lien expiré, vendeur déjà rattaché à un autre compte (`EBAY_ACCOUNT_ALREADY_LINKED`), autre vendeur que celui du compte (`EBAY_ACCOUNT_MISMATCH`). Dans tous les cas, le compte reste dans son statut d'avant.
+
+### URL de retour
+
+Un client web peut récupérer le navigateur du vendeur à la fin de la connexion (API 1.7.0). Il passe `returnUrl` dans le corps de `POST /accounts` ou de `POST /accounts/:id/reauth`. Cette URL doit être **exactement** une de celles déclarées par l'exploitant (`OAUTH_RETURN_URLS`, https seulement) ; sinon `400 VALIDATION_ERROR` et rien n'est créé.
+
+Le callback redirige alors le navigateur (`303 See Other`) vers cette URL, avec ces paramètres de query ajoutés :
+
+| Paramètre   | Valeur                                                         |
+| ----------- | -------------------------------------------------------------- |
+| `accountId` | id du compte (UUID)                                            |
+| `result`    | `connected` ou `error`                                         |
+| `code`      | seulement si `result=error` : code d'erreur (table ci-dessous) |
+
+```
+https://facturation.example/ebay/retour?accountId=3f6c2a1e-8b4d-4c7a-9e2f-1a2b3c4d5e6f&result=connected
+https://facturation.example/ebay/retour?accountId=3f6c2a1e-8b4d-4c7a-9e2f-1a2b3c4d5e6f&result=error&code=EBAY_ACCOUNT_ALREADY_LINKED
+```
+
+| `code`                                                   | Sens                                                  |
+| -------------------------------------------------------- | ----------------------------------------------------- |
+| `EBAY_AUTH_REQUIRED`                                     | Le vendeur a refusé sur eBay                          |
+| `EBAY_ACCOUNT_ALREADY_LINKED`                            | Ce vendeur est déjà rattaché à un autre compte        |
+| `EBAY_ACCOUNT_MISMATCH`                                  | Reconnexion avec un autre vendeur que celui du compte |
+| `ACCOUNT_ALREADY_CONNECTED`                              | Compte déjà connecté (lien déjà utilisé)              |
+| `NOT_FOUND`                                              | Compte supprimé pendant la connexion                  |
+| `VALIDATION_ERROR`                                       | Retour d'eBay sans code d'autorisation                |
+| `EBAY_API_ERROR`, `EBAY_AUTH_EXPIRED`, `EBAY_RATE_LIMIT` | eBay en échec : refaire la connexion plus tard        |
+| `INTERNAL_ERROR`                                         | Erreur imprévue de la gateway                         |
+
+Traiter un `code` inconnu comme un échec générique. L'URL ne porte jamais de token, de message ni de détail eBay. Le compte reste dans son statut d'avant en cas d'erreur.
+
+Les paramètres de query ne sont pas signés : la page de retour doit **relire le compte** (`GET /accounts/:id`) avant d'afficher « connecté ». Lien expiré ou `state` invalide : la gateway ne peut pas faire confiance à l'URL de retour, elle affiche sa page HTML d'erreur.
 
 ### Reconnexion
 
@@ -344,13 +390,13 @@ Publique, non comptée par la limite de débit. `HEAD /health` répond aussi `20
 
 #### `GET /auth/ebay/callback`
 
-Ouverte par le navigateur du vendeur, jamais par le client. Répond une page HTML. Voir [Connexion](#connexion).
+Ouverte par le navigateur du vendeur, jamais par le client. Répond une page HTML, ou une redirection `303` vers l'URL de retour du client s'il en a donné une. Voir [Connexion](#connexion) et [URL de retour](#url-de-retour).
 
 ### Comptes
 
 #### `POST /accounts` — créer un compte
 
-Corps : `{ "label": string }`, 1 à 100 caractères (espaces de début et de fin retirés).
+Corps : `{ "label": string, "returnUrl"?: string }`. `label` : 1 à 100 caractères (espaces de début et de fin retirés). `returnUrl` : facultatif, voir [URL de retour](#url-de-retour).
 
 ```bash
 curl -s -X POST $GW/accounts -H "$AUTH" -H 'Content-Type: application/json' \
@@ -371,7 +417,7 @@ curl -s -X POST $GW/accounts -H "$AUTH" -H 'Content-Type: application/json' \
 }
 ```
 
-Non idempotent : chaque appel crée un compte. Erreur : `400 VALIDATION_ERROR` (label absent ou trop long).
+Non idempotent : chaque appel crée un compte. Erreur : `400 VALIDATION_ERROR` (label absent ou trop long, `returnUrl` non autorisée).
 
 #### `GET /accounts` — lister les comptes
 
@@ -432,7 +478,7 @@ Réponse : le compte, au format de `GET /accounts` (sans `refreshTokenExpiresAt`
 
 #### `POST /accounts/:id/reauth` — nouveau lien de connexion
 
-Sans corps. Pour un compte `PENDING` ou `NEEDS_REAUTH`, ou `CONNECTED` à qui il manque un scope (il passe alors en `NEEDS_REAUTH`).
+Corps facultatif : `{ "returnUrl"?: string }` (voir [URL de retour](#url-de-retour)). Pour un compte `PENDING` ou `NEEDS_REAUTH`, ou `CONNECTED` à qui il manque un scope (il passe alors en `NEEDS_REAUTH`).
 
 ```bash
 curl -s -X POST $GW/accounts/$ACCOUNT/reauth -H "$AUTH"
@@ -442,7 +488,7 @@ curl -s -X POST $GW/accounts/$ACCOUNT/reauth -H "$AUTH"
 { "authUrl": "https://auth.ebay.com/oauth2/authorize?client_id=…&state=…" }
 ```
 
-Erreur : `409 ACCOUNT_ALREADY_CONNECTED` si le compte est connecté avec tous ses scopes.
+Erreurs : `409 ACCOUNT_ALREADY_CONNECTED` si le compte est connecté avec tous ses scopes ; `400 VALIDATION_ERROR` si `returnUrl` n'est pas autorisée (rien ne change).
 
 #### `DELETE /accounts/:id` — supprimer
 

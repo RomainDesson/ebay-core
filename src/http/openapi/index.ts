@@ -10,7 +10,7 @@ import {
   sellerIdentitySchema,
 } from '../../contract';
 import type { ErrorCode } from '../../errors';
-import { labelSchema } from '../../services/accountService/schemas';
+import { labelSchema, returnUrlSchema } from '../../services/accountService/schemas';
 import { idempotencyKeySchema } from '../../services/idempotency/schemas';
 import {
   endListingSchema,
@@ -30,7 +30,7 @@ import { PUBLIC_ROUTES } from '../app';
 import { HTTP_STATUS_BY_CODE } from '../errorStatus';
 
 /** Version of the REST contract (semver). */
-const API_VERSION = '1.6.2';
+const API_VERSION = '1.7.0';
 
 type Method = 'get' | 'post' | 'patch' | 'delete';
 
@@ -44,6 +44,8 @@ type RouteSpec = {
   body?: z.ZodType;
   /** 200 response: JSON schema, or an HTML page for routes opened in a browser. */
   response: z.ZodType | 'html';
+  /** 303 to a URL given in `Location` (OAuth callback with a return URL). */
+  redirect?: string;
   /** Codes specific to the route; the common ones are added by `commonErrors`. */
   errors: ErrorCode[];
   /** Accepts the optional Idempotency-Key header (non-idempotent eBay writes). */
@@ -75,6 +77,7 @@ const BODY_ERRORS: ErrorCode[] = [
 ];
 
 const labelBody = z.object({ label: labelSchema });
+const returnUrl = returnUrlSchema.optional();
 const authUrl = z.string().describe('eBay page the seller opens to connect the account');
 
 const ROUTES: RouteSpec[] = [
@@ -97,6 +100,8 @@ const ROUTES: RouteSpec[] = [
       error: z.string().optional().describe('Set by eBay instead of code on refusal or failure'),
     }),
     response: 'html',
+    redirect:
+      'With a return URL signed in the state: the return URL plus accountId, result (connected or error) and, on error, code',
     errors: [
       'VALIDATION_ERROR',
       'NOT_FOUND',
@@ -111,7 +116,7 @@ const ROUTES: RouteSpec[] = [
     path: '/accounts',
     operationId: 'createAccount',
     summary: 'Creates a PENDING account and returns the eBay URL to connect it',
-    body: labelBody,
+    body: labelBody.extend({ returnUrl }),
     response: z.object({ account: accountSummarySchema, authUrl }),
     errors: [],
   },
@@ -154,6 +159,7 @@ const ROUTES: RouteSpec[] = [
     path: '/accounts/{id}/reauth',
     operationId: 'reauthorizeAccount',
     summary: 'New authorization URL: PENDING, NEEDS_REAUTH, or CONNECTED account lacking a scope',
+    body: z.object({ returnUrl }),
     response: z.object({ authUrl }),
     errors: ['ACCOUNT_ALREADY_CONNECTED'],
   },
@@ -268,6 +274,8 @@ const commonErrors = (route: RouteSpec): ErrorCode[] => [
   ...(isPublic(route) ? [] : (['UNAUTHORIZED'] as const)),
   // The read-only key opens GET (and HEAD) only.
   ...(isPublic(route) || route.method === 'get' ? [] : (['API_KEY_READ_ONLY'] as const)),
+  // A scoped key opens only the routes of its scopes, reads included.
+  ...(isPublic(route) ? [] : (['API_KEY_SCOPE_MISSING'] as const)),
   // /health is mounted before the rate limiters.
   ...(route.path === '/health' ? [] : (['RATE_LIMITED'] as const)),
   ...(route.body ? BODY_ERRORS : []),
@@ -366,6 +374,16 @@ const operationOf = (route: RouteSpec): JsonSchema => {
             ? { 'text/html': { schema: { type: 'string' } } }
             : { 'application/json': { schema: toSchema(route.response, 'output') } },
       },
+      ...(route.redirect
+        ? {
+            '303': {
+              description: route.redirect,
+              headers: {
+                Location: { description: 'Return URL', schema: { type: 'string' } },
+              },
+            },
+          }
+        : {}),
       ...errorResponses(route),
     },
   };

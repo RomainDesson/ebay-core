@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import dotenv from 'dotenv';
 import { z } from 'zod';
 
@@ -62,6 +63,75 @@ const corsOrigins = z
     error: 'must list exact origins, "*" is not allowed',
   });
 
+/** Scopes a scoped API key can hold; each one but `read` declares its routes in the HTTP layer. */
+export const API_KEY_SCOPES = ['read', 'accounts:connect'] as const;
+export type ApiKeyScope = (typeof API_KEY_SCOPES)[number];
+
+/** A scoped API key: only the SHA-256 (hex) of the key is configured, never the key. */
+export type ScopedApiKey = { name: string; sha256: string; scopes: ApiKeyScope[] };
+
+const SCOPED_KEYS_FORMAT =
+  'must be a JSON array of {"name","sha256","scopes"} (name: lowercase letters, digits and "-"; sha256: 64 lowercase hex characters; scopes: a non-empty list of known scopes)';
+
+const scopedKeyEntry = z.strictObject({
+  name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  scopes: z
+    .array(z.enum(API_KEY_SCOPES))
+    .min(1)
+    .refine((scopes) => new Set(scopes).size === scopes.length),
+});
+
+/** JSON array of scoped keys; empty or absent means none. Issues never echo the value. */
+const scopedApiKeys = z
+  .string()
+  .default('')
+  .transform((value, ctx): ScopedApiKey[] => {
+    if (value.trim() === '') return [];
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(value);
+    } catch {
+      ctx.addIssue({ code: 'custom', message: SCOPED_KEYS_FORMAT });
+      return z.NEVER;
+    }
+    const result = z.array(scopedKeyEntry).safeParse(parsed);
+    if (!result.success) {
+      ctx.addIssue({ code: 'custom', message: SCOPED_KEYS_FORMAT });
+      return z.NEVER;
+    }
+    const keys = result.data;
+    if (new Set(keys.map((key) => key.name)).size !== keys.length) {
+      ctx.addIssue({ code: 'custom', message: 'names must be unique' });
+    }
+    if (new Set(keys.map((key) => key.sha256)).size !== keys.length) {
+      ctx.addIssue({ code: 'custom', message: 'sha256 fingerprints must be unique' });
+    }
+    return keys;
+  });
+
+/** Comma-separated https URLs the OAuth callback may redirect to; kept as written (exact match). */
+const oauthReturnUrls = z
+  .string()
+  .default('')
+  .transform((value) =>
+    value
+      .split(',')
+      .map((url) => url.trim())
+      .filter((url) => url !== ''),
+  )
+  .refine((urls) => urls.every(isAllowedReturnUrl), {
+    error: 'must list absolute https URLs without fragment (#), separated by commas',
+  });
+
+function isAllowedReturnUrl(value: string): boolean {
+  if (!URL.canParse(value)) return false;
+  const url = new URL(value);
+  return url.protocol === 'https:' && url.hash === '' && !value.includes('#');
+}
+
+const sha256Hex = (value: string): string => createHash('sha256').update(value).digest('hex');
+
 const envSchema = z.object({
   EBAY_APP_ID: requiredString,
   EBAY_CERT_ID: requiredString,
@@ -94,6 +164,8 @@ const envSchema = z.object({
     .refine((value) => value === undefined || value.length >= 32, {
       error: 'must be at least 32 characters long (generate one: openssl rand -base64 32)',
     }),
+  GATEWAY_SCOPED_KEYS: scopedApiKeys,
+  OAUTH_RETURN_URLS: oauthReturnUrls,
   DATABASE_URL: databaseUrl,
   TOKEN_ENCRYPTION_KEY: tokenEncryptionKey,
   // Never echo the value in error messages: only its length requirement.
@@ -116,6 +188,8 @@ export interface HttpConfig {
   apiKey: string;
   /** Optional read-only key (GATEWAY_READONLY_API_KEY): opens GET and HEAD only. */
   readOnlyApiKey?: string;
+  /** Scoped keys (GATEWAY_SCOPED_KEYS): each opens the routes of its scopes only. */
+  scopedApiKeys: ScopedApiKey[];
   /**
    * Rate limit window and maximums: `max` per API key on authenticated routes, `publicMax`
    * (stricter) per client IP on public routes and rejected (401) requests.
@@ -137,7 +211,11 @@ export interface AppConfig {
   /** 32-byte AES-256-GCM key encrypting the refresh tokens; never given to the HTTP layer. */
   tokenEncryption: { key: Buffer };
   /** HMAC-SHA256 secret signing the OAuth `state`; never given to the HTTP layer. */
-  oauth: { stateSecret: string };
+  oauth: {
+    stateSecret: string;
+    /** URLs the OAuth callback may redirect to (OAUTH_RETURN_URLS), compared exactly. */
+    returnUrls: string[];
+  };
 }
 
 export class ConfigError extends Error {
@@ -205,6 +283,18 @@ export function parseConfig(
     issues.push('GATEWAY_READONLY_API_KEY: must differ from GATEWAY_API_KEY');
   }
 
+  // A scoped key must not be one of the two other keys (fingerprints only, never echoed).
+  if (result.success) {
+    const fingerprints = new Set(result.data.GATEWAY_SCOPED_KEYS.map((key) => key.sha256));
+    if (fingerprints.has(sha256Hex(result.data.GATEWAY_API_KEY))) {
+      issues.push('GATEWAY_SCOPED_KEYS: a fingerprint matches GATEWAY_API_KEY');
+    }
+    const readOnly = result.data.GATEWAY_READONLY_API_KEY;
+    if (readOnly !== undefined && fingerprints.has(sha256Hex(readOnly))) {
+      issues.push('GATEWAY_SCOPED_KEYS: a fingerprint matches GATEWAY_READONLY_API_KEY');
+    }
+  }
+
   if (!result.success || issues.length > 0) throw new ConfigError(issues);
 
   const vars = result.data;
@@ -213,6 +303,7 @@ export function parseConfig(
     http: {
       apiKey: vars.GATEWAY_API_KEY,
       readOnlyApiKey: vars.GATEWAY_READONLY_API_KEY,
+      scopedApiKeys: vars.GATEWAY_SCOPED_KEYS,
       rateLimit: {
         windowMs: vars.RATE_LIMIT_WINDOW_MS,
         max: vars.RATE_LIMIT_MAX,
@@ -224,7 +315,7 @@ export function parseConfig(
     database: { url: vars.DATABASE_URL },
     log: { level: vars.LOG_LEVEL },
     tokenEncryption: { key: vars.TOKEN_ENCRYPTION_KEY },
-    oauth: { stateSecret: vars.OAUTH_STATE_SECRET },
+    oauth: { stateSecret: vars.OAUTH_STATE_SECRET, returnUrls: vars.OAUTH_RETURN_URLS },
     ebay: {
       appId: vars.EBAY_APP_ID,
       certId: vars.EBAY_CERT_ID,

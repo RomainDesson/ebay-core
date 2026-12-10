@@ -194,6 +194,7 @@ const setup = (account: Account | null = connectedAccount(), config = EBAY_CONFI
   const app = createApp({
     services: {
       accountService: new AccountService({
+        returnUrls: [],
         accountStore,
         ebay,
         oauthClient: {
