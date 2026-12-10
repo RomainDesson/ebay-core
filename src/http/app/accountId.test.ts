@@ -56,6 +56,7 @@ class AccountsPage {
     this.app = createApp({
       services: {
         accountService: new AccountService({
+          returnUrls: [],
           accountStore: this.accountStore,
           ebay,
           oauthClient: {

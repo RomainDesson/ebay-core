@@ -3,7 +3,7 @@ import type { HttpConfig } from '../../config/env';
 import type { HttpLogger } from '../logger';
 import { createErrorHandler, notFoundHandler } from '../middleware/errorHandler';
 import { requestLogger } from '../middleware/requestLogger';
-import { type PublicRoute, requireApiKey } from '../middleware/requireApiKey';
+import { type PublicRoute, requireApiKey, type ScopeRoutes } from '../middleware/requireApiKey';
 import { createCors, createRateLimiters, helmet } from '../middleware/security';
 import { accountsRouter } from '../routes/accounts';
 import { authRouter } from '../routes/auth';
@@ -34,6 +34,17 @@ export const PUBLIC_ROUTES: readonly PublicRoute[] = [
   { method: 'GET', path: '/auth/ebay/callback' },
 ];
 
+/**
+ * Routes opened by each scope of a scoped key (`read` opens GET and HEAD). A route listed
+ * nowhere stays closed to every scoped key: only the main key reaches it.
+ */
+export const SCOPE_ROUTES: ScopeRoutes = {
+  'accounts:connect': [
+    { method: 'POST', path: '/accounts' },
+    { method: 'POST', path: '/accounts/:id/reauth' },
+  ],
+};
+
 const JSON_BODY_LIMIT = '100kb';
 
 /** Builds the Express app without listening, so it can be tested with supertest. */
@@ -54,6 +65,8 @@ export function createApp({ services, http, logger, logSerializer }: AppDependen
     requireApiKey({
       apiKey: http.apiKey,
       readOnlyApiKey: http.readOnlyApiKey,
+      scopedKeys: http.scopedApiKeys,
+      scopeRoutes: SCOPE_ROUTES,
       publicRoutes: PUBLIC_ROUTES,
     }),
   );

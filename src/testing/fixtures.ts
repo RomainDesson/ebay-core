@@ -16,4 +16,5 @@ export const httpConfig = (apiKey: string): AppConfig['http'] => ({
   rateLimit: { windowMs: 60_000, max: 1000, publicMax: 1000 },
   trustProxy: 0,
   corsOrigins: [],
+  scopedApiKeys: [],
 });

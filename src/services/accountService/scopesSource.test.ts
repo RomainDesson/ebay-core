@@ -47,6 +47,7 @@ describe('OAuth scopes single source', () => {
       connect: jest.fn().mockResolvedValue(stored({ status: 'CONNECTED' })),
     } as unknown as jest.Mocked<AccountStore>;
     const service = new AccountService({
+      returnUrls: [],
       accountStore,
       oauthClient,
       ebay: { getSellerIdentity: jest.fn() },

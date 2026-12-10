@@ -43,11 +43,15 @@ const config: AppConfig = {
     rateLimit: { windowMs: 1234, max: 56, publicMax: 56 },
     trustProxy: 0,
     corsOrigins: [],
+    scopedApiKeys: [],
   },
   database: { url: 'postgresql://ebay:secret@localhost:5432/ebay_core' },
   log: { level: 'debug' },
   tokenEncryption: { key: Buffer.alloc(32, 7) },
-  oauth: { stateSecret: 'test-oauth-state-secret-0123456789abcdef' },
+  oauth: {
+    stateSecret: 'test-oauth-state-secret-0123456789abcdef',
+    returnUrls: ['https://app.example.com/connected'],
+  },
   ebay: {
     appId: 'App',
     certId: 'Cert',
@@ -309,6 +313,7 @@ describe('src/index (server bootstrap)', () => {
       expect(deps).toMatchObject({
         accountStore,
         marketplaceId: 'EBAY_FR',
+        returnUrls: ['https://app.example.com/connected'],
       });
       expect(deps).not.toHaveProperty('scopes');
       expect(deps).not.toHaveProperty('defaultAccountId');

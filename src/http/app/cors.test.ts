@@ -11,6 +11,7 @@ const API_KEY = 'cors-test-gateway-api-key-0123456789';
 const makeAccountService = (): jest.Mocked<AccountServicePort> => ({
   createAccount: jest.fn(),
   completeAuthorization: jest.fn(),
+  callbackReturn: jest.fn(),
   getSellerIdentity: jest.fn(),
   listAccounts: jest.fn().mockResolvedValue([]),
   getAccount: jest.fn(),
@@ -39,6 +40,7 @@ const makeApp = (accountService: AccountServicePort) => {
     rateLimit: { windowMs: 60_000, max: 1000, publicMax: 1000 },
     trustProxy: 0,
     corsOrigins: [ORIGIN],
+    scopedApiKeys: [],
   };
   return createApp({
     services: {

@@ -21,6 +21,8 @@ export interface AccountServiceDependencies {
   stateSigner: OAuthStateSigner;
   /** Marketplace given to new accounts (one eBay environment per instance). */
   marketplaceId: string;
+  /** URLs the OAuth callback may send the browser back to (exact match). */
+  returnUrls: readonly string[];
 }
 
 /** What the eBay OAuth callback receives (query parameters, already narrowed to strings). */
@@ -40,6 +42,9 @@ const parseLabel = (label: unknown): string =>
 
 const accountNotFound = () => new AppError('NOT_FOUND', 'Account not found');
 
+/** Where the callback sends the browser back, from the verified state only. */
+export type CallbackReturnTarget = { accountId: string; returnUrl: string };
+
 const toSummary = (account: Account): AccountSummary => ({
   id: account.id,
   label: account.label,
@@ -54,14 +59,38 @@ export class AccountService {
   constructor(private readonly deps: AccountServiceDependencies) {}
 
   /** Creates a PENDING account and the eBay URL the seller must open to connect it. */
-  async createAccount(label: unknown): Promise<{ account: AccountSummary; authUrl: string }> {
+  async createAccount(
+    label: unknown,
+    returnUrl?: unknown,
+  ): Promise<{ account: AccountSummary; authUrl: string }> {
     const { accountStore, oauthClient, marketplaceId } = this.deps;
+    const validLabel = parseLabel(label);
+    const validReturnUrl = this.parseReturnUrl(returnUrl);
     const account = await accountStore.create({
-      label: parseLabel(label),
+      label: validLabel,
       marketplaceId,
       scopes: oauthClient.scopes,
     });
-    return { account: toSummary(account), authUrl: this.authorizationUrl(account.id) };
+    return {
+      account: toSummary(account),
+      authUrl: this.authorizationUrl(account.id, validReturnUrl),
+    };
+  }
+
+  /**
+   * Return target of a callback, read from its signed state: undefined for a missing, invalid or
+   * expired state, a state without return URL, or one no longer allowed. Never throws.
+   */
+  callbackReturn(state: string | undefined): CallbackReturnTarget | undefined {
+    let payload: { accountId: string; returnUrl?: string };
+    try {
+      payload = this.deps.stateSigner.verifyPayload(state);
+    } catch {
+      return undefined;
+    }
+    const { accountId, returnUrl } = payload;
+    if (returnUrl === undefined || !this.deps.returnUrls.includes(returnUrl)) return undefined;
+    return { accountId, returnUrl };
   }
 
   /**
@@ -152,9 +181,11 @@ export class AccountService {
    * NOT_FOUND for an unknown or malformed id, ACCOUNT_ALREADY_CONNECTED for a connected account
    * with every scope.
    */
-  async reauthorizeAccount(accountId: string): Promise<{ authUrl: string }> {
+  async reauthorizeAccount(accountId: string, returnUrl?: unknown): Promise<{ authUrl: string }> {
     const { accountStore, oauthClient } = this.deps;
-    const account = await accountStore.get(parseAccountId(accountId));
+    const id = parseAccountId(accountId);
+    const validReturnUrl = this.parseReturnUrl(returnUrl);
+    const account = await accountStore.get(id);
     if (!account) throw accountNotFound();
     if (
       account.status === 'CONNECTED' &&
@@ -162,7 +193,7 @@ export class AccountService {
     ) {
       throw new AppError('ACCOUNT_ALREADY_CONNECTED', 'Account is already connected');
     }
-    return { authUrl: this.authorizationUrl(account.id) };
+    return { authUrl: this.authorizationUrl(account.id, validReturnUrl) };
   }
 
   /** Deletes the account and its tokens. NOT_FOUND for an unknown or malformed id. */
@@ -178,7 +209,21 @@ export class AccountService {
     return this.deps.ebay.getSellerIdentity(parseAccountId(accountId));
   }
 
-  private authorizationUrl(accountId: string): string {
-    return this.deps.oauthClient.authorizationUrl(this.deps.stateSigner.sign(accountId));
+  private authorizationUrl(accountId: string, returnUrl?: string): string {
+    const state =
+      returnUrl === undefined
+        ? this.deps.stateSigner.sign(accountId)
+        : this.deps.stateSigner.sign(accountId, Date.now(), returnUrl);
+    return this.deps.oauthClient.authorizationUrl(state);
+  }
+
+  /** Absent → undefined; otherwise one of the allowed return URLs exactly, else VALIDATION_ERROR. */
+  private parseReturnUrl(returnUrl: unknown): string | undefined {
+    if (returnUrl === undefined) return undefined;
+    if (typeof returnUrl === 'string' && this.deps.returnUrls.includes(returnUrl)) return returnUrl;
+    throw new AppError(
+      'VALIDATION_ERROR',
+      'returnUrl must be one of the return URLs allowed by the gateway',
+    );
   }
 }

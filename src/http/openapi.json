@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "ebay-core",
-    "version": "1.6.2",
+    "version": "1.7.0",
     "description": "Gateway for eBay seller accounts. Errors: { \"error\": { \"code\", \"message\", \"details\"? } }."
   },
   "security": [
@@ -134,6 +134,17 @@
               }
             }
           },
+          "303": {
+            "description": "With a return URL signed in the state: the return URL plus accountId, result (connected or error) and, on error, code",
+            "headers": {
+              "Location": {
+                "description": "Return URL",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
           "400": {
             "description": "Error: VALIDATION_ERROR",
             "x-error-codes": [
@@ -236,6 +247,11 @@
                     "minLength": 1,
                     "maxLength": 100,
                     "description": "Account name, at most 100 characters once trimmed"
+                  },
+                  "returnUrl": {
+                    "type": "string",
+                    "format": "uri",
+                    "description": "Where the OAuth callback sends the browser back (303); must equal one of the URLs allowed by the gateway operator"
                   }
                 },
                 "required": [
@@ -399,9 +415,10 @@
             }
           },
           "403": {
-            "description": "Error: API_KEY_READ_ONLY",
+            "description": "Error: API_KEY_READ_ONLY, API_KEY_SCOPE_MISSING",
             "x-error-codes": [
-              "API_KEY_READ_ONLY"
+              "API_KEY_READ_ONLY",
+              "API_KEY_SCOPE_MISSING"
             ],
             "content": {
               "application/json": {
@@ -414,7 +431,8 @@
                         "code": {
                           "type": "string",
                           "enum": [
-                            "API_KEY_READ_ONLY"
+                            "API_KEY_READ_ONLY",
+                            "API_KEY_SCOPE_MISSING"
                           ]
                         },
                         "message": {
@@ -797,6 +815,47 @@
               }
             }
           },
+          "403": {
+            "description": "Error: API_KEY_SCOPE_MISSING",
+            "x-error-codes": [
+              "API_KEY_SCOPE_MISSING"
+            ],
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "API_KEY_SCOPE_MISSING"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "description": "Depends on the code, e.g. validation issues"
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
           "429": {
             "description": "Error: RATE_LIMITED",
             "x-error-codes": [
@@ -982,6 +1041,47 @@
                           "type": "string",
                           "enum": [
                             "UNAUTHORIZED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "description": "Depends on the code, e.g. validation issues"
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Error: API_KEY_SCOPE_MISSING",
+            "x-error-codes": [
+              "API_KEY_SCOPE_MISSING"
+            ],
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "API_KEY_SCOPE_MISSING"
                           ]
                         },
                         "message": {
@@ -1308,9 +1408,10 @@
             }
           },
           "403": {
-            "description": "Error: API_KEY_READ_ONLY",
+            "description": "Error: API_KEY_READ_ONLY, API_KEY_SCOPE_MISSING",
             "x-error-codes": [
-              "API_KEY_READ_ONLY"
+              "API_KEY_READ_ONLY",
+              "API_KEY_SCOPE_MISSING"
             ],
             "content": {
               "application/json": {
@@ -1323,7 +1424,8 @@
                         "code": {
                           "type": "string",
                           "enum": [
-                            "API_KEY_READ_ONLY"
+                            "API_KEY_READ_ONLY",
+                            "API_KEY_SCOPE_MISSING"
                           ]
                         },
                         "message": {
@@ -1640,9 +1742,10 @@
             }
           },
           "403": {
-            "description": "Error: API_KEY_READ_ONLY",
+            "description": "Error: API_KEY_READ_ONLY, API_KEY_SCOPE_MISSING",
             "x-error-codes": [
-              "API_KEY_READ_ONLY"
+              "API_KEY_READ_ONLY",
+              "API_KEY_SCOPE_MISSING"
             ],
             "content": {
               "application/json": {
@@ -1655,7 +1758,8 @@
                         "code": {
                           "type": "string",
                           "enum": [
-                            "API_KEY_READ_ONLY"
+                            "API_KEY_READ_ONLY",
+                            "API_KEY_SCOPE_MISSING"
                           ]
                         },
                         "message": {
@@ -1823,6 +1927,23 @@
             }
           }
         ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "returnUrl": {
+                    "type": "string",
+                    "format": "uri",
+                    "description": "Where the OAuth callback sends the browser back (303); must equal one of the URLs allowed by the gateway operator"
+                  }
+                }
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Success",
@@ -1838,6 +1959,51 @@
                   },
                   "required": [
                     "authUrl"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Error: VALIDATION_ERROR, INVALID_JSON, BAD_REQUEST",
+            "x-error-codes": [
+              "VALIDATION_ERROR",
+              "INVALID_JSON",
+              "BAD_REQUEST"
+            ],
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "VALIDATION_ERROR",
+                            "INVALID_JSON",
+                            "BAD_REQUEST"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "description": "Depends on the code, e.g. validation issues"
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "error"
                   ],
                   "additionalProperties": false
                 }
@@ -1886,9 +2052,10 @@
             }
           },
           "403": {
-            "description": "Error: API_KEY_READ_ONLY",
+            "description": "Error: API_KEY_READ_ONLY, API_KEY_SCOPE_MISSING",
             "x-error-codes": [
-              "API_KEY_READ_ONLY"
+              "API_KEY_READ_ONLY",
+              "API_KEY_SCOPE_MISSING"
             ],
             "content": {
               "application/json": {
@@ -1901,7 +2068,8 @@
                         "code": {
                           "type": "string",
                           "enum": [
-                            "API_KEY_READ_ONLY"
+                            "API_KEY_READ_ONLY",
+                            "API_KEY_SCOPE_MISSING"
                           ]
                         },
                         "message": {
@@ -1984,6 +2152,88 @@
                           "type": "string",
                           "enum": [
                             "ACCOUNT_ALREADY_CONNECTED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "description": "Depends on the code, e.g. validation issues"
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Error: PAYLOAD_TOO_LARGE",
+            "x-error-codes": [
+              "PAYLOAD_TOO_LARGE"
+            ],
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "PAYLOAD_TOO_LARGE"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "description": "Depends on the code, e.g. validation issues"
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Error: UNSUPPORTED_MEDIA_TYPE",
+            "x-error-codes": [
+              "UNSUPPORTED_MEDIA_TYPE"
+            ],
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "UNSUPPORTED_MEDIA_TYPE"
                           ]
                         },
                         "message": {
@@ -2172,6 +2422,47 @@
                           "type": "string",
                           "enum": [
                             "UNAUTHORIZED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "description": "Depends on the code, e.g. validation issues"
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Error: API_KEY_SCOPE_MISSING",
+            "x-error-codes": [
+              "API_KEY_SCOPE_MISSING"
+            ],
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "API_KEY_SCOPE_MISSING"
                           ]
                         },
                         "message": {
@@ -2674,6 +2965,47 @@
               }
             }
           },
+          "403": {
+            "description": "Error: API_KEY_SCOPE_MISSING",
+            "x-error-codes": [
+              "API_KEY_SCOPE_MISSING"
+            ],
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "API_KEY_SCOPE_MISSING"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "description": "Depends on the code, e.g. validation issues"
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
           "404": {
             "description": "Error: NOT_FOUND",
             "x-error-codes": [
@@ -3110,6 +3442,47 @@
                           "type": "string",
                           "enum": [
                             "UNAUTHORIZED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "description": "Depends on the code, e.g. validation issues"
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Error: API_KEY_SCOPE_MISSING",
+            "x-error-codes": [
+              "API_KEY_SCOPE_MISSING"
+            ],
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "API_KEY_SCOPE_MISSING"
                           ]
                         },
                         "message": {
@@ -3675,9 +4048,10 @@
             }
           },
           "403": {
-            "description": "Error: API_KEY_READ_ONLY",
+            "description": "Error: API_KEY_READ_ONLY, API_KEY_SCOPE_MISSING",
             "x-error-codes": [
-              "API_KEY_READ_ONLY"
+              "API_KEY_READ_ONLY",
+              "API_KEY_SCOPE_MISSING"
             ],
             "content": {
               "application/json": {
@@ -3690,7 +4064,8 @@
                         "code": {
                           "type": "string",
                           "enum": [
-                            "API_KEY_READ_ONLY"
+                            "API_KEY_READ_ONLY",
+                            "API_KEY_SCOPE_MISSING"
                           ]
                         },
                         "message": {
@@ -4361,9 +4736,10 @@
             }
           },
           "403": {
-            "description": "Error: API_KEY_READ_ONLY",
+            "description": "Error: API_KEY_READ_ONLY, API_KEY_SCOPE_MISSING",
             "x-error-codes": [
-              "API_KEY_READ_ONLY"
+              "API_KEY_READ_ONLY",
+              "API_KEY_SCOPE_MISSING"
             ],
             "content": {
               "application/json": {
@@ -4376,7 +4752,8 @@
                         "code": {
                           "type": "string",
                           "enum": [
-                            "API_KEY_READ_ONLY"
+                            "API_KEY_READ_ONLY",
+                            "API_KEY_SCOPE_MISSING"
                           ]
                         },
                         "message": {
@@ -5019,9 +5396,10 @@
             }
           },
           "403": {
-            "description": "Error: API_KEY_READ_ONLY",
+            "description": "Error: API_KEY_READ_ONLY, API_KEY_SCOPE_MISSING",
             "x-error-codes": [
-              "API_KEY_READ_ONLY"
+              "API_KEY_READ_ONLY",
+              "API_KEY_SCOPE_MISSING"
             ],
             "content": {
               "application/json": {
@@ -5034,7 +5412,8 @@
                         "code": {
                           "type": "string",
                           "enum": [
-                            "API_KEY_READ_ONLY"
+                            "API_KEY_READ_ONLY",
+                            "API_KEY_SCOPE_MISSING"
                           ]
                         },
                         "message": {
@@ -5676,6 +6055,47 @@
                           "type": "string",
                           "enum": [
                             "UNAUTHORIZED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "description": "Depends on the code, e.g. validation issues"
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Error: API_KEY_SCOPE_MISSING",
+            "x-error-codes": [
+              "API_KEY_SCOPE_MISSING"
+            ],
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "API_KEY_SCOPE_MISSING"
                           ]
                         },
                         "message": {
@@ -6434,6 +6854,47 @@
               }
             }
           },
+          "403": {
+            "description": "Error: API_KEY_SCOPE_MISSING",
+            "x-error-codes": [
+              "API_KEY_SCOPE_MISSING"
+            ],
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "API_KEY_SCOPE_MISSING"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "description": "Depends on the code, e.g. validation issues"
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
           "404": {
             "description": "Error: NOT_FOUND",
             "x-error-codes": [
@@ -6934,9 +7395,10 @@
             }
           },
           "403": {
-            "description": "Error: API_KEY_READ_ONLY",
+            "description": "Error: API_KEY_READ_ONLY, API_KEY_SCOPE_MISSING",
             "x-error-codes": [
-              "API_KEY_READ_ONLY"
+              "API_KEY_READ_ONLY",
+              "API_KEY_SCOPE_MISSING"
             ],
             "content": {
               "application/json": {
@@ -6949,7 +7411,8 @@
                         "code": {
                           "type": "string",
                           "enum": [
-                            "API_KEY_READ_ONLY"
+                            "API_KEY_READ_ONLY",
+                            "API_KEY_SCOPE_MISSING"
                           ]
                         },
                         "message": {

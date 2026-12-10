@@ -46,6 +46,14 @@ Contrôle automatique : le job CI `contract` ([.github/workflows/ci.yml](.github
 
 Ce que l'outil ne voit pas (sens d'un champ, nouvelle règle métier sur une même forme) reste à juger en revue.
 
+## 1.7.0
+
+Ajouts, non cassants.
+
+- **Clés à périmètres** : l'exploitant peut donner à un client une clé qui n'ouvre que certains périmètres : `read` (`GET`, `HEAD`) et `accounts:connect` (`POST /accounts`, `POST /accounts/{id}/reauth`). Hors périmètre : `403 API_KEY_SCOPE_MISSING`, `details.requiredScope` = périmètre manquant ou `null`. La clé principale et la clé en lecture seule ne changent pas. Règles : [API.md, « Clés à périmètres »](src/http/API.md#clés-à-périmètres).
+- **URL de retour** : `POST /accounts` et `POST /accounts/{id}/reauth` acceptent un `returnUrl` facultatif, à choisir parmi les URL déclarées par l'exploitant (sinon `400 VALIDATION_ERROR`, rien n'est créé). Le callback OAuth redirige alors le navigateur (`303`) vers cette URL avec `accountId`, `result` (`connected` ou `error`) et, en erreur, `code`. Sans `returnUrl`, rien ne change. Règles : [API.md, « URL de retour »](src/http/API.md#url-de-retour).
+- `POST /accounts/{id}/reauth` accepte désormais un corps JSON facultatif (`{ "returnUrl"? }`), donc les erreurs de corps (`INVALID_JSON`, `VALIDATION_ERROR`…).
+
 ## 1.6.2
 
 Correction, sans changement de forme.

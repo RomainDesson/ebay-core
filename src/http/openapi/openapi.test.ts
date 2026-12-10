@@ -23,6 +23,7 @@ const buildStack = () =>
       accountService: fns(
         'createAccount',
         'completeAuthorization',
+        'callbackReturn',
         'getSellerIdentity',
         'listAccounts',
         'getAccount',
@@ -70,7 +71,7 @@ const find = (label: string): Op => {
 const responsesOf = (op: Op): [string, unknown][] =>
   Object.entries((get(op.operation, 'responses') ?? {}) as Record<string, unknown>);
 
-const isSuccess = (status: string) => status.startsWith('2');
+const isSuccess = (status: string) => status.startsWith('2') || status.startsWith('3');
 
 const errorResponses = (op: Op) => responsesOf(op).filter(([status]) => !isSuccess(status));
 
@@ -152,7 +153,7 @@ describe('OpenAPI document', () => {
 
       // Then
       expect(doc.openapi).toBe('3.1.0');
-      expect(get(info, 'version')).toBe('1.6.2');
+      expect(get(info, 'version')).toBe('1.7.0');
       expect(typeof get(info, 'title')).toBe('string');
       expect((get(info, 'title') as string).length).toBeGreaterThan(0);
     });
@@ -269,6 +270,30 @@ describe('OpenAPI document', () => {
       expect(codes).toContain('EBAY_REQUEST_REJECTED');
     });
 
+    it.each(OPERATIONS.filter((op) => !isPublic(op)).map((op) => [op.label, op] as const))(
+      'should list API_KEY_SCOPE_MISSING under 403 on %s',
+      (_label, op) => {
+        // Given
+        const forbidden = responsesOf(op).find(([status]) => status === '403');
+
+        // When
+        const codes = get(forbidden?.[1], 'x-error-codes');
+
+        // Then
+        expect(codes).toContain('API_KEY_SCOPE_MISSING');
+      },
+    );
+
+    it('should not list API_KEY_SCOPE_MISSING on the public routes', () => {
+      // Given
+      const publicOps = OPERATIONS.filter(isPublic);
+
+      // When / Then
+      for (const op of publicOps) {
+        expect(errorCodes(op)).not.toContain('API_KEY_SCOPE_MISSING');
+      }
+    });
+
     it.each(all)('should have a 2xx response on %s', (_label, op) => {
       // Given / When / Then
       expect(responsesOf(op).some(([status]) => isSuccess(status))).toBe(true);
@@ -350,6 +375,18 @@ describe('OpenAPI document', () => {
 
       // Then
       expect(codes).toEqual(expect.arrayContaining(expected));
+    });
+
+    it('should answer the callback with a 303 carrying a Location header', () => {
+      // Given
+      const op = find('get /auth/ebay/callback');
+
+      // When
+      const redirect = responsesOf(op).find(([status]) => status === '303')?.[1];
+
+      // Then
+      expect(redirect).toBeDefined();
+      expect(get(redirect, 'headers', 'Location')).toBeDefined();
     });
 
     it('should answer the callback with HTML, success and errors', () => {
@@ -548,7 +585,7 @@ describe('OpenAPI document', () => {
       expect(get(props(schema).reason, 'enum')).toEqual([...END_REASONS]);
     });
 
-    it('should make only the end-of-listing body optional', () => {
+    it('should make only the end-of-listing and reauth bodies optional', () => {
       // Given
       const withBody = OPERATIONS.filter(hasBody);
 
@@ -561,8 +598,29 @@ describe('OpenAPI document', () => {
         .map((op) => op.label);
 
       // Then
-      expect(optional).toEqual(['POST /accounts/{id}/listings/{itemId}/end']);
-      expect(required).toHaveLength(withBody.length - 1);
+      expect(optional.sort()).toEqual([
+        'POST /accounts/{id}/listings/{itemId}/end',
+        'POST /accounts/{id}/reauth',
+      ]);
+      expect(required).toHaveLength(withBody.length - 2);
+    });
+
+    it('should accept an optional https returnUrl in the POST /accounts body', () => {
+      // Given
+      const schema = bodySchema('POST /accounts');
+
+      // When / Then
+      expect(props(schema).returnUrl).toMatchObject({ type: 'string' });
+      expect(get(schema, 'required')).not.toContain('returnUrl');
+    });
+
+    it('should accept an optional returnUrl in the POST /accounts/{id}/reauth body', () => {
+      // Given
+      const schema = bodySchema('POST /accounts/{id}/reauth');
+
+      // When / Then
+      expect(props(schema).returnUrl).toMatchObject({ type: 'string' });
+      expect(get(schema, 'required') ?? []).not.toContain('returnUrl');
     });
 
     it.each(['POST /accounts', 'PATCH /accounts/{id}'])('should require a label on %s', (label) => {

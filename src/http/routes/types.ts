@@ -7,6 +7,7 @@ export type AccountServicePort = Pick<
   AccountService,
   | 'createAccount'
   | 'completeAuthorization'
+  | 'callbackReturn'
   | 'getSellerIdentity'
   | 'listAccounts'
   | 'getAccount'

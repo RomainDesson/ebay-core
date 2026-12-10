@@ -3,6 +3,7 @@ import { AppError, toAppError, toLogSafe } from '../../../errors';
 import { HTTP_STATUS_BY_CODE } from '../../errorStatus';
 import type { HttpLogger } from '../../logger';
 import { HTML_ERRORS, renderHtmlPage } from '../../pages/htmlPage';
+import { OAUTH_RETURN, type OAuthReturnTarget, oauthReturnLocation } from '../../pages/oauthReturn';
 
 interface ClientRequestError {
   type?: unknown;
@@ -37,7 +38,7 @@ const fromClientRequestError = (error: unknown): AppError | undefined => {
  * Renders every error as `{ error: { code, message, details? } }` with the status from
  * HTTP_STATUS_BY_CODE. Errors >= 500 are logged through `serialize`, never as raw objects.
  * Only exception: routes opened in a browser (OAuth callback, `res.locals[HTML_ERRORS]`) get the
- * same code and message as a small HTML page.
+ * same code and message as a small HTML page, or a 303 to the client's return URL with the code.
  */
 export const createErrorHandler =
   (logger: HttpLogger, serialize: (error: unknown) => unknown = toLogSafe): ErrorRequestHandler =>
@@ -54,6 +55,12 @@ export const createErrorHandler =
         { method: req.method, path: req.path, error: serialize(error) },
         'request failed',
       );
+    }
+    // OAuth callback with a verified return URL: send the browser back with the code only.
+    const target = res.locals?.[OAUTH_RETURN] as OAuthReturnTarget | undefined;
+    if (target !== undefined) {
+      res.redirect(303, oauthReturnLocation(target, { result: 'error', code: appError.code }));
+      return;
     }
     if (res.locals?.[HTML_ERRORS] === true) {
       res

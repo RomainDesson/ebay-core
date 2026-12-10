@@ -147,6 +147,7 @@ const makeApp = async (accessTokenExpiresAt: Date | null) => {
     clients: createEbayClientFactory({ config, tokenStore, accountStore, request: ebayRequest }),
   });
   const accountService = new AccountService({
+    returnUrls: [],
     accountStore,
     ebay,
     oauthClient: createEbayOAuthClient(config, ebayRequest),
@@ -164,6 +165,7 @@ const makeApp = async (accessTokenExpiresAt: Date | null) => {
       rateLimit: { windowMs: 60_000, max: 1000, publicMax: 1000 },
       trustProxy: 0,
       corsOrigins: [],
+      scopedApiKeys: [],
     },
     logSerializer: createLogSerializer([redactEbayError]),
     logger: testLogger.logger,

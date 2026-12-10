@@ -1,14 +1,33 @@
 import crypto from 'node:crypto';
 import express, { type Express } from 'express';
 import request from 'supertest';
+import type { ScopedApiKey } from '../../../config/env';
 import { makeTestLogger } from '../../../logging/testLogger';
 import type { HttpLogger } from '../../logger';
 import { createErrorHandler } from '../errorHandler';
-import { type PublicRoute, requireApiKey } from '.';
+import { type PublicRoute, requireApiKey, type ScopeRoutes } from '.';
 
 const API_KEY = 'test-gateway-api-key-0123456789abcdef';
 
 const READONLY_KEY = 'test-readonly-api-key-0123456789abcd';
+
+const SCOPED_KEY = 'test-scoped-api-key-0123456789abcdef';
+const SCOPED_KEY_2 = 'test-scoped-api-key-2-0123456789abcd';
+
+const sha256 = (value: string) => crypto.createHash('sha256').update(value).digest('hex');
+
+const scoped = (key: string, scopes: ScopedApiKey['scopes'], name = 'client'): ScopedApiKey => ({
+  name,
+  sha256: sha256(key),
+  scopes,
+});
+
+const SCOPE_ROUTES: ScopeRoutes = {
+  'accounts:connect': [
+    { method: 'POST', path: '/accounts' },
+    { method: 'POST', path: '/accounts/:id/reauth' },
+  ],
+};
 
 const PUBLIC: readonly PublicRoute[] = [
   { method: 'GET', path: '/health' },
@@ -20,9 +39,18 @@ const makeApp = (
   publicRoutes: readonly PublicRoute[] = PUBLIC,
   logger: HttpLogger = makeTestLogger().logger,
   readOnlyApiKey?: string,
+  scopedKeys: readonly ScopedApiKey[] = [],
 ): Express => {
   const app = express();
-  app.use(requireApiKey({ apiKey: API_KEY, readOnlyApiKey, publicRoutes }));
+  app.use(
+    requireApiKey({
+      apiKey: API_KEY,
+      readOnlyApiKey,
+      scopedKeys,
+      scopeRoutes: SCOPE_ROUTES,
+      publicRoutes,
+    }),
+  );
   app.get('/health', (_req, res) => {
     res.json({ status: 'ok' });
   });
@@ -34,6 +62,15 @@ const makeApp = (
   });
   app.get('/private', (_req, res) => {
     res.json({ secret: true, fingerprint: res.locals.apiKeyFingerprint });
+  });
+  app.all('/accounts', (_req, res) => {
+    res.json({ connected: true, fingerprint: res.locals.apiKeyFingerprint });
+  });
+  app.all('/accounts/:id/reauth', (_req, res) => {
+    res.json({ reauth: true });
+  });
+  app.all('/accounts/:id', (_req, res) => {
+    res.json({ account: true });
   });
   app.all('/write', (_req, res) => {
     res.json({ written: true, fingerprint: res.locals.apiKeyFingerprint });
@@ -286,6 +323,185 @@ describe('requireApiKey', () => {
       // When
       await request(app).get('/private').set(asReadOnly);
       await request(app).post('/write').set(asReadOnly);
+
+      // Then
+      expect(text()).toBe('');
+    });
+  });
+
+  describe('scoped keys', () => {
+    const bearer = (key: string) => ({ Authorization: `Bearer ${key}` });
+    const makeScopedApp = (
+      scopes: ScopedApiKey['scopes'],
+      logger: HttpLogger = makeTestLogger().logger,
+    ) => makeApp(PUBLIC, logger, READONLY_KEY, [scoped(SCOPED_KEY, scopes)]);
+
+    it.each(['get', 'head'] as const)('should let %s through with the read scope', async (verb) => {
+      // Given
+      const app = makeScopedApp(['read']);
+
+      // When
+      const res = await request(app)[verb]('/private').set(bearer(SCOPED_KEY));
+
+      // Then
+      expect(res.status).toBe(200);
+    });
+
+    it.each(['get', 'head'] as const)(
+      'should answer 403 API_KEY_SCOPE_MISSING (requiredScope read) to %s without the read scope',
+      async (verb) => {
+        // Given
+        const app = makeScopedApp(['accounts:connect']);
+
+        // When
+        const res = await request(app)[verb]('/private').set(bearer(SCOPED_KEY));
+
+        // Then
+        expect(res.status).toBe(403);
+        expect(res.headers['www-authenticate']).toBeUndefined();
+        if (verb === 'get') {
+          expect(res.body.error.code).toBe('API_KEY_SCOPE_MISSING');
+          expect(res.body.error.details).toEqual({ requiredScope: 'read' });
+          expect(res.body.secret).toBeUndefined();
+        }
+      },
+    );
+
+    it.each([
+      ['POST', '/accounts'],
+      ['POST', '/accounts/abc/reauth'],
+    ])('should let %s %s through with accounts:connect', async (method, path) => {
+      // Given
+      const app = makeScopedApp(['accounts:connect']);
+
+      // When
+      const res = await request(app)[method.toLowerCase() as 'post'](path).set(bearer(SCOPED_KEY));
+
+      // Then
+      expect(res.status).toBe(200);
+    });
+
+    it.each([
+      ['POST', '/accounts'],
+      ['POST', '/accounts/abc/reauth'],
+    ])(
+      'should answer 403 requiredScope accounts:connect to %s %s with read only',
+      async (method, path) => {
+        // Given
+        const app = makeScopedApp(['read']);
+
+        // When
+        const res = await request(app)
+          [method.toLowerCase() as 'post'](path)
+          .set(bearer(SCOPED_KEY));
+
+        // Then
+        expect(res.status).toBe(403);
+        expect(res.body.error.code).toBe('API_KEY_SCOPE_MISSING');
+        expect(res.body.error.details).toEqual({ requiredScope: 'accounts:connect' });
+      },
+    );
+
+    it.each([
+      ['PATCH', '/accounts/abc'],
+      ['DELETE', '/accounts/abc'],
+      ['POST', '/accounts/'],
+      ['POST', '/accounts/abc/reauth/'],
+      ['POST', '/accounts/abc/def/reauth'],
+      ['PUT', '/accounts'],
+      ['POST', '/write'],
+    ])(
+      'should answer 403 requiredScope null to %s %s, reserved to the main key',
+      async (method, path) => {
+        // Given
+        const app = makeScopedApp(['read', 'accounts:connect']);
+
+        // When
+        const res = await request(app)
+          [method.toLowerCase() as 'post'](path)
+          .set(bearer(SCOPED_KEY));
+
+        // Then
+        expect(res.status).toBe(403);
+        expect(res.body.error.code).toBe('API_KEY_SCOPE_MISSING');
+        expect(res.body.error.details).toEqual({ requiredScope: null });
+        expect(res.body.written).toBeUndefined();
+      },
+    );
+
+    it('should still answer 401 to an unknown token', async () => {
+      // Given
+      const app = makeScopedApp(['read', 'accounts:connect']);
+
+      // When
+      const res = await request(app).get('/private').set(bearer('unknown-token'));
+
+      // Then
+      expect(res.status).toBe(401);
+      expect(res.body.error.code).toBe('UNAUTHORIZED');
+      expect(res.headers['www-authenticate']).toBe('Bearer');
+    });
+
+    it('should set the fingerprint of the scoped key, distinct from the other keys', async () => {
+      // Given
+      const app = makeApp(PUBLIC, makeTestLogger().logger, READONLY_KEY, [
+        scoped(SCOPED_KEY, ['read']),
+        scoped(SCOPED_KEY_2, ['read'], 'other'),
+      ]);
+
+      // When
+      const get = async (key: string) =>
+        (await request(app).get('/private').set(bearer(key))).body.fingerprint;
+      const fingerprints = [
+        await get(API_KEY),
+        await get(READONLY_KEY),
+        await get(SCOPED_KEY),
+        await get(SCOPED_KEY_2),
+      ];
+
+      // Then
+      expect(fingerprints[2]).toBe(sha256(SCOPED_KEY).slice(0, 16));
+      expect(new Set(fingerprints).size).toBe(4);
+    });
+
+    it('should recognise any entry of the list, not only the first', async () => {
+      // Given
+      const app = makeApp(PUBLIC, makeTestLogger().logger, undefined, [
+        scoped(SCOPED_KEY, ['read']),
+        scoped(SCOPED_KEY_2, ['accounts:connect'], 'other'),
+      ]);
+
+      // When
+      const res = await request(app).post('/accounts').set(bearer(SCOPED_KEY_2));
+
+      // Then
+      expect(res.status).toBe(200);
+    });
+
+    it('should compare scoped keys with crypto.timingSafeEqual on every entry', async () => {
+      // Given
+      const spy = jest.spyOn(crypto, 'timingSafeEqual');
+      spy.mockClear();
+      const app = makeApp(PUBLIC, makeTestLogger().logger, undefined, [
+        scoped(SCOPED_KEY, ['read']),
+        scoped(SCOPED_KEY_2, ['read'], 'other'),
+      ]);
+
+      // When
+      await request(app).get('/private').set(bearer(SCOPED_KEY));
+
+      // Then
+      expect(spy.mock.calls.length).toBeGreaterThanOrEqual(3);
+    });
+
+    it('should never log anything', async () => {
+      // Given
+      const { logger, text } = makeTestLogger();
+      const app = makeScopedApp(['read'], logger);
+
+      // When
+      await request(app).get('/private').set(bearer(SCOPED_KEY));
+      await request(app).post('/write').set(bearer(SCOPED_KEY));
 
       // Then
       expect(text()).toBe('');

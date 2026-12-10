@@ -89,4 +89,76 @@ describe('createOAuthStateSigner', () => {
   ])('should reject a correctly signed payload %s', (_label, json) => {
     expect(verifyError(sign(b64url(json))).code).toBe('VALIDATION_ERROR');
   });
+
+  describe('return URL', () => {
+    const RETURN_URL = 'https://app.example.com/connected?tab=ebay';
+
+    it('should round-trip the account id and the return URL with verifyPayload', () => {
+      // Given
+      const state = signer.sign(ACCOUNT_ID, NOW, RETURN_URL);
+
+      // When
+      const payload = signer.verifyPayload(state, NOW);
+
+      // Then
+      expect(payload).toEqual({ accountId: ACCOUNT_ID, returnUrl: RETURN_URL });
+    });
+
+    it('should not carry a return URL when none was given', () => {
+      // Given
+      const state = signer.sign(ACCOUNT_ID, NOW);
+
+      // When
+      const payload = signer.verifyPayload(state, NOW);
+      const decoded = JSON.parse(Buffer.from(state.split('.')[0], 'base64url').toString('utf8'));
+
+      // Then
+      expect(payload.accountId).toBe(ACCOUNT_ID);
+      expect(payload.returnUrl).toBeUndefined();
+      expect('r' in decoded).toBe(false);
+    });
+
+    it('should still return the account id from verify when the state has a return URL', () => {
+      // Given
+      const state = signer.sign(ACCOUNT_ID, NOW, RETURN_URL);
+
+      // When / Then
+      expect(signer.verify(state, NOW)).toBe(ACCOUNT_ID);
+    });
+
+    it('should reject an expired state in verifyPayload', () => {
+      // Given
+      const state = signer.sign(ACCOUNT_ID, NOW, RETURN_URL);
+
+      // When
+      const act = () => signer.verifyPayload(state, NOW + OAUTH_STATE_TTL_MS);
+
+      // Then
+      expect(act).toThrow(expect.objectContaining({ code: 'VALIDATION_ERROR' }));
+    });
+
+    it('should reject a tampered return URL in verifyPayload', () => {
+      // Given
+      const [payload, mac] = signer.sign(ACCOUNT_ID, NOW, RETURN_URL).split('.');
+      const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+      const altered = b64url(JSON.stringify({ ...decoded, r: 'https://evil.example.com/' }));
+
+      // When
+      const act = () => signer.verifyPayload(`${altered}.${mac}`, NOW);
+
+      // Then
+      expect(act).toThrow(expect.objectContaining({ code: 'VALIDATION_ERROR' }));
+    });
+
+    it('should reject a correctly signed payload whose return URL is not a string', () => {
+      // Given
+      const json = JSON.stringify({ a: ACCOUNT_ID, e: NOW + 1000, n: 'x', r: 42 });
+
+      // When
+      const act = () => signer.verifyPayload(sign(b64url(json)), NOW);
+
+      // Then
+      expect(act).toThrow(expect.objectContaining({ code: 'VALIDATION_ERROR' }));
+    });
+  });
 });

@@ -286,6 +286,7 @@ const setup = (account: Account | null) => {
   const app = createApp({
     services: {
       accountService: new AccountService({
+        returnUrls: [],
         accountStore,
         ebay,
         oauthClient: {
