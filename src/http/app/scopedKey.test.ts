@@ -1,0 +1,312 @@
+import { createHash } from 'node:crypto';
+import request from 'supertest';
+import type { AppConfig, ScopedApiKey } from '../../config/env';
+import { toLogSafe } from '../../errors';
+import { makeTestLogger } from '../../logging/testLogger';
+import type { AccountServicePort, ListingServicePort, OrderServicePort } from '../routes/types';
+import { createApp, PUBLIC_ROUTES, SCOPE_ROUTES } from '.';
+import { describeRoute, enumerateRoutes, type RouteEntry, urlFor } from './testRoutes';
+
+const API_KEY = 'test-gateway-api-key-0123456789abcdef';
+const READ_KEY = 'test-scoped-read-key-0123456789abcdef';
+const CONNECT_KEY = 'test-scoped-connect-key-0123456789ab';
+
+const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
+
+const SCOPED: ScopedApiKey[] = [
+  { name: 'reader', sha256: sha256(READ_KEY), scopes: ['read'] },
+  { name: 'connector', sha256: sha256(CONNECT_KEY), scopes: ['accounts:connect'] },
+];
+
+const HTTP: AppConfig['http'] = {
+  apiKey: API_KEY,
+  scopedApiKeys: SCOPED,
+  rateLimit: { windowMs: 60_000, max: 1000, publicMax: 1000 },
+  trustProxy: 0,
+  corsOrigins: [],
+};
+
+const makeAccountService = (): jest.Mocked<AccountServicePort> => ({
+  createAccount: jest.fn(),
+  completeAuthorization: jest.fn(),
+  callbackReturn: jest.fn(),
+  getSellerIdentity: jest.fn(),
+  listAccounts: jest.fn().mockResolvedValue({ items: [], page: 1, pageSize: 25, total: 0 }),
+  getAccount: jest.fn(),
+  renameAccount: jest.fn(),
+  reauthorizeAccount: jest.fn(),
+  deleteAccount: jest.fn(),
+});
+
+const makeListingService = (): jest.Mocked<ListingServicePort> => ({
+  listListings: jest.fn(),
+  getListing: jest.fn(),
+  updateListing: jest.fn(),
+  updateVariation: jest.fn(),
+  endListing: jest.fn(),
+});
+
+const makeOrderService = (): jest.Mocked<OrderServicePort> => ({
+  listOrders: jest.fn(),
+  getOrder: jest.fn(),
+  shipOrder: jest.fn(),
+});
+
+/** The app with mocked service ports, called with scoped keys. */
+class ScopedKeyPage {
+  readonly accountService = makeAccountService();
+  readonly listingService = makeListingService();
+  readonly orderService = makeOrderService();
+  readonly app: ReturnType<typeof createApp>;
+
+  constructor(http: AppConfig['http'] = HTTP) {
+    this.app = createApp({
+      services: {
+        accountService: this.accountService,
+        listingService: this.listingService,
+        orderService: this.orderService,
+      },
+      http,
+      logSerializer: toLogSafe,
+      logger: makeTestLogger().logger,
+    });
+  }
+
+  get routes(): RouteEntry[] {
+    return enumerateRoutes(this.app);
+  }
+
+  /** Non-public routes whose method is not GET or HEAD (a USE entry counts as a GET). */
+  get writeRoutes(): RouteEntry[] {
+    return this.routes.filter(
+      (route) => !this.isPublic(route) && !['GET', 'HEAD', 'USE'].includes(route.method),
+    );
+  }
+
+  get readRoutes(): RouteEntry[] {
+    return this.routes.filter(
+      (route) => !this.isPublic(route) && ['GET', 'USE'].includes(route.method),
+    );
+  }
+
+  /** The scope whose SCOPE_ROUTES entry matches this route, or null. */
+  scopeOf({ method, path }: RouteEntry): string | null {
+    for (const [scope, routes] of Object.entries(SCOPE_ROUTES)) {
+      if (routes.some((route) => route.method === method && route.path === path)) return scope;
+    }
+    return null;
+  }
+
+  call(route: RouteEntry, key: string) {
+    const verb = route.method.toLowerCase() as 'get' | 'post' | 'patch' | 'put' | 'delete';
+    const call = request(this.app)[verb](urlFor(route)).set('Authorization', `Bearer ${key}`);
+    return verb === 'get' || verb === 'delete' ? call : call.send({});
+  }
+
+  get(path: string, key: string) {
+    return request(this.app).get(path).set('Authorization', `Bearer ${key}`);
+  }
+
+  serviceCalls(): unknown[] {
+    return [this.accountService, this.listingService, this.orderService]
+      .flatMap((service) => Object.values(service))
+      .flatMap((method) => (jest.isMockFunction(method) ? method.mock.calls : []));
+  }
+
+  private isPublic({ method, path }: RouteEntry) {
+    return PUBLIC_ROUTES.some((route) => route.method === method && route.path === path);
+  }
+}
+
+const writeCases = new ScopedKeyPage().writeRoutes.map(
+  (route) => [describeRoute(route), route] as const,
+);
+const readCases = new ScopedKeyPage().readRoutes.map(
+  (route) => [describeRoute(route), route] as const,
+);
+const connectCases = writeCases.filter(([name]) =>
+  Object.values(SCOPE_ROUTES)
+    .flat()
+    .some((route) => `${route.method} ${route.path}` === name),
+);
+const otherWriteCases = writeCases.filter(([name]) => !connectCases.some(([n]) => n === name));
+
+describe('scoped API keys at the app level', () => {
+  describe('SCOPE_ROUTES', () => {
+    it('should declare POST /accounts and POST /accounts/:id/reauth for accounts:connect', () => {
+      // Given / When
+      const routes = SCOPE_ROUTES['accounts:connect'];
+
+      // Then
+      expect(routes).toEqual([
+        { method: 'POST', path: '/accounts' },
+        { method: 'POST', path: '/accounts/:id/reauth' },
+      ]);
+    });
+
+    it('should only declare routes that exist in the app', () => {
+      // Given
+      const page = new ScopedKeyPage();
+      const existing = page.routes.map(describeRoute);
+
+      // When
+      const declared = Object.values(SCOPE_ROUTES)
+        .flat()
+        .map((route) => `${route.method} ${route.path}`);
+
+      // Then
+      expect(declared).not.toHaveLength(0);
+      for (const route of declared) {
+        expect(existing).toContain(route);
+      }
+    });
+  });
+
+  describe('key with the read scope only', () => {
+    it.each(writeCases)(
+      '%s: should answer 403 API_KEY_SCOPE_MISSING and call no service',
+      async (_name, route) => {
+        // Given
+        const page = new ScopedKeyPage();
+
+        // When
+        const res = await page.call(route, READ_KEY);
+
+        // Then
+        expect(res.status).toBe(403);
+        expect(res.body.error.code).toBe('API_KEY_SCOPE_MISSING');
+        expect(res.body.error.details).toEqual({ requiredScope: page.scopeOf(route) });
+        expect(res.headers['www-authenticate']).toBeUndefined();
+        expect(page.serviceCalls()).toEqual([]);
+      },
+    );
+
+    it('should reach every read route', async () => {
+      // Given
+      const page = new ScopedKeyPage();
+
+      // When
+      const statuses = await Promise.all(
+        page.readRoutes.map(async (route) => (await page.call(route, READ_KEY)).status),
+      );
+
+      // Then
+      expect(statuses).not.toHaveLength(0);
+      for (const status of statuses) {
+        expect([401, 403]).not.toContain(status);
+      }
+    });
+  });
+
+  describe('key with accounts:connect only', () => {
+    it.each(connectCases)('%s: should reach the route', async (_name, route) => {
+      // Given
+      const page = new ScopedKeyPage();
+
+      // When
+      const res = await page.call(route, CONNECT_KEY);
+
+      // Then
+      expect(res.status).not.toBe(401);
+      expect(res.status).not.toBe(403);
+    });
+
+    it('should open exactly the routes of SCOPE_ROUTES among the write routes', () => {
+      // Given
+      const declared = Object.values(SCOPE_ROUTES).flat().length;
+
+      // When / Then
+      expect(connectCases).toHaveLength(declared);
+      expect(otherWriteCases).not.toHaveLength(0);
+    });
+
+    it.each(otherWriteCases)(
+      '%s: should answer 403 API_KEY_SCOPE_MISSING with requiredScope null',
+      async (_name, route) => {
+        // Given
+        const page = new ScopedKeyPage();
+
+        // When
+        const res = await page.call(route, CONNECT_KEY);
+
+        // Then
+        expect(res.status).toBe(403);
+        expect(res.body.error.code).toBe('API_KEY_SCOPE_MISSING');
+        expect(res.body.error.details).toEqual({ requiredScope: null });
+        expect(page.serviceCalls()).toEqual([]);
+      },
+    );
+
+    it.each(readCases)(
+      '%s: should answer 403 API_KEY_SCOPE_MISSING with requiredScope read',
+      async (_name, route) => {
+        // Given
+        const page = new ScopedKeyPage();
+
+        // When
+        const res = await page.call(route, CONNECT_KEY);
+
+        // Then
+        expect(res.status).toBe(403);
+        expect(res.body.error.code).toBe('API_KEY_SCOPE_MISSING');
+        expect(res.body.error.details).toEqual({ requiredScope: 'read' });
+        expect(page.serviceCalls()).toEqual([]);
+      },
+    );
+  });
+
+  describe('main key', () => {
+    it.each(writeCases)('%s: should not answer 403 to the main key', async (_name, route) => {
+      // Given
+      const page = new ScopedKeyPage();
+
+      // When
+      const res = await page.call(route, API_KEY);
+
+      // Then
+      expect(res.status).not.toBe(403);
+      expect(res.status).not.toBe(401);
+    });
+  });
+
+  describe('rate limit', () => {
+    const LIMITED: AppConfig['http'] = {
+      ...HTTP,
+      rateLimit: { windowMs: 60_000, max: 1, publicMax: 1000 },
+    };
+
+    it('should count each scoped key on its own', async () => {
+      // Given
+      const page = new ScopedKeyPage(LIMITED);
+      await page.get('/accounts', READ_KEY);
+      const blocked = await page.get('/accounts', READ_KEY);
+
+      // When
+      const other = await page.get('/health', API_KEY);
+      const main = await page.get('/accounts', API_KEY);
+
+      // Then
+      expect(blocked.status).toBe(429);
+      expect(other.status).toBe(200);
+      expect(main.status).toBe(200);
+    });
+
+    it('should not block a second scoped key when the first one is exhausted', async () => {
+      // Given
+      const both: ScopedApiKey[] = [
+        { name: 'one', sha256: sha256(READ_KEY), scopes: ['read'] },
+        { name: 'two', sha256: sha256(CONNECT_KEY), scopes: ['read'] },
+      ];
+      const page = new ScopedKeyPage({ ...LIMITED, scopedApiKeys: both });
+      await page.get('/accounts', READ_KEY);
+      const blocked = await page.get('/accounts', READ_KEY);
+
+      // When
+      const res = await page.get('/accounts', CONNECT_KEY);
+
+      // Then
+      expect(blocked.status).toBe(429);
+      expect(res.status).toBe(200);
+    });
+  });
+});

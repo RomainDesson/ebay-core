@@ -19,9 +19,9 @@ export function accountsRouter(
     '/accounts',
     asyncHandler(async (req, res) => {
       // express.json() always leaves an object (or array) in req.body.
-      const { label } = req.body as { label?: unknown };
+      const { label, returnUrl } = req.body as { label?: unknown; returnUrl?: unknown };
       // 200, not 201: statuses are only set by the error handler (architecture.test.ts).
-      res.json(await accountService.createAccount(label));
+      res.json(await accountService.createAccount(label, returnUrl));
     }),
   );
 
@@ -51,7 +51,8 @@ export function accountsRouter(
   writes.post(
     '/accounts/:id/reauth',
     asyncHandler(async (req, res) => {
-      res.json(await accountService.reauthorizeAccount(req.params.id));
+      const { returnUrl } = req.body as { returnUrl?: unknown };
+      res.json(await accountService.reauthorizeAccount(req.params.id, returnUrl));
     }),
   );
 

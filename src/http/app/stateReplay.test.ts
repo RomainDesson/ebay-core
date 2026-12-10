@@ -103,6 +103,7 @@ describe('OAuth state replay', () => {
     const { row, prisma } = createStatefulPrisma();
     const stateSigner = createOAuthStateSigner('test-oauth-state-secret-0123456789abcdef');
     const accountService = new AccountService({
+      returnUrls: [],
       accountStore: new PrismaAccountStore(prisma, createTokenCipher(randomBytes(32))),
       oauthClient: createEbayOAuthClient(config, ebayRequest),
       ebay: { getSellerIdentity: jest.fn() },
@@ -126,6 +127,7 @@ describe('OAuth state replay', () => {
         rateLimit: { windowMs: 60_000, max: 1000, publicMax: 1000 },
         trustProxy: 0,
         corsOrigins: [],
+        scopedApiKeys: [],
       },
       logSerializer: toLogSafe,
       logger: makeTestLogger().logger,

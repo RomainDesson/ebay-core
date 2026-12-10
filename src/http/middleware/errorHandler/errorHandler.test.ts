@@ -8,6 +8,8 @@ import request from 'supertest';
 import { AppError, type ErrorCode } from '../../../errors';
 import { makeTestLogger } from '../../../logging/testLogger';
 import type { HttpLogger } from '../../logger';
+import { HTML_ERRORS } from '../../pages/htmlPage';
+import { OAUTH_RETURN } from '../../pages/oauthReturn';
 import { createErrorHandler, notFoundHandler } from '.';
 
 /** Minimal app throwing `error` on GET /fail, wired like createApp. */
@@ -68,6 +70,90 @@ describe('createErrorHandler', () => {
       expect(res.body).toEqual({
         error: { code: 'VALIDATION_ERROR', message: 'Invalid input', details },
       });
+    });
+  });
+
+  describe('OAuth return redirect', () => {
+    const TARGET = {
+      accountId: '11111111-2222-4333-8444-555555555555',
+      returnUrl: 'https://app.example.com/connected?tab=ebay',
+    };
+
+    /** Same wiring as the callback route: the target is posted in res.locals before the failure. */
+    const redirectApp = (error: unknown, { html = false }: { html?: boolean } = {}): Express => {
+      const app = express();
+      app.get('/fail', (_req, res) => {
+        res.locals[OAUTH_RETURN] = TARGET;
+        if (html) res.locals[HTML_ERRORS] = true;
+        throw error;
+      });
+      app.use(createErrorHandler(testLogger.logger));
+      return app;
+    };
+
+    const locationOf = (res: request.Response) => new URL(res.headers.location);
+
+    it('should redirect with 303 to the return URL carrying the account id and the error code', async () => {
+      // Given
+      const app = redirectApp(new AppError('EBAY_ACCOUNT_MISMATCH', 'Secret message here'));
+
+      // When
+      const res = await request(app).get('/fail');
+
+      // Then
+      expect(res.status).toBe(303);
+      const location = locationOf(res);
+      expect(location.origin + location.pathname).toBe('https://app.example.com/connected');
+      expect(location.searchParams.get('tab')).toBe('ebay');
+      expect(location.searchParams.get('accountId')).toBe(TARGET.accountId);
+      expect(location.searchParams.get('result')).toBe('error');
+      expect(location.searchParams.get('code')).toBe('EBAY_ACCOUNT_MISMATCH');
+    });
+
+    it('should never put the message or the details in the Location', async () => {
+      // Given
+      const app = redirectApp(
+        new AppError('EBAY_ACCOUNT_ALREADY_LINKED', 'Secret message here', {
+          details: { accountId: 'LINKED-DETAIL-MARKER' },
+        }),
+      );
+
+      // When
+      const res = await request(app).get('/fail');
+
+      // Then
+      expect(res.headers.location).not.toContain('Secret');
+      expect(res.headers.location).not.toContain('LINKED-DETAIL-MARKER');
+      expect(res.text).not.toContain('LINKED-DETAIL-MARKER');
+    });
+
+    it('should use INTERNAL_ERROR for an unknown error and still log it', async () => {
+      // Given
+      const app = redirectApp(new Error('secret internal detail'));
+
+      // When
+      const res = await request(app).get('/fail');
+
+      // Then
+      expect(res.status).toBe(303);
+      expect(locationOf(res).searchParams.get('code')).toBe('INTERNAL_ERROR');
+      expect(res.headers.location).not.toContain('secret');
+      expect(errorLines()).toHaveLength(1);
+    });
+
+    it('should take priority over the HTML error page', async () => {
+      // Given
+      const app = redirectApp(new AppError('VALIDATION_ERROR', 'Invalid OAuth state'), {
+        html: true,
+      });
+
+      // When
+      const res = await request(app).get('/fail');
+
+      // Then
+      expect(res.status).toBe(303);
+      expect(res.headers.location).toContain('code=VALIDATION_ERROR');
+      expect(res.headers['content-type']).not.toMatch(/html/);
     });
   });
 

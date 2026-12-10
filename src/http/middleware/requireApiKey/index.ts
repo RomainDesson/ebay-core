@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { RequestHandler } from 'express';
+import type { ApiKeyScope, ScopedApiKey } from '../../../config/env';
 import { AppError } from '../../../errors';
 
 /** A route reachable without API key: method and path must both match exactly. */
@@ -8,10 +9,19 @@ export interface PublicRoute {
   path: string;
 }
 
+/** A route opened by a scope: method exact, path in Express form (`:param` = one segment). */
+export type ScopedRoute = { method: string; path: string };
+
+/** Routes of each scope but `read` (which opens GET and HEAD). Every scope must declare its routes. */
+export type ScopeRoutes = Record<Exclude<ApiKeyScope, 'read'>, readonly ScopedRoute[]>;
+
 export interface RequireApiKeyOptions {
   apiKey: string;
   /** Optional second key that opens GET and HEAD only. */
   readOnlyApiKey?: string;
+  /** Keys that open the routes of their scopes only (SHA-256 fingerprints). */
+  scopedKeys: readonly ScopedApiKey[];
+  scopeRoutes: ScopeRoutes;
   publicRoutes: readonly PublicRoute[];
 }
 
@@ -22,18 +32,61 @@ const BEARER = /^Bearer +(\S+)$/i;
 /** SHA-256 digests always have the same length, so timingSafeEqual never throws or leaks length. */
 const digest = (value: string): Buffer => createHash('sha256').update(value).digest();
 
+const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** `/accounts/:id/reauth` → /^\/accounts\/[^/]+\/reauth$/ (exact, no trailing slash). */
+const pathPattern = (path: string): RegExp =>
+  new RegExp(
+    `^${path
+      .split('/')
+      .map((segment) => (segment.startsWith(':') ? '[^/]+' : escapeRegExp(segment)))
+      .join('/')}$`,
+  );
+
+type CompiledScopedKey = { digest: Buffer; scopes: ReadonlySet<ApiKeyScope> };
+
 /**
- * Requires `Authorization: Bearer <apiKey>` on every route except the explicit public ones.
- * Never logs the received or expected key. Must be mounted before the routes and the
+ * Requires `Authorization: Bearer <key>` on every route except the explicit public ones.
+ * The main key opens everything, the read-only key GET and HEAD, a scoped key the routes of its
+ * scopes. Never logs the received or expected key. Must be mounted before the routes and the
  * errorHandler.
  */
 export function requireApiKey({
   apiKey,
   readOnlyApiKey,
+  scopedKeys,
+  scopeRoutes,
   publicRoutes,
 }: RequireApiKeyOptions): RequestHandler {
   const expected = digest(apiKey);
   const expectedReadOnly = readOnlyApiKey === undefined ? undefined : digest(readOnlyApiKey);
+  const scoped: CompiledScopedKey[] = scopedKeys.map((key) => ({
+    digest: Buffer.from(key.sha256, 'hex'),
+    scopes: new Set(key.scopes),
+  }));
+  const routesByScope = (
+    Object.entries(scopeRoutes) as [ApiKeyScope, readonly ScopedRoute[]][]
+  ).flatMap(([scope, routes]) =>
+    routes.map((route) => ({ scope, method: route.method, pattern: pathPattern(route.path) })),
+  );
+
+  /** `read` for GET/HEAD, else the scope declaring this route, else null (main key only). */
+  const requiredScope = (method: string, path: string): ApiKeyScope | null => {
+    if (READ_METHODS.has(method)) return 'read';
+    return (
+      routesByScope.find((route) => route.method === method && route.pattern.test(path))?.scope ??
+      null
+    );
+  };
+
+  /** Scans every entry (no early exit) and compares in constant time. */
+  const findScopedKey = (received: Buffer): CompiledScopedKey | undefined => {
+    let found: CompiledScopedKey | undefined;
+    for (const key of scoped) {
+      if (timingSafeEqual(received, key.digest) && found === undefined) found = key;
+    }
+    return found;
+  };
 
   return (req, res, next) => {
     const isPublic = publicRoutes.some(
@@ -46,20 +99,40 @@ export function requireApiKey({
 
     const token = BEARER.exec(req.get('authorization') ?? '')?.[1];
     const received = token === undefined ? undefined : digest(token);
-    const isMain = received !== undefined && timingSafeEqual(received, expected);
-    const isReadOnly =
-      received !== undefined &&
-      expectedReadOnly !== undefined &&
-      timingSafeEqual(received, expectedReadOnly);
-    if (received !== undefined && (isMain || isReadOnly)) {
-      // Rate limiting counts by fingerprint, never by the raw key: one counter per key.
-      res.locals.apiKeyFingerprint = received.toString('hex').slice(0, 16);
-      if (isReadOnly && !READ_METHODS.has(req.method)) {
-        next(new AppError('API_KEY_READ_ONLY', 'This API key is read-only: GET and HEAD only'));
+    if (received !== undefined) {
+      const isMain = timingSafeEqual(received, expected);
+      const isReadOnly =
+        expectedReadOnly !== undefined && timingSafeEqual(received, expectedReadOnly);
+      const scopedKey = findScopedKey(received);
+      if (isMain || isReadOnly || scopedKey !== undefined) {
+        // Rate limiting counts by fingerprint, never by the raw key: one counter per key.
+        res.locals.apiKeyFingerprint = received.toString('hex').slice(0, 16);
+        if (isMain) {
+          next();
+          return;
+        }
+        if (isReadOnly) {
+          next(
+            READ_METHODS.has(req.method)
+              ? undefined
+              : new AppError('API_KEY_READ_ONLY', 'This API key is read-only: GET and HEAD only'),
+          );
+          return;
+        }
+        const scope = requiredScope(req.method, req.path);
+        if (scope !== null && scopedKey?.scopes.has(scope)) {
+          next();
+          return;
+        }
+        next(
+          new AppError(
+            'API_KEY_SCOPE_MISSING',
+            'This API key lacks the scope required by this route',
+            { details: { requiredScope: scope } },
+          ),
+        );
         return;
       }
-      next();
-      return;
     }
 
     // Same error whatever the reason (missing, malformed or wrong key): reveal nothing.

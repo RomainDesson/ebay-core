@@ -42,6 +42,7 @@ async function main(): Promise<void> {
     oauthClient: createEbayOAuthClient(config.ebay),
     ebay,
     stateSigner: createOAuthStateSigner(config.oauth.stateSecret),
+    returnUrls: config.oauth.returnUrls,
     marketplaceId: config.ebay.marketplaceId,
   });
   const idempotency = new IdempotencyGuard({ store: new PrismaIdempotencyStore(prisma) });

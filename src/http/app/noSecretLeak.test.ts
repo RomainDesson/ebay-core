@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { inspect } from 'node:util';
 import { AxiosError, AxiosHeaders, type InternalAxiosRequestConfig } from 'axios';
 import express, { type Express, Router } from 'express';
@@ -34,13 +35,27 @@ const ACCESS_TOKEN = 'LEAKCHECK_ACCESS_TOKEN_7f3a91c2';
 const REFRESH_TOKEN = 'LEAKCHECK_REFRESH_TOKEN_5b8d04e6';
 const API_KEY = 'LEAKCHECK_GATEWAY_API_KEY_a1c9e377d2';
 const READONLY_API_KEY = 'LEAKCHECK_READONLY_API_KEY_5e21b8c4d9f0';
+const SCOPED_API_KEY = 'LEAKCHECK_SCOPED_API_KEY_3d8f61a07be4';
+const SCOPED_API_KEY_SHA256 = createHash('sha256').update(SCOPED_API_KEY).digest('hex');
 const CERT_ID = 'LEAKCHECK_CERT_ID_90d2b6f4';
 const STATE_SECRET = 'LEAKCHECK_STATE_SECRET_c43e18aa_0123456789';
-const SECRETS = [ACCESS_TOKEN, REFRESH_TOKEN, API_KEY, READONLY_API_KEY, CERT_ID, STATE_SECRET];
+const SECRETS = [
+  ACCESS_TOKEN,
+  REFRESH_TOKEN,
+  API_KEY,
+  READONLY_API_KEY,
+  SCOPED_API_KEY,
+  SCOPED_API_KEY_SHA256,
+  CERT_ID,
+  STATE_SECRET,
+];
 
 const HTTP: AppConfig['http'] = {
   apiKey: API_KEY,
   readOnlyApiKey: READONLY_API_KEY,
+  scopedApiKeys: [
+    { name: 'leakcheck', sha256: SCOPED_API_KEY_SHA256, scopes: ['read', 'accounts:connect'] },
+  ],
   rateLimit: { windowMs: 60_000, max: 10_000, publicMax: 10_000 },
   trustProxy: 0,
   corsOrigins: [],
@@ -340,6 +355,7 @@ const makeStack = (failure: Failure = 'none') => {
     }),
   });
   const accountService = new AccountService({
+    returnUrls: [],
     accountStore,
     ebay,
     oauthClient: createEbayOAuthClient(EBAY_CONFIG, ebayRequest),

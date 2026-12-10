@@ -1,5 +1,6 @@
+import { createHash } from 'node:crypto';
 import dotenv from 'dotenv';
-import { ConfigError, loadConfig, parseConfig } from '.';
+import { API_KEY_SCOPES, ConfigError, loadConfig, parseConfig } from '.';
 
 // Never read the real .env file from tests.
 jest.mock('dotenv');
@@ -64,10 +65,11 @@ describe('parseConfig', () => {
         rateLimit: { windowMs: 60000, max: 50, publicMax: 5 },
         trustProxy: 2,
         corsOrigins: ['https://a.example', 'https://b.example'],
+        scopedApiKeys: [],
       },
       database: { url: 'postgresql://ebay:secret@localhost:5432/ebay_core' },
       tokenEncryption: { key: VALID_KEY },
-      oauth: { stateSecret: OAUTH_STATE_SECRET },
+      oauth: { stateSecret: OAUTH_STATE_SECRET, returnUrls: [] },
       ebay: {
         appId: 'App-123',
         certId: 'Cert-456',
@@ -313,6 +315,156 @@ describe('parseConfig', () => {
       expect(error.issues[0].startsWith('GATEWAY_READONLY_API_KEY:')).toBe(true);
       expect(error.issues[0]).toContain('GATEWAY_API_KEY');
       expect(error.message).not.toContain(GATEWAY_API_KEY);
+    });
+  });
+
+  describe('GATEWAY_SCOPED_KEYS', () => {
+    const sha = (value: string) => createHash('sha256').update(value).digest('hex');
+    const HASH = 'a'.repeat(64);
+    const entry = (overrides: Record<string, unknown> = {}) => ({
+      name: 'facturbay',
+      sha256: HASH,
+      scopes: ['read', 'accounts:connect'],
+      ...overrides,
+    });
+    const envWith = (value: unknown, extra: Record<string, string | undefined> = {}) =>
+      validEnv({
+        GATEWAY_SCOPED_KEYS: typeof value === 'string' ? value : JSON.stringify(value),
+        ...extra,
+      });
+
+    it.each([
+      ['absent', undefined],
+      ['empty', ''],
+    ])('should expose an empty http.scopedApiKeys when %s', (_label, value) => {
+      // Given / When
+      const config = parseConfig(validEnv({ GATEWAY_SCOPED_KEYS: value }));
+
+      // Then
+      expect(config.http.scopedApiKeys).toEqual([]);
+    });
+
+    it('should expose a valid entry as http.scopedApiKeys', () => {
+      // Given
+      const other = entry({ name: 'reader-2', sha256: 'b'.repeat(64), scopes: ['read'] });
+
+      // When
+      const config = parseConfig(envWith([entry(), other]));
+
+      // Then
+      expect(config.http.scopedApiKeys).toEqual([
+        { name: 'facturbay', sha256: HASH, scopes: ['read', 'accounts:connect'] },
+        { name: 'reader-2', sha256: 'b'.repeat(64), scopes: ['read'] },
+      ]);
+    });
+
+    it('should expose the known scopes', () => {
+      // Given / When / Then
+      expect(API_KEY_SCOPES).toEqual(['read', 'accounts:connect']);
+    });
+
+    it.each([
+      ['unreadable JSON', 'not-json-MARKER'],
+      ['a JSON object', '{"name":"x-MARKER"}'],
+      ['a name with an uppercase letter', [entry({ name: 'Bad-MARKER' })]],
+      ['a name starting with a dash', [entry({ name: '-bad-marker' })]],
+      ['a name of 41 characters', [entry({ name: `a${'b'.repeat(40)}` })]],
+      ['an empty name', [entry({ name: '' })]],
+      ['a sha256 of 63 characters', [entry({ sha256: 'a'.repeat(63) })]],
+      ['an uppercase sha256', [entry({ sha256: 'A'.repeat(64) })]],
+      ['a non-hex sha256', [entry({ sha256: 'g'.repeat(64) })]],
+      ['empty scopes', [entry({ scopes: [] })]],
+      ['an unknown scope', [entry({ scopes: ['read', 'admin-MARKER'] })]],
+      ['a duplicated scope', [entry({ scopes: ['read', 'read'] })]],
+      ['missing scopes', [{ name: 'facturbay', sha256: HASH }]],
+      ['an unknown entry key', [entry({ extra: 'MARKER' })]],
+      ['two equal names', [entry(), entry({ sha256: 'b'.repeat(64) })]],
+      ['two equal sha256', [entry(), entry({ name: 'other' })]],
+    ])(
+      'should refuse %s with a GATEWAY_SCOPED_KEYS issue that never echoes the value',
+      (_label, value) => {
+        // Given / When
+        const error = captureConfigError(envWith(value));
+
+        // Then
+        expect(error.issues.length).toBeGreaterThan(0);
+        for (const issue of error.issues) {
+          expect(issue.startsWith('GATEWAY_SCOPED_KEYS:')).toBe(true);
+        }
+        expect(error.message).not.toContain('MARKER');
+        expect(error.message).not.toContain('marker');
+        expect(error.message).not.toContain(HASH);
+      },
+    );
+
+    it('should refuse a sha256 equal to the fingerprint of GATEWAY_API_KEY', () => {
+      // Given
+      const value = [entry({ sha256: sha(GATEWAY_API_KEY) })];
+
+      // When
+      const error = captureConfigError(envWith(value));
+
+      // Then
+      expect(error.issues[0].startsWith('GATEWAY_SCOPED_KEYS:')).toBe(true);
+      expect(error.message).not.toContain(sha(GATEWAY_API_KEY));
+      expect(error.message).not.toContain(GATEWAY_API_KEY);
+    });
+
+    it('should refuse a sha256 equal to the fingerprint of GATEWAY_READONLY_API_KEY', () => {
+      // Given
+      const readOnly = 'r'.repeat(32);
+      const value = [entry({ sha256: sha(readOnly) })];
+
+      // When
+      const error = captureConfigError(envWith(value, { GATEWAY_READONLY_API_KEY: readOnly }));
+
+      // Then
+      expect(error.issues[0].startsWith('GATEWAY_SCOPED_KEYS:')).toBe(true);
+      expect(error.message).not.toContain(sha(readOnly));
+      expect(error.message).not.toContain(readOnly);
+    });
+  });
+
+  describe('OAUTH_RETURN_URLS', () => {
+    it.each([
+      ['absent', undefined],
+      ['empty', ''],
+      ['only separators and blanks', ' , ,'],
+    ])('should default oauth.returnUrls to [] when %s', (_label, value) => {
+      // Given / When
+      const config = parseConfig(validEnv({ OAUTH_RETURN_URLS: value }));
+
+      // Then
+      expect(config.oauth.returnUrls).toEqual([]);
+    });
+
+    it('should split on commas, trim and keep each URL as written', () => {
+      // Given
+      const value = ' https://app.example.com/connected?tab=ebay , https://b.example/done/,';
+
+      // When
+      const config = parseConfig(validEnv({ OAUTH_RETURN_URLS: value }));
+
+      // Then
+      expect(config.oauth.returnUrls).toEqual([
+        'https://app.example.com/connected?tab=ebay',
+        'https://b.example/done/',
+      ]);
+    });
+
+    it.each([
+      ['an http: URL', 'http://app.example.com/done'],
+      ['a non-URL', 'not a url'],
+      ['a relative URL', '/done'],
+      ['a URL with a fragment', 'https://app.example.com/done#top'],
+      ['a good URL followed by a bad one', 'https://app.example.com/done,http://bad.example'],
+    ])('should refuse %s with an OAUTH_RETURN_URLS issue', (_label, value) => {
+      // Given / When
+      const error = captureConfigError(validEnv({ OAUTH_RETURN_URLS: value }));
+
+      // Then
+      expect(error.issues.length).toBeGreaterThan(0);
+      expect(error.issues[0].startsWith('OAUTH_RETURN_URLS:')).toBe(true);
     });
   });
 

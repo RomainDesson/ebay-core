@@ -54,6 +54,11 @@ const IDENTITY: SellerIdentity = {
   registrationMarketplaceId: 'EBAY_FR',
 };
 
+const RETURN_URL = 'https://app.example.com/connected?tab=ebay';
+const OTHER_RETURN_URL = 'https://other.example.com/done';
+const NOT_LISTED_RETURN_URL = 'https://evil.example.com/connected';
+const RETURN_URL_MESSAGE = 'returnUrl must be one of the return URLs allowed by the gateway';
+
 const signer = createOAuthStateSigner('test-oauth-state-secret-0123456789abcdef');
 
 const setup = () => {
@@ -85,6 +90,7 @@ const setup = () => {
     ebay,
     stateSigner: signer,
     marketplaceId: 'EBAY_FR',
+    returnUrls: [RETURN_URL, OTHER_RETURN_URL],
   });
   return { service, accountStore, oauthClient, ebay };
 };
@@ -186,6 +192,53 @@ describe('AccountService', () => {
       expect(error.message).toBe('label is required: a non-empty string of at most 100 characters');
       expect(error.details).toEqual({ issues: [{ path: '', message: expect.any(String) }] });
     });
+  });
+
+  describe('createAccount with a return URL', () => {
+    it('should carry an allowed return URL in the signed state', async () => {
+      // Given
+      const { service, oauthClient } = setup();
+
+      // When
+      await service.createAccount('Shop', RETURN_URL);
+
+      // Then
+      const state = oauthClient.authorizationUrl.mock.calls[0][0];
+      expect(signer.verifyPayload(state)).toEqual({ accountId: ACCOUNT_ID, returnUrl: RETURN_URL });
+    });
+
+    it('should not carry any return URL when none is given', async () => {
+      // Given
+      const { service, oauthClient } = setup();
+
+      // When
+      await service.createAccount('Shop');
+
+      // Then
+      const state = oauthClient.authorizationUrl.mock.calls[0][0];
+      expect(signer.verifyPayload(state).returnUrl).toBeUndefined();
+    });
+
+    it.each([
+      ['not in the allowed list', NOT_LISTED_RETURN_URL],
+      ['a prefix of an allowed URL', 'https://app.example.com/connected'],
+      ['not a string', 42],
+      ['null', null],
+    ])(
+      'should reject a return URL %s with VALIDATION_ERROR before any store call',
+      async (_label, returnUrl) => {
+        // Given
+        const { service, accountStore } = setup();
+
+        // When
+        const error = await rejectionOf(service.createAccount('Shop', returnUrl));
+
+        // Then
+        expect(error.code).toBe('VALIDATION_ERROR');
+        expect(error.message).toBe(RETURN_URL_MESSAGE);
+        expect(accountStore.create).not.toHaveBeenCalled();
+      },
+    );
   });
 
   describe('listAccounts', () => {
@@ -420,6 +473,89 @@ describe('AccountService', () => {
       const error = await rejectionOf(service.reauthorizeAccount(ACCOUNT_ID));
 
       expect(error.code).toBe('NOT_FOUND');
+    });
+  });
+
+  describe('reauthorizeAccount with a return URL', () => {
+    it('should carry an allowed return URL in the signed state', async () => {
+      // Given
+      const { service, accountStore, oauthClient } = setup();
+      accountStore.get.mockResolvedValue(account({ status: 'NEEDS_REAUTH' }));
+
+      // When
+      await service.reauthorizeAccount(ACCOUNT_ID, RETURN_URL);
+
+      // Then
+      const state = oauthClient.authorizationUrl.mock.calls[0][0];
+      expect(signer.verifyPayload(state)).toEqual({ accountId: ACCOUNT_ID, returnUrl: RETURN_URL });
+    });
+
+    it.each([
+      ['not in the allowed list', NOT_LISTED_RETURN_URL],
+      ['not a string', 42],
+      ['null', null],
+    ])(
+      'should reject a return URL %s with VALIDATION_ERROR before any store call',
+      async (_label, returnUrl) => {
+        // Given
+        const { service, accountStore } = setup();
+
+        // When
+        const error = await rejectionOf(service.reauthorizeAccount(ACCOUNT_ID, returnUrl));
+
+        // Then
+        expect(error.code).toBe('VALIDATION_ERROR');
+        expect(error.message).toBe(RETURN_URL_MESSAGE);
+        expect(accountStore.get).not.toHaveBeenCalled();
+        expect(accountStore.requestReauth).not.toHaveBeenCalled();
+      },
+    );
+
+    it('should answer NOT_FOUND for a malformed id even with a bad return URL', async () => {
+      // Given
+      const { service } = setup();
+
+      // When
+      const error = await rejectionOf(
+        service.reauthorizeAccount('not-a-uuid', NOT_LISTED_RETURN_URL),
+      );
+
+      // Then
+      expect(error.code).toBe('NOT_FOUND');
+    });
+  });
+
+  describe('callbackReturn', () => {
+    it('should return the account id and return URL of a valid state', () => {
+      // Given
+      const { service } = setup();
+      const state = signer.sign(ACCOUNT_ID, Date.now(), RETURN_URL);
+
+      // When
+      const target = service.callbackReturn(state);
+
+      // Then
+      expect(target).toEqual({ accountId: ACCOUNT_ID, returnUrl: RETURN_URL });
+    });
+
+    it.each([
+      ['absent', () => undefined],
+      ['invalid', () => 'not-a-state'],
+      ['expired', () => signer.sign(ACCOUNT_ID, Date.now() - 16 * 60 * 1000, RETURN_URL)],
+      ['without a return URL', () => signer.sign(ACCOUNT_ID)],
+      [
+        'carrying a return URL no longer allowed',
+        () => signer.sign(ACCOUNT_ID, Date.now(), NOT_LISTED_RETURN_URL),
+      ],
+    ])('should return undefined without throwing when the state is %s', (_label, makeState) => {
+      // Given
+      const { service } = setup();
+
+      // When
+      const target = service.callbackReturn(makeState());
+
+      // Then
+      expect(target).toBeUndefined();
     });
   });
 

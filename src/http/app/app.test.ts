@@ -15,7 +15,10 @@ const HTTP: HttpConfig = {
   rateLimit: { windowMs: 60_000, max: 1000, publicMax: 1000 },
   trustProxy: 0,
   corsOrigins: [],
+  scopedApiKeys: [],
 };
+
+const RETURN_URL = 'https://app.example.com/connected?tab=ebay';
 
 const ACCOUNT = {
   id: '11111111-2222-4333-8444-555555555555',
@@ -47,6 +50,7 @@ const AUTH_URL = 'https://auth.sandbox.ebay.com/oauth2/authorize?state=signed';
 const makeAccountService = (): jest.Mocked<AccountServicePort> => ({
   createAccount: jest.fn().mockResolvedValue({ account: PENDING_SUMMARY, authUrl: AUTH_URL }),
   completeAuthorization: jest.fn().mockResolvedValue({ ...ACCOUNT, status: 'CONNECTED' }),
+  callbackReturn: jest.fn(),
   getSellerIdentity: jest.fn(),
   listAccounts: jest.fn().mockResolvedValue({ items: [], page: 1, pageSize: 25, total: 0 }),
   getAccount: jest.fn(),
@@ -124,7 +128,21 @@ describe('createApp', () => {
         account: { ...PENDING_SUMMARY, createdAt: ACCOUNT.createdAt.toISOString() },
         authUrl: AUTH_URL,
       });
-      expect(accountService.createAccount).toHaveBeenCalledWith('Shop');
+      expect(accountService.createAccount).toHaveBeenCalledWith('Shop', undefined);
+    });
+
+    it('should forward the returnUrl of the body to the service', async () => {
+      // Given
+      const accountService = makeAccountService();
+
+      // When
+      await request(makeApp(HTTP, accountService))
+        .post('/accounts')
+        .set(AUTH)
+        .send({ label: 'Shop', returnUrl: RETURN_URL });
+
+      // Then
+      expect(accountService.createAccount).toHaveBeenCalledWith('Shop', RETURN_URL);
     });
 
     it('should pass a missing label to the service and render its validation error', async () => {
@@ -135,7 +153,7 @@ describe('createApp', () => {
 
       const res = await request(makeApp(HTTP, accountService)).post('/accounts').set(AUTH);
 
-      expect(accountService.createAccount).toHaveBeenCalledWith(undefined);
+      expect(accountService.createAccount).toHaveBeenCalledWith(undefined, undefined);
       expect(res.status).toBe(400);
       expect(res.body).toEqual({
         error: { code: 'VALIDATION_ERROR', message: 'label is required' },
@@ -284,7 +302,22 @@ describe('createApp', () => {
 
         expect(res.status).toBe(200);
         expect(res.body).toEqual({ authUrl: AUTH_URL });
-        expect(accountService.reauthorizeAccount).toHaveBeenCalledWith(ACCOUNT.id);
+        expect(accountService.reauthorizeAccount).toHaveBeenCalledWith(ACCOUNT.id, undefined);
+      });
+
+      it('should forward the returnUrl of the body to the service', async () => {
+        // Given
+        const accountService = makeAccountService();
+        accountService.reauthorizeAccount.mockResolvedValue({ authUrl: AUTH_URL });
+
+        // When
+        await request(makeApp(HTTP, accountService))
+          .post(`/accounts/${ACCOUNT.id}/reauth`)
+          .set(AUTH)
+          .send({ returnUrl: RETURN_URL });
+
+        // Then
+        expect(accountService.reauthorizeAccount).toHaveBeenCalledWith(ACCOUNT.id, RETURN_URL);
       });
 
       it.each([
@@ -498,6 +531,123 @@ describe('createApp', () => {
       expect(res.type).toBe('text/html');
       expect(res.text).toContain('INTERNAL_ERROR');
       expect(res.text).not.toContain('boom');
+    });
+  });
+
+  describe('GET /auth/ebay/callback with a return target', () => {
+    const TARGET = { accountId: ACCOUNT.id, returnUrl: RETURN_URL };
+    const CALLBACK = '/auth/ebay/callback?code=xyz&state=st';
+
+    const makeTargetedService = () => {
+      const accountService = makeAccountService();
+      accountService.callbackReturn.mockReturnValue(TARGET);
+      return accountService;
+    };
+
+    it('should look the target up from the state of the query', async () => {
+      // Given
+      const accountService = makeTargetedService();
+
+      // When
+      await request(makeApp(HTTP, accountService)).get(CALLBACK);
+
+      // Then
+      expect(accountService.callbackReturn).toHaveBeenCalledWith('st');
+    });
+
+    it('should look the target up with undefined when the state is not a string', async () => {
+      // Given
+      const accountService = makeTargetedService();
+
+      // When
+      await request(makeApp(HTTP, accountService)).get(
+        '/auth/ebay/callback?code=xyz&state=a&state=b',
+      );
+
+      // Then
+      expect(accountService.callbackReturn).toHaveBeenCalledWith(undefined);
+    });
+
+    it('should answer 303 to the return URL with the account id and result=connected on success', async () => {
+      // Given
+      const accountService = makeTargetedService();
+
+      // When
+      const res = await request(makeApp(HTTP, accountService)).get(CALLBACK);
+
+      // Then
+      expect(res.status).toBe(303);
+      const location = new URL(res.headers.location);
+      expect(location.origin + location.pathname).toBe('https://app.example.com/connected');
+      expect(location.searchParams.get('tab')).toBe('ebay');
+      expect(location.searchParams.get('accountId')).toBe(ACCOUNT.id);
+      expect(location.searchParams.get('result')).toBe('connected');
+      expect(accountService.completeAuthorization).toHaveBeenCalledWith({
+        code: 'xyz',
+        state: 'st',
+        error: undefined,
+      });
+    });
+
+    it('should answer 303 with result=error and the code, without message nor details, on an AppError', async () => {
+      // Given
+      const accountService = makeTargetedService();
+      accountService.completeAuthorization.mockRejectedValue(
+        new AppError('EBAY_ACCOUNT_ALREADY_LINKED', 'Seller already linked MESSAGE-MARKER', {
+          details: { accountId: 'DETAILS-MARKER' },
+        }),
+      );
+
+      // When
+      const res = await request(makeApp(HTTP, accountService)).get(CALLBACK);
+
+      // Then
+      expect(res.status).toBe(303);
+      const location = new URL(res.headers.location);
+      expect(location.searchParams.get('accountId')).toBe(ACCOUNT.id);
+      expect(location.searchParams.get('result')).toBe('error');
+      expect(location.searchParams.get('code')).toBe('EBAY_ACCOUNT_ALREADY_LINKED');
+      expect(res.headers.location).not.toContain('MARKER');
+    });
+
+    it('should answer 303 with code=INTERNAL_ERROR on a non-AppError and still log it', async () => {
+      // Given
+      const accountService = makeTargetedService();
+      accountService.completeAuthorization.mockRejectedValue(new Error('boom-MARKER'));
+      const testLogger = makeTestLogger();
+      const app = createApp({
+        services: {
+          accountService,
+          listingService: makeListingService(),
+          orderService: makeOrderService(),
+        },
+        http: HTTP,
+        logSerializer: toLogSafe,
+        logger: testLogger.logger,
+      });
+
+      // When
+      const res = await request(app).get(CALLBACK);
+
+      // Then
+      expect(res.status).toBe(303);
+      expect(new URL(res.headers.location).searchParams.get('code')).toBe('INTERNAL_ERROR');
+      expect(res.headers.location).not.toContain('MARKER');
+      expect(testLogger.lines().filter((line) => line.level === 50)).toHaveLength(1);
+    });
+
+    it('should keep the HTML page when there is no return target', async () => {
+      // Given
+      const accountService = makeAccountService();
+      accountService.callbackReturn.mockReturnValue(undefined);
+
+      // When
+      const res = await request(makeApp(HTTP, accountService)).get(CALLBACK);
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.type).toBe('text/html');
+      expect(res.headers.location).toBeUndefined();
     });
   });
 
