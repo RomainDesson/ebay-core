@@ -844,6 +844,31 @@ describe('createEbayGateway', () => {
       expect(request.post).toHaveBeenCalledTimes(1);
     });
 
+    it.each(['218050', '518'])(
+      'should reject with EBAY_RATE_LIMIT when page 2 answers the Trading quota error %s',
+      async (code) => {
+        // Given
+        const { gateway, request } = setup({ found: FR_ACCOUNT });
+        const quota = `<?xml version="1.0" encoding="UTF-8"?><GetMyeBaySellingResponse xmlns="urn:ebay:apis:eBLBaseComponents"><Ack>Failure</Ack><Errors><ShortMessage>secret-ebay-message</ShortMessage><ErrorCode>${code}</ErrorCode><SeverityCode>Error</SeverityCode></Errors></GetMyeBaySellingResponse>`;
+        request.post.mockImplementation(async (_url: string, body: string) => ({
+          data: /<PageNumber>\s*1\s*<\/PageNumber>/.test(body)
+            ? activePage([item(1, 'Lamp')], 450)
+            : quota,
+        }));
+
+        // When
+        const error = await rejectionOf(
+          gateway.listActiveListings(ACCOUNT_ID, { page: 1, pageSize: 25, q: 'lamp' }),
+        );
+
+        // Then
+        expect(error.code).toBe('EBAY_RATE_LIMIT');
+        expect(JSON.stringify({ message: error.message, details: error.details })).not.toContain(
+          'secret-ebay',
+        );
+      },
+    );
+
     it('should accept a search of exactly 125 pages', async () => {
       // Given
       const { gateway, request } = setup({ found: FR_ACCOUNT });
@@ -1121,6 +1146,23 @@ describe('createEbayGateway', () => {
         // Then
         expect(result.items.map((listing) => listing.id)).toEqual(['3']);
         expect(result.total).toBe(3);
+      });
+
+      it('should reject with EBAY_RATE_LIMIT when page 2 answers the Trading quota error 518', async () => {
+        // Given
+        const { gateway, request } = setup({ found: FR_ACCOUNT });
+        const quota = `<?xml version="1.0" encoding="UTF-8"?><GetSellerListResponse xmlns="urn:ebay:apis:eBLBaseComponents"><Ack>Failure</Ack><Errors><ShortMessage>secret-ebay-message</ShortMessage><ErrorCode>518</ErrorCode><SeverityCode>Error</SeverityCode></Errors></GetSellerListResponse>`;
+        request.post.mockImplementation(async (_url: string, body: string) => ({
+          data: pageOf(body) === 1 ? sellerList([item()], 150, 2) : quota,
+        }));
+
+        // When
+        const error = await rejectionOf(
+          gateway.listEndedListings(ACCOUNT_ID, { page: 1, pageSize: 25, q: 'lamp' }),
+        );
+
+        // Then
+        expect(error.code).toBe('EBAY_RATE_LIMIT');
       });
 
       it('should reject a search over 1000 ended listings with LISTING_SEARCH_TOO_LARGE after a single call', async () => {

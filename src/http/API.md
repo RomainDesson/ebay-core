@@ -504,10 +504,10 @@ Paginé. Paramètres facultatifs :
 
 Sans `q`, une requête lit une seule page chez eBay. Avec `q`, la gateway lit toutes les pages chez eBay, filtre, puis pagine les annonces trouvées : `total` est leur nombre exact.
 
-| `status` | Annonces rendues                                                                                                                                 | Recherche (`q`)                                                                                                                                  |
-| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `active` | En vente                                                                                                                                         | Lit toutes les annonces actives, par pages de 200 (environ 12 appels eBay pour 2 300 annonces). Borne : 25 000 annonces, plafond d'eBay lui-même |
-| `ended`  | Terminées depuis moins de 90 jours, vendues ou non, de la plus récente à la plus ancienne. eBay efface une annonce environ 90 jours après sa fin | Lit les annonces terminées une page de 100 après l'autre (pages lourdes chez eBay). Borne : 1 000 annonces terminées                             |
+| `status` | Annonces rendues                                                                                                                                 | Recherche (`q`)                                                                                                                                                                |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `active` | En vente                                                                                                                                         | Lit toutes les annonces actives, par pages de 200, 5 pages au plus en parallèle (environ 12 appels eBay pour 2 300 annonces). Borne : 25 000 annonces, plafond d'eBay lui-même |
+| `ended`  | Terminées depuis moins de 90 jours, vendues ou non, de la plus récente à la plus ancienne. eBay efface une annonce environ 90 jours après sa fin | Lit les annonces terminées une page de 100 après l'autre (pages lourdes chez eBay). Borne : 1 000 annonces terminées                                                           |
 
 Coût d'une recherche :
 
