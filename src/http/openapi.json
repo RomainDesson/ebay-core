@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "ebay-core",
-    "version": "1.4.0",
+    "version": "1.5.0",
     "description": "Gateway for eBay seller accounts. Errors: { \"error\": { \"code\", \"message\", \"details\"? } }."
   },
   "security": [
@@ -2411,7 +2411,7 @@
     "/accounts/{id}/listings": {
       "get": {
         "operationId": "listListings",
-        "summary": "One page of active listings",
+        "summary": "One page of active or ended listings, optionally searched by title or SKU",
         "parameters": [
           {
             "name": "id",
@@ -2453,11 +2453,23 @@
             "required": false,
             "schema": {
               "default": "active",
-              "description": "Only active listings for now",
+              "description": "active (default) or ended in the last 90 days",
               "type": "string",
               "enum": [
-                "active"
+                "active",
+                "ended"
               ]
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80,
+              "description": "Title contains q (case-insensitive), or exact SKU of the listing or a variation"
             }
           }
         ],
@@ -2734,9 +2746,10 @@
             }
           },
           "422": {
-            "description": "Error: EBAY_REQUEST_REJECTED",
+            "description": "Error: EBAY_REQUEST_REJECTED, LISTING_SEARCH_TOO_LARGE",
             "x-error-codes": [
-              "EBAY_REQUEST_REJECTED"
+              "EBAY_REQUEST_REJECTED",
+              "LISTING_SEARCH_TOO_LARGE"
             ],
             "content": {
               "application/json": {
@@ -2749,7 +2762,8 @@
                         "code": {
                           "type": "string",
                           "enum": [
-                            "EBAY_REQUEST_REJECTED"
+                            "EBAY_REQUEST_REJECTED",
+                            "LISTING_SEARCH_TOO_LARGE"
                           ]
                         },
                         "message": {

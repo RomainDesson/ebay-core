@@ -1,9 +1,19 @@
 import { z } from 'zod';
 import { paginationSchema } from '../pagination';
 
-/** Only active listings for now; other statuses can be added without breaking the format. */
+/** Active (default) or ended listings, optionally searched by title (contains) or exact SKU. */
 export const listListingsQuerySchema = paginationSchema.extend({
-  status: z.enum(['active']).default('active').describe('Only active listings for now'),
+  status: z
+    .enum(['active', 'ended'])
+    .default('active')
+    .describe('active (default) or ended in the last 90 days'),
+  q: z
+    .string()
+    .trim()
+    .min(1)
+    .max(80)
+    .describe('Title contains q (case-insensitive), or exact SKU of the listing or a variation')
+    .optional(),
 });
 
 /** eBay item ids are digits only; anything else is NOT_FOUND without calling eBay. */

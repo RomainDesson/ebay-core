@@ -135,6 +135,7 @@ Seule exception : le callback OAuth répond par une page HTML (ouverte dans le n
 | `EBAY_CONFLICT`               | 409  | eBay refuse le changement dans l'état actuel de la ressource                                                                                | Relire la ressource. Ne pas relancer tel quel                                                    |
 | `EBAY_REQUEST_REJECTED`       | 422  | eBay refuse la requête (règle métier). `details.ebayErrorCode` : code numérique eBay                                                        | Ne pas relancer tel quel. Le code eBay dit pourquoi                                              |
 | `IDEMPOTENCY_KEY_REUSED`      | 422  | `Idempotency-Key` déjà utilisée sur ce compte pour une autre route ou un autre corps. Rien n'a été écrit                                    | Une clé neuve par écriture voulue. Ne pas relancer tel quel                                      |
+| `LISTING_SEARCH_TOO_LARGE`    | 422  | Recherche d'annonces (`q`) au-delà de la borne de la gateway. `details.limit` : nombre maximal d'annonces lues                              | Ne pas relancer tel quel. Chercher dans les annonces actives, ou lister les terminées sans `q`   |
 | `RATE_LIMITED`                | 429  | Limite de débit de la gateway atteinte                                                                                                      | Attendre `Retry-After`, puis relancer                                                            |
 | `EBAY_RATE_LIMIT`             | 429  | Quota d'appels eBay épuisé                                                                                                                  | Attendre (plusieurs minutes, souvent jusqu'au lendemain pour le quota journalier), puis relancer |
 | `EBAY_AUTH_EXPIRED`           | 502  | eBay refuse le token même après un rafraîchissement forcé                                                                                   | Lecture : relancer plus tard. Écriture : voir [ci-dessous](#ebay_auth_expired-sur-une-écriture)  |
@@ -294,25 +295,25 @@ AUTH="Authorization: Bearer $GATEWAY_API_KEY"
 ACCOUNT=3f6c2a1e-8b4d-4c7a-9e2f-1a2b3c4d5e6f
 ```
 
-| Méthode et chemin                                      | Rôle                                 | Écriture eBay |
-| ------------------------------------------------------ | ------------------------------------ | ------------- |
-| `GET /health`                                          | Sonde de vie (publique)              | —             |
-| `GET /auth/ebay/callback`                              | Retour d'eBay (publique, navigateur) | —             |
-| `POST /accounts`                                       | Créer un compte                      | —             |
-| `GET /accounts`                                        | Lister les comptes                   | —             |
-| `GET /accounts/:id`                                    | Détail d'un compte                   | —             |
-| `PATCH /accounts/:id`                                  | Renommer un compte                   | —             |
-| `POST /accounts/:id/reauth`                            | Nouveau lien de connexion            | —             |
-| `DELETE /accounts/:id`                                 | Supprimer un compte                  | —             |
-| `GET /accounts/:id/me`                                 | Identité eBay du vendeur             | —             |
-| `GET /accounts/:id/listings`                           | Annonces actives                     | —             |
-| `GET /accounts/:id/listings/:itemId`                   | Détail d'une annonce                 | —             |
-| `PATCH /accounts/:id/listings/:itemId`                 | Prix et quantité d'une annonce       | Oui           |
-| `PATCH /accounts/:id/listings/:itemId/variations/:sku` | Prix et quantité d'une variation     | Oui           |
-| `POST /accounts/:id/listings/:itemId/end`              | Terminer une annonce                 | Oui           |
-| `GET /accounts/:id/orders`                             | Commandes                            | —             |
-| `GET /accounts/:id/orders/:orderId`                    | Détail d'une commande, avec adresse  | —             |
-| `POST /accounts/:id/orders/:orderId/shipping`          | Envoyer le numéro de suivi           | Oui           |
+| Méthode et chemin                                      | Rôle                                     | Écriture eBay |
+| ------------------------------------------------------ | ---------------------------------------- | ------------- |
+| `GET /health`                                          | Sonde de vie (publique)                  | —             |
+| `GET /auth/ebay/callback`                              | Retour d'eBay (publique, navigateur)     | —             |
+| `POST /accounts`                                       | Créer un compte                          | —             |
+| `GET /accounts`                                        | Lister les comptes                       | —             |
+| `GET /accounts/:id`                                    | Détail d'un compte                       | —             |
+| `PATCH /accounts/:id`                                  | Renommer un compte                       | —             |
+| `POST /accounts/:id/reauth`                            | Nouveau lien de connexion                | —             |
+| `DELETE /accounts/:id`                                 | Supprimer un compte                      | —             |
+| `GET /accounts/:id/me`                                 | Identité eBay du vendeur                 | —             |
+| `GET /accounts/:id/listings`                           | Annonces actives ou terminées, recherche | —             |
+| `GET /accounts/:id/listings/:itemId`                   | Détail d'une annonce                     | —             |
+| `PATCH /accounts/:id/listings/:itemId`                 | Prix et quantité d'une annonce           | Oui           |
+| `PATCH /accounts/:id/listings/:itemId/variations/:sku` | Prix et quantité d'une variation         | Oui           |
+| `POST /accounts/:id/listings/:itemId/end`              | Terminer une annonce                     | Oui           |
+| `GET /accounts/:id/orders`                             | Commandes                                | —             |
+| `GET /accounts/:id/orders/:orderId`                    | Détail d'une commande, avec adresse      | —             |
+| `POST /accounts/:id/orders/:orderId/shipping`          | Envoyer le numéro de suivi               | Oui           |
 
 Formats d'id (un id mal formé répond `404 NOT_FOUND` sans appel eBay) :
 
@@ -494,12 +495,30 @@ Format d'une variation : `sku` (`null` si le vendeur n'en a pas mis : la variati
 
 Une annonce d'un autre vendeur répond `404 NOT_FOUND`, comme une annonce inconnue.
 
-#### `GET /accounts/:id/listings` — annonces actives
+#### `GET /accounts/:id/listings` — annonces actives ou terminées, recherche
 
-Paginé. `status` accepte seulement `active` (valeur par défaut).
+Paginé. Paramètres facultatifs :
+
+- `status` : `active` (défaut) ou `ended`.
+- `q` : recherche, 1 à 80 caractères (espaces de début et de fin retirés). Une annonce correspond si son titre contient `q` (sans tenir compte de la casse), ou si son SKU ou le SKU d'une de ses variations est exactement `q` (casse comprise).
+
+Sans `q`, une requête lit une seule page chez eBay. Avec `q`, la gateway lit toutes les pages chez eBay, filtre, puis pagine les annonces trouvées : `total` est leur nombre exact.
+
+| `status` | Annonces rendues                                                                                                                                 | Recherche (`q`)                                                                                                                                  |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `active` | En vente                                                                                                                                         | Lit toutes les annonces actives, par pages de 200 (environ 12 appels eBay pour 2 300 annonces). Borne : 25 000 annonces, plafond d'eBay lui-même |
+| `ended`  | Terminées depuis moins de 90 jours, vendues ou non, de la plus récente à la plus ancienne. eBay efface une annonce environ 90 jours après sa fin | Lit les annonces terminées une page de 100 après l'autre (pages lourdes chez eBay). Borne : 1 000 annonces terminées                             |
+
+Coût d'une recherche :
+
+- Elle compte pour une seule requête dans la limite de débit de la gateway, mais pour plusieurs appels dans le quota journalier Trading d'eBay, partagé par tous les comptes. Quota épuisé : `429 EBAY_RATE_LIMIT`.
+- Elle prend quelques secondes sur un gros compte, jusqu'à quelques dizaines pour `ended`. Prévoir un délai d'attente client d'au moins 60 s.
+- Au-delà de la borne, la gateway répond `422 LISTING_SEARCH_TOO_LARGE` (`details.limit` : la borne) après un seul appel eBay, au lieu d'un résultat incomplet.
 
 ```bash
 curl -s "$GW/accounts/$ACCOUNT/listings?page=1&pageSize=10" -H "$AUTH"
+curl -s "$GW/accounts/$ACCOUNT/listings?q=t-shirt" -H "$AUTH"
+curl -s "$GW/accounts/$ACCOUNT/listings?status=ended&q=TSHIRT-M-BLEU" -H "$AUTH"
 ```
 
 ```json

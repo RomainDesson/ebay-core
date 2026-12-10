@@ -30,7 +30,7 @@ import { PUBLIC_ROUTES } from '../app';
 import { HTTP_STATUS_BY_CODE } from '../errorStatus';
 
 /** Version of the REST contract (semver). */
-const API_VERSION = '1.4.0';
+const API_VERSION = '1.5.0';
 
 type Method = 'get' | 'post' | 'patch' | 'delete';
 
@@ -169,10 +169,10 @@ const ROUTES: RouteSpec[] = [
     method: 'get',
     path: '/accounts/{id}/listings',
     operationId: 'listListings',
-    summary: 'One page of active listings',
+    summary: 'One page of active or ended listings, optionally searched by title or SKU',
     query: listListingsQuerySchema,
     response: pageSchema(listingSchema),
-    errors: ['VALIDATION_ERROR', ...TRADING_READ],
+    errors: ['VALIDATION_ERROR', 'LISTING_SEARCH_TOO_LARGE', ...TRADING_READ],
   },
   {
     method: 'get',

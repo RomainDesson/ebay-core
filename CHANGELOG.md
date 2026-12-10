@@ -46,6 +46,13 @@ Contrôle automatique : le job CI `contract` ([.github/workflows/ci.yml](.github
 
 Ce que l'outil ne voit pas (sens d'un champ, nouvelle règle métier sur une même forme) reste à juger en revue.
 
+## 1.5.0
+
+Ajout non cassant.
+
+- `GET /accounts/{id}/listings` : `status` accepte aussi `ended` (annonces terminées depuis moins de 90 jours, vendues ou non) et un paramètre facultatif `q` cherche par titre (contient, sans casse) ou par SKU exact, variations comprises. Avec `q`, la gateway lit toutes les pages chez eBay et `total` compte les annonces trouvées. Sans paramètre, rien ne change. Règles et coût : [API.md, « Annonces »](src/http/API.md#get-accountsidlistings--annonces-actives-ou-terminées-recherche).
+- Nouveau code `422 LISTING_SEARCH_TOO_LARGE` sur cette route : la recherche dépasserait la borne de la gateway (`details.limit`).
+
 ## 1.4.0
 
 Ajout non cassant.

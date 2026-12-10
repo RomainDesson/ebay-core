@@ -691,6 +691,456 @@ describe('createEbayGateway', () => {
     });
   });
 
+  describe('listActiveListings search (q)', () => {
+    const FR_ACCOUNT: Account = {
+      ...ACCOUNT,
+      marketplaceId: 'EBAY_FR',
+      scopes: ['scope/a', INVENTORY_READ_SCOPE],
+    };
+
+    const item = (id: number, title: string, extra = '') =>
+      `<Item><ItemID>${id}</ItemID><Title>${title}</Title><Quantity>3</Quantity>${extra}<SellingStatus><CurrentPrice currencyID="EUR">12.50</CurrentPrice><QuantitySold>1</QuantitySold></SellingStatus></Item>`;
+
+    const variation = (sku: string) =>
+      `<Variations><Variation><SKU>${sku}</SKU><StartPrice currencyID="EUR">9.00</StartPrice><Quantity>2</Quantity><SellingStatus><QuantitySold>0</QuantitySold></SellingStatus></Variation></Variations>`;
+
+    const activePage = (items: string[], total: number) =>
+      `<?xml version="1.0" encoding="UTF-8"?><GetMyeBaySellingResponse xmlns="urn:ebay:apis:eBLBaseComponents"><Ack>Success</Ack><ActiveList>${items.length > 0 ? `<ItemArray>${items.join('')}</ItemArray>` : ''}<PaginationResult><TotalNumberOfEntries>${total}</TotalNumberOfEntries></PaginationResult></ActiveList></GetMyeBaySellingResponse>`;
+
+    const pageNumbersSent = (request: { post: jest.Mock }) =>
+      request.post.mock.calls
+        .map(([, body]) => Number(/<PageNumber>\s*(\d+)\s*<\/PageNumber>/.exec(body)?.[1]))
+        .sort((a, b) => a - b);
+
+    it('should read the pages of 200 entries and keep the listings whose title contains q, whatever its case', async () => {
+      // Given
+      const { gateway, request } = setup({ found: FR_ACCOUNT });
+      request.post.mockImplementation(async (_url: string, body: string) => {
+        const page = Number(/<PageNumber>\s*(\d+)\s*<\/PageNumber>/.exec(body)?.[1]);
+        return {
+          data:
+            page === 1
+              ? activePage([item(1, 'Vintage LAMP'), item(2, 'Chair')], 450)
+              : page === 2
+                ? activePage([item(3, 'Desk lamp shade')], 450)
+                : activePage([item(4, 'Table')], 450),
+        };
+      });
+
+      // When
+      const result = await gateway.listActiveListings(ACCOUNT_ID, {
+        page: 1,
+        pageSize: 25,
+        q: 'lamp',
+      });
+
+      // Then
+      expect(request.post).toHaveBeenCalledTimes(3);
+      expect(pageNumbersSent(request)).toEqual([1, 2, 3]);
+      expect(request.post.mock.calls[0][1]).toMatch(/<EntriesPerPage>\s*200\s*<\/EntriesPerPage>/);
+      expect(result.items.map((listing) => listing.id)).toEqual(['1', '3']);
+      expect(result.total).toBe(2);
+    });
+
+    it('should match the SKU of the listing exactly, case included', async () => {
+      // Given
+      const { gateway, request } = setup({ found: FR_ACCOUNT });
+      request.post.mockResolvedValue({
+        data: activePage(
+          [
+            item(1, 'Chair', '<SKU>AB-12</SKU>'),
+            item(2, 'Table', '<SKU>ab-12</SKU>'),
+            item(3, 'Desk', '<SKU>AB-123</SKU>'),
+          ],
+          3,
+        ),
+      });
+
+      // When
+      const result = await gateway.listActiveListings(ACCOUNT_ID, {
+        page: 1,
+        pageSize: 25,
+        q: 'AB-12',
+      });
+
+      // Then
+      expect(result.items.map((listing) => listing.id)).toEqual(['1']);
+      expect(result.total).toBe(1);
+    });
+
+    it('should match the SKU of a variation exactly', async () => {
+      // Given
+      const { gateway, request } = setup({ found: FR_ACCOUNT });
+      request.post.mockResolvedValue({
+        data: activePage(
+          [item(1, 'T-shirt', variation('TS-0')), item(2, 'Mug', variation('MU-0'))],
+          2,
+        ),
+      });
+
+      // When
+      const result = await gateway.listActiveListings(ACCOUNT_ID, {
+        page: 1,
+        pageSize: 25,
+        q: 'TS-0',
+      });
+
+      // Then
+      expect(result.items.map((listing) => listing.id)).toEqual(['1']);
+      expect(result.items[0].hasVariations).toBe(true);
+    });
+
+    it('should paginate the matches itself, in eBay order, and count them all in total', async () => {
+      // Given
+      const { gateway, request } = setup({ found: FR_ACCOUNT });
+      request.post.mockResolvedValue({
+        data: activePage(
+          [1, 2, 3, 4, 5].map((id) => item(id, `Lamp ${id}`)),
+          5,
+        ),
+      });
+
+      // When
+      const result = await gateway.listActiveListings(ACCOUNT_ID, {
+        page: 2,
+        pageSize: 2,
+        q: 'lamp',
+      });
+
+      // Then
+      expect(result.items.map((listing) => listing.id)).toEqual(['3', '4']);
+      expect(result.total).toBe(5);
+    });
+
+    it('should return an empty page when nothing matches', async () => {
+      // Given
+      const { gateway, request } = setup({ found: FR_ACCOUNT });
+      request.post.mockResolvedValue({ data: activePage([item(1, 'Chair')], 1) });
+
+      // When
+      const result = await gateway.listActiveListings(ACCOUNT_ID, {
+        page: 1,
+        pageSize: 25,
+        q: 'lamp',
+      });
+
+      // Then
+      expect(result).toEqual({ items: [], total: 0 });
+    });
+
+    it('should reject a search over 125 pages with LISTING_SEARCH_TOO_LARGE after a single call', async () => {
+      // Given
+      const { gateway, request } = setup({ found: FR_ACCOUNT });
+      request.post.mockResolvedValue({ data: activePage([item(1, 'Lamp')], 25_001) });
+
+      // When
+      const error = await rejectionOf(
+        gateway.listActiveListings(ACCOUNT_ID, { page: 1, pageSize: 25, q: 'lamp' }),
+      );
+
+      // Then
+      expect(error.code).toBe('LISTING_SEARCH_TOO_LARGE');
+      expect(error.details).toEqual({ limit: 25_000 });
+      expect(request.post).toHaveBeenCalledTimes(1);
+    });
+
+    it('should accept a search of exactly 125 pages', async () => {
+      // Given
+      const { gateway, request } = setup({ found: FR_ACCOUNT });
+      request.post.mockResolvedValue({ data: activePage([item(1, 'Lamp')], 25_000) });
+
+      // When
+      await gateway.listActiveListings(ACCOUNT_ID, { page: 1, pageSize: 25, q: 'lamp' });
+
+      // Then
+      expect(request.post).toHaveBeenCalledTimes(125);
+    });
+  });
+
+  describe('listEndedListings', () => {
+    const FR_ACCOUNT: Account = {
+      ...ACCOUNT,
+      marketplaceId: 'EBAY_FR',
+      scopes: ['scope/a', INVENTORY_READ_SCOPE],
+    };
+    const DAY_MS = 24 * 60 * 60 * 1000;
+
+    const item = ({
+      id = 1,
+      title = 'Vintage lamp',
+      extra = '',
+      quantity = '3',
+      sold = '1',
+      price = '12.5',
+      image = '',
+    } = {}) =>
+      `<Item><ItemID>${id}</ItemID><Title>${title}</Title><Quantity>${quantity}</Quantity>${extra}<SellingStatus><CurrentPrice currencyID="EUR">${price}</CurrentPrice><QuantitySold>${sold}</QuantitySold><ListingStatus>Completed</ListingStatus></SellingStatus><ListingDetails><ViewItemURL>https://www.ebay.de/itm/${id}</ViewItemURL></ListingDetails>${image}<Description>SECRET-DESCRIPTION</Description></Item>`;
+
+    const variation = (sku: string, price: string, quantity: string, sold: string) =>
+      `<Variations><Variation><SKU>${sku}</SKU><StartPrice currencyID="EUR">${price}</StartPrice><Quantity>${quantity}</Quantity><SellingStatus><QuantitySold>${sold}</QuantitySold></SellingStatus></Variation></Variations>`;
+
+    const sellerList = (items: string[], total: string | number | null, pages = 1) =>
+      `<?xml version="1.0" encoding="UTF-8"?><GetSellerListResponse xmlns="urn:ebay:apis:eBLBaseComponents"><Ack>Success</Ack>${items.length > 0 ? `<ItemArray>${items.join('')}</ItemArray>` : ''}${total === null ? '' : `<PaginationResult><TotalNumberOfEntries>${total}</TotalNumberOfEntries><TotalNumberOfPages>${pages}</TotalNumberOfPages></PaginationResult>`}</GetSellerListResponse>`;
+
+    const pageOf = (body: string) =>
+      Number(/<PageNumber>\s*(\d+)\s*<\/PageNumber>/.exec(body)?.[1]);
+
+    beforeEach(() => {
+      jest.spyOn(Date, 'now').mockReturnValue(NOW);
+    });
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    describe('request sent to eBay', () => {
+      it('should ask GetSellerList for the last 90 days, variations included, most recent end first', async () => {
+        // Given
+        const { gateway, request } = setup({ found: FR_ACCOUNT });
+        request.post.mockResolvedValue({ data: sellerList([], 0, 0) });
+
+        // When
+        await gateway.listEndedListings(ACCOUNT_ID, { page: 3, pageSize: 10 });
+
+        // Then
+        expect(request.post).toHaveBeenCalledTimes(1);
+        const [url, body, options] = request.post.mock.calls[0];
+        expect(url).toBe('https://api.sandbox.ebay.com/ws/api.dll');
+        expect(options.headers['X-EBAY-API-SITEID']).toBe(71);
+        expect(body).toContain('GetSellerListRequest');
+        expect(body).toMatch(
+          new RegExp(
+            `<EndTimeFrom>\\s*${new Date(NOW - 90 * DAY_MS).toISOString()}\\s*</EndTimeFrom>`,
+          ),
+        );
+        expect(body).toMatch(
+          new RegExp(`<EndTimeTo>\\s*${new Date(NOW).toISOString()}\\s*</EndTimeTo>`),
+        );
+        expect(body).toMatch(/<IncludeVariations>\s*true\s*<\/IncludeVariations>/);
+        expect(body).toMatch(/<DetailLevel>\s*ReturnAll\s*<\/DetailLevel>/);
+        expect(body).toMatch(/<Sort>\s*1\s*<\/Sort>/);
+        expect(body).toMatch(/<PageNumber>\s*3\s*<\/PageNumber>/);
+        expect(body).toMatch(/<EntriesPerPage>\s*10\s*<\/EntriesPerPage>/);
+      });
+
+      it('should refuse an account without the inventory read scope, without calling eBay', async () => {
+        // Given
+        const { gateway, request } = setup({ found: { ...FR_ACCOUNT, scopes: ['scope/a'] } });
+
+        // When
+        const error = await rejectionOf(
+          gateway.listEndedListings(ACCOUNT_ID, { page: 1, pageSize: 25 }),
+        );
+
+        // Then
+        expect(error.code).toBe('EBAY_AUTH_REQUIRED');
+        expect(request.post).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('without q', () => {
+      it('should map the items to ENDED listings and give the total eBay counts', async () => {
+        // Given
+        const { gateway, request } = setup({ found: FR_ACCOUNT });
+        request.post.mockResolvedValue({
+          data: sellerList([item({ id: 7, price: '13.5', quantity: '5', sold: '2' })], 42, 2),
+        });
+
+        // When
+        const result = await gateway.listEndedListings(ACCOUNT_ID, { page: 1, pageSize: 25 });
+
+        // Then
+        expect(result.total).toBe(42);
+        expect(result.items).toEqual([
+          {
+            id: '7',
+            title: 'Vintage lamp',
+            price: { amount: '13.50', currency: 'EUR' },
+            quantityAvailable: 3,
+            quantitySold: 2,
+            url: 'https://www.sandbox.ebay.fr/itm/7',
+            imageUrl: null,
+            status: 'ENDED',
+            hasVariations: false,
+          },
+        ]);
+      });
+
+      it('should take the lowest variation price and sum the variation quantities', async () => {
+        // Given
+        const { gateway, request } = setup({ found: FR_ACCOUNT });
+        const variations = `<Variations><Variation><SKU>A</SKU><StartPrice currencyID="EUR">9.00</StartPrice><Quantity>4</Quantity><SellingStatus><QuantitySold>1</QuantitySold></SellingStatus></Variation><Variation><SKU>B</SKU><StartPrice currencyID="EUR">7.5</StartPrice><Quantity>3</Quantity><SellingStatus><QuantitySold>3</QuantitySold></SellingStatus></Variation></Variations>`;
+        request.post.mockResolvedValue({ data: sellerList([item({ extra: variations })], 1) });
+
+        // When
+        const result = await gateway.listEndedListings(ACCOUNT_ID, { page: 1, pageSize: 25 });
+
+        // Then
+        expect(result.items[0]).toMatchObject({
+          hasVariations: true,
+          price: { amount: '7.50', currency: 'EUR' },
+          quantityAvailable: 3,
+          quantitySold: 4,
+        });
+      });
+
+      it('should keep the photo as imageUrl', async () => {
+        // Given
+        const { gateway, request } = setup({ found: FR_ACCOUNT });
+        const image =
+          '<PictureDetails><GalleryURL>https://i.ebayimg.com/lamp.jpg</GalleryURL></PictureDetails>';
+        request.post.mockResolvedValue({ data: sellerList([item({ image })], 1) });
+
+        // When
+        const result = await gateway.listEndedListings(ACCOUNT_ID, { page: 1, pageSize: 25 });
+
+        // Then
+        expect(result.items[0].imageUrl).toBe('https://i.ebayimg.com/lamp.jpg');
+      });
+
+      it('should return no listing when eBay sends no ItemArray and a total of 0', async () => {
+        // Given
+        const { gateway, request } = setup({ found: FR_ACCOUNT });
+        request.post.mockResolvedValue({ data: sellerList([], 0, 0) });
+
+        // When
+        const result = await gateway.listEndedListings(ACCOUNT_ID, { page: 1, pageSize: 25 });
+
+        // Then
+        expect(result).toEqual({ items: [], total: 0 });
+      });
+
+      it('should never expose the description of an item', async () => {
+        // Given
+        const { gateway, request } = setup({ found: FR_ACCOUNT });
+        request.post.mockResolvedValue({ data: sellerList([item()], 1) });
+
+        // When
+        const result = await gateway.listEndedListings(ACCOUNT_ID, { page: 1, pageSize: 25 });
+
+        // Then
+        expect(JSON.stringify(result)).not.toContain('SECRET-DESCRIPTION');
+      });
+
+      it.each([
+        ['absent', null],
+        ['not a number', 'abc'],
+        ['empty', ''],
+      ])(
+        'should reject the answer with EBAY_API_ERROR when the total is %s',
+        async (_label, total) => {
+          // Given
+          const { gateway, request } = setup({ found: FR_ACCOUNT });
+          request.post.mockResolvedValue({ data: sellerList([item()], total) });
+
+          // When
+          const error = await rejectionOf(
+            gateway.listEndedListings(ACCOUNT_ID, { page: 1, pageSize: 25 }),
+          );
+
+          // Then
+          expect(error.code).toBe('EBAY_API_ERROR');
+        },
+      );
+    });
+
+    describe('with q', () => {
+      it('should read the pages of 100 entries one after the other and keep the matches', async () => {
+        // Given
+        const { gateway, request } = setup({ found: FR_ACCOUNT });
+        request.post.mockImplementation(async (_url: string, body: string) => ({
+          data:
+            pageOf(body) === 1
+              ? sellerList(
+                  [item({ id: 1, title: 'Old LAMP' }), item({ id: 2, title: 'Chair' })],
+                  150,
+                  2,
+                )
+              : sellerList([item({ id: 3, title: 'Desk lamp' })], 150, 2),
+        }));
+
+        // When
+        const result = await gateway.listEndedListings(ACCOUNT_ID, {
+          page: 1,
+          pageSize: 25,
+          q: 'lamp',
+        });
+
+        // Then
+        expect(request.post.mock.calls.map(([, body]) => pageOf(body))).toEqual([1, 2]);
+        expect(request.post.mock.calls[0][1]).toMatch(
+          /<EntriesPerPage>\s*100\s*<\/EntriesPerPage>/,
+        );
+        expect(result.items.map((listing) => listing.id)).toEqual(['1', '3']);
+        expect(result.items.every((listing) => listing.status === 'ENDED')).toBe(true);
+        expect(result.total).toBe(2);
+      });
+
+      it('should match the SKU of the listing and the SKU of a variation exactly', async () => {
+        // Given
+        const { gateway, request } = setup({ found: FR_ACCOUNT });
+        request.post.mockResolvedValue({
+          data: sellerList(
+            [
+              item({ id: 1, title: 'Chair', extra: '<SKU>AB-12</SKU>' }),
+              item({ id: 2, title: 'Table', extra: variation('AB-12', '9', '2', '0') }),
+              item({ id: 3, title: 'Desk', extra: '<SKU>ab-12</SKU>' }),
+            ],
+            3,
+          ),
+        });
+
+        // When
+        const result = await gateway.listEndedListings(ACCOUNT_ID, {
+          page: 1,
+          pageSize: 25,
+          q: 'AB-12',
+        });
+
+        // Then
+        expect(result.items.map((listing) => listing.id)).toEqual(['1', '2']);
+      });
+
+      it('should paginate the matches itself and count them all in total', async () => {
+        // Given
+        const { gateway, request } = setup({ found: FR_ACCOUNT });
+        request.post.mockResolvedValue({
+          data: sellerList(
+            [1, 2, 3].map((id) => item({ id, title: `Lamp ${id}` })),
+            3,
+          ),
+        });
+
+        // When
+        const result = await gateway.listEndedListings(ACCOUNT_ID, {
+          page: 2,
+          pageSize: 2,
+          q: 'lamp',
+        });
+
+        // Then
+        expect(result.items.map((listing) => listing.id)).toEqual(['3']);
+        expect(result.total).toBe(3);
+      });
+
+      it('should reject a search over 1000 ended listings with LISTING_SEARCH_TOO_LARGE after a single call', async () => {
+        // Given
+        const { gateway, request } = setup({ found: FR_ACCOUNT });
+        request.post.mockResolvedValue({ data: sellerList([item()], 1001, 11) });
+
+        // When
+        const error = await rejectionOf(
+          gateway.listEndedListings(ACCOUNT_ID, { page: 1, pageSize: 25, q: 'lamp' }),
+        );
+
+        // Then
+        expect(error.code).toBe('LISTING_SEARCH_TOO_LARGE');
+        expect(error.details).toEqual({ limit: 1000 });
+        expect(request.post).toHaveBeenCalledTimes(1);
+      });
+    });
+  });
+
   describe('getListing', () => {
     const FR_ACCOUNT: Account = {
       ...ACCOUNT,
