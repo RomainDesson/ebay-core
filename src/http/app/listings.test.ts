@@ -1,3 +1,4 @@
+import { AxiosError } from 'axios';
 import request from 'supertest';
 import { createEbayClientFactory, createEbayGateway, type EbayHttpRequest } from '../../ebay';
 import { EBAY_SCOPES } from '../../ebay/scopes';
@@ -2186,14 +2187,18 @@ describe.each([
     it('should answer 409 IDEMPOTENCY_IN_PROGRESS, without writing again', async () => {
       // Given
       const page = new ListingsPage();
-      page.ebayAnswersRevision({ reads: reads(), revise: new Error('network down') });
+      page.ebayAnswersRevision({
+        reads: reads(),
+        revise: new AxiosError('network down', 'ECONNRESET'),
+      });
       const failed = await send(page, 'key-1');
 
       // When
       const retry = await send(page, 'key-1');
 
       // Then
-      expect(failed.status).toBe(500);
+      expect(failed.status).toBe(502);
+      expect(failed.body.error.code).toBe('EBAY_API_ERROR');
       expect(retry.status).toBe(409);
       expect(retry.body.error.code).toBe('IDEMPOTENCY_IN_PROGRESS');
       expect(page.tradingBodies('ReviseInventoryStatus')).toHaveLength(1);

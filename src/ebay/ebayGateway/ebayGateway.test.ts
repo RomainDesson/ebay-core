@@ -496,7 +496,13 @@ describe('createEbayGateway', () => {
         ['CurrentPrice', (xml: string) => xml.replace(/<CurrentPrice.*?<\/CurrentPrice>/, '')],
         ['an empty CurrentPrice', (xml: string) => xml.replace('>12.50<', '><')],
         ['currencyID', (xml: string) => xml.replace(' currencyID="EUR"', '')],
-        ['Quantity', (xml: string) => xml.replace(/<Quantity>.*?<\/Quantity>/, '')],
+        [
+          'Quantity and QuantityAvailable',
+          (xml: string) =>
+            xml
+              .replace(/<Quantity>.*?<\/Quantity>/, '')
+              .replace(/<QuantityAvailable>.*?<\/QuantityAvailable>/, ''),
+        ],
         ['a non-numeric Quantity', () => itemXml({ quantity: 'abc' })],
         ['a decimal Quantity', () => itemXml({ quantity: '1.5' })],
         ['a negative Quantity', () => itemXml({ quantity: '-1' })],
@@ -1179,6 +1185,209 @@ describe('createEbayGateway', () => {
         expect(error.code).toBe('LISTING_SEARCH_TOO_LARGE');
         expect(error.details).toEqual({ limit: 1000 });
         expect(request.post).toHaveBeenCalledTimes(1);
+      });
+    });
+  });
+
+  describe('listing quantity fallbacks', () => {
+    const FR_ACCOUNT: Account = {
+      ...ACCOUNT,
+      marketplaceId: 'EBAY_FR',
+      scopes: ['scope/a', INVENTORY_READ_SCOPE],
+    };
+    const ID = '110553212345';
+
+    const selling =
+      '<SellingStatus><CurrentPrice currencyID="EUR">12.50</CurrentPrice><QuantitySold>4</QuantitySold></SellingStatus>';
+    const noQuantityItem = (extra: string) =>
+      `<Item><ItemID>${ID}</ItemID><Title>Vintage lamp</Title>${extra}${selling}</Item>`;
+    const variationsWithoutQuantity = `<Variations><Variation><SKU>A</SKU><StartPrice currencyID="EUR">9.00</StartPrice><Quantity>2</Quantity><SellingStatus><QuantitySold>0</QuantitySold></SellingStatus></Variation><Variation><SKU>B</SKU><StartPrice currencyID="EUR">9.00</StartPrice><SellingStatus><QuantitySold>0</QuantitySold></SellingStatus></Variation></Variations>`;
+
+    const activeList = (item: string) =>
+      `<?xml version="1.0" encoding="UTF-8"?><GetMyeBaySellingResponse xmlns="urn:ebay:apis:eBLBaseComponents"><Ack>Success</Ack><ActiveList><ItemArray>${item}</ItemArray><PaginationResult><TotalNumberOfEntries>1</TotalNumberOfEntries></PaginationResult></ActiveList></GetMyeBaySellingResponse>`;
+    const sellerList = (item: string) =>
+      `<?xml version="1.0" encoding="UTF-8"?><GetSellerListResponse xmlns="urn:ebay:apis:eBLBaseComponents"><Ack>Success</Ack><ItemArray>${item}</ItemArray><PaginationResult><TotalNumberOfEntries>1</TotalNumberOfEntries><TotalNumberOfPages>1</TotalNumberOfPages></PaginationResult></GetSellerListResponse>`;
+
+    it.each([
+      ['without q', undefined],
+      ['with q', 'lamp'],
+    ])(
+      'should use QuantityAvailable when a simple active listing has no Quantity (%s)',
+      async (_label, q) => {
+        // Given
+        const { gateway, request } = setup({ found: FR_ACCOUNT });
+        request.post.mockResolvedValue({
+          data: activeList(noQuantityItem('<QuantityAvailable>7</QuantityAvailable>')),
+        });
+
+        // When
+        const { items } = await gateway.listActiveListings(ACCOUNT_ID, {
+          page: 1,
+          pageSize: 25,
+          q,
+        });
+
+        // Then
+        expect(items[0]).toMatchObject({ quantityAvailable: 7, quantitySold: 4 });
+      },
+    );
+
+    it('should read quantitySold 0 when the item has no QuantitySold at all', async () => {
+      // Given
+      const { gateway, request } = setup({ found: FR_ACCOUNT });
+      request.post.mockResolvedValue({
+        data: activeList(
+          `<Item><ItemID>${ID}</ItemID><Title>Vintage lamp</Title><QuantityAvailable>7</QuantityAvailable><SellingStatus><CurrentPrice currencyID="EUR">12.50</CurrentPrice></SellingStatus></Item>`,
+        ),
+      });
+
+      // When
+      const { items } = await gateway.listActiveListings(ACCOUNT_ID, { page: 1, pageSize: 25 });
+
+      // Then
+      expect(items[0]).toMatchObject({ quantityAvailable: 7, quantitySold: 0 });
+    });
+
+    it('should name the item and the quantity when a simple listing has neither Quantity nor QuantityAvailable', async () => {
+      // Given
+      const { gateway, request } = setup({ found: FR_ACCOUNT });
+      request.post.mockResolvedValue({ data: activeList(noQuantityItem('')) });
+
+      // When
+      const error = await rejectionOf(
+        gateway.listActiveListings(ACCOUNT_ID, { page: 1, pageSize: 25 }),
+      );
+
+      // Then
+      expect(error.code).toBe('EBAY_API_ERROR');
+      expect(error.message).toContain(ID);
+      expect(error.message).toContain('quantity');
+    });
+
+    it('should name the item and the variation when a variation has no Quantity', async () => {
+      // Given
+      const { gateway, request } = setup({ found: FR_ACCOUNT });
+      request.post.mockResolvedValue({
+        data: activeList(noQuantityItem(`<Quantity>5</Quantity>${variationsWithoutQuantity}`)),
+      });
+
+      // When
+      const error = await rejectionOf(
+        gateway.listActiveListings(ACCOUNT_ID, { page: 1, pageSize: 25 }),
+      );
+
+      // Then
+      expect(error.code).toBe('EBAY_API_ERROR');
+      expect(error.message).toContain(ID);
+      expect(error.message).toContain('variation');
+    });
+
+    it('should name the item and the quantity for an ended listing without any quantity', async () => {
+      // Given
+      const { gateway, request } = setup({ found: FR_ACCOUNT });
+      request.post.mockResolvedValue({ data: sellerList(noQuantityItem('')) });
+
+      // When
+      const error = await rejectionOf(
+        gateway.listEndedListings(ACCOUNT_ID, { page: 1, pageSize: 25 }),
+      );
+
+      // Then
+      expect(error.code).toBe('EBAY_API_ERROR');
+      expect(error.message).toContain(ID);
+      expect(error.message).toContain('quantity');
+    });
+  });
+
+  describe('XML entity limits of the parser', () => {
+    const FR_ACCOUNT: Account = {
+      ...ACCOUNT,
+      marketplaceId: 'EBAY_FR',
+      scopes: ['scope/a', INVENTORY_READ_SCOPE],
+    };
+    const HUGE_ESCAPED = '&lt;p&gt;x&amp;y&lt;/p&gt;'.repeat(3000);
+    const TOO_MANY_ENTITIES = '&amp;'.repeat(10_001);
+
+    const endedItem = (id: number, title: string, extra = '') =>
+      `<Item><ItemID>${id}</ItemID><Title>${title}</Title><Quantity>3</Quantity><Description>${HUGE_ESCAPED}</Description>${extra}<SellingStatus><CurrentPrice currencyID="EUR">12.50</CurrentPrice><QuantitySold>1</QuantitySold></SellingStatus></Item>`;
+
+    const sellerList = (items: string[]) =>
+      `<?xml version="1.0" encoding="UTF-8"?><GetSellerListResponse xmlns="urn:ebay:apis:eBLBaseComponents"><Ack>Success</Ack><ItemArray>${items.join('')}</ItemArray><PaginationResult><TotalNumberOfEntries>${items.length}</TotalNumberOfEntries><TotalNumberOfPages>1</TotalNumberOfPages></PaginationResult></GetSellerListResponse>`;
+
+    describe('listEndedListings', () => {
+      it.each([
+        ['without q', undefined],
+        ['with q', 'lamp'],
+      ])(
+        'should map the listings whose descriptions hold over 10000 entities (%s)',
+        async (_label, q) => {
+          // Given
+          const { gateway, request } = setup({ found: FR_ACCOUNT });
+          request.post.mockResolvedValue({
+            data: sellerList([endedItem(1, 'Lamp &amp; shade'), endedItem(2, 'Desk lamp')]),
+          });
+
+          // When
+          const result = await gateway.listEndedListings(ACCOUNT_ID, { page: 1, pageSize: 25, q });
+
+          // Then
+          expect(result.total).toBe(2);
+          expect(result.items.map((listing) => listing.title)).toEqual([
+            'Lamp & shade',
+            'Desk lamp',
+          ]);
+          expect(JSON.stringify(result)).not.toContain('x&amp;y');
+        },
+      );
+
+      it('should reject an answer the parser cannot read with EBAY_API_ERROR', async () => {
+        // Given
+        const { gateway, request } = setup({ found: FR_ACCOUNT });
+        request.post.mockResolvedValue({ data: sellerList([endedItem(1, TOO_MANY_ENTITIES)]) });
+
+        // When
+        const error = await rejectionOf(
+          gateway.listEndedListings(ACCOUNT_ID, { page: 1, pageSize: 25 }),
+        );
+
+        // Then
+        expect(error.code).toBe('EBAY_API_ERROR');
+      });
+    });
+
+    describe('listActiveListings', () => {
+      it('should reject an answer the parser cannot read with EBAY_API_ERROR', async () => {
+        // Given
+        const { gateway, request } = setup({ found: FR_ACCOUNT });
+        request.post.mockResolvedValue({
+          data: `<?xml version="1.0" encoding="UTF-8"?><GetMyeBaySellingResponse xmlns="urn:ebay:apis:eBLBaseComponents"><Ack>Success</Ack><ActiveList><ItemArray><Item><ItemID>1</ItemID><Title>Lamp</Title><SubTitle>${TOO_MANY_ENTITIES}</SubTitle><Quantity>3</Quantity><SellingStatus><CurrentPrice currencyID="EUR">12.50</CurrentPrice></SellingStatus></Item></ItemArray><PaginationResult><TotalNumberOfEntries>1</TotalNumberOfEntries></PaginationResult></ActiveList></GetMyeBaySellingResponse>`,
+        });
+
+        // When
+        const error = await rejectionOf(
+          gateway.listActiveListings(ACCOUNT_ID, { page: 1, pageSize: 25 }),
+        );
+
+        // Then
+        expect(error.code).toBe('EBAY_API_ERROR');
+      });
+    });
+
+    describe('getListing', () => {
+      it('should read a listing whose description holds over 10000 entities', async () => {
+        // Given
+        const { gateway, request } = setup({ found: FR_ACCOUNT });
+        request.get.mockResolvedValue({ data: EBAY_USER });
+        request.post.mockResolvedValue({
+          data: `<?xml version="1.0" encoding="UTF-8"?><GetItemResponse xmlns="urn:ebay:apis:eBLBaseComponents"><Ack>Success</Ack><Item><ItemID>110553212345</ItemID><Title>Lamp &amp; shade</Title><Quantity>3</Quantity><Description>${HUGE_ESCAPED}</Description><Seller><UserID>seller_shop</UserID></Seller><SellingStatus><CurrentPrice currencyID="EUR">12.50</CurrentPrice><QuantitySold>1</QuantitySold><ListingStatus>Active</ListingStatus></SellingStatus></Item></GetItemResponse>`,
+        });
+
+        // When
+        const listing = await gateway.getListing(ACCOUNT_ID, '110553212345');
+
+        // Then
+        expect(listing.title).toBe('Lamp & shade');
+        expect(JSON.stringify(listing)).not.toContain('x&amp;y');
       });
     });
   });

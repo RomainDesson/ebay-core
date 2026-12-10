@@ -1,7 +1,7 @@
 import type { Listing, ListingDetails, ListingVariation } from '../../contract';
 import { AppError } from '../../errors';
 import { decimalAmount, type EbayApiClient, invalidResponse, required } from '../ebayApi';
-import { isTradingQuotaError, tradingErrorCode } from '../ebayErrors';
+import { isEbayCallError, isTradingQuotaError, tradingErrorCode } from '../ebayErrors';
 import { listingUrl } from '../tradingSites';
 
 export interface ListingPagination {
@@ -36,6 +36,7 @@ interface TradingItem {
   Title?: string;
   SKU?: string;
   Quantity?: string;
+  QuantityAvailable?: string;
   Seller?: { UserID?: string };
   SellingStatus?: {
     CurrentPrice?: TradingPrice;
@@ -64,7 +65,11 @@ interface GetItemResponse {
 }
 
 // Strings only: the default parser turns "12.50" into 12.5.
-const STRING_VALUES = { parseOptions: { parseTagValue: false, parseAttributeValue: false } };
+// Description (escaped HTML, never read) is left raw: expanding its entities would exceed the
+// parser's limit of 10,000 per document on a page of ReturnAll items.
+const STRING_VALUES = {
+  parseOptions: { parseTagValue: false, parseAttributeValue: false, stopNodes: ['*.Description'] },
+};
 
 /** GetItem: the item does not exist (or cannot be accessed). */
 const ITEM_NOT_FOUND_CODE = '17';
@@ -80,12 +85,21 @@ const callTrading = async <T>(client: EbayApiClient, call: () => Promise<T>): Pr
       `Marketplace ${client.config.marketplaceId} is not supported by the Trading API`,
     );
   }
-  // Errors go up raw: withAccount translates them (fromEbayError, Trading quota included).
-  return call();
+  try {
+    return await call();
+  } catch (error) {
+    // eBay errors go up raw: withAccount translates them (fromEbayError, Trading quota included).
+    if (error instanceof AppError || isEbayCallError(error)) throw error;
+    // Anything else comes from ebay-api reading eBay's XML: an unreadable answer, not a gateway bug.
+    throw new AppError('EBAY_API_ERROR', 'Unexpected eBay response: unreadable XML', {
+      cause: error,
+    });
+  }
 };
 
+/** `what` names the listing (and the variation): the item id tells which listing eBay sent wrong. */
 const count = (value: string | undefined, what: string): number => {
-  if (value === undefined || !/^\d+$/.test(value)) throw invalidResponse(`listing ${what} invalid`);
+  if (value === undefined || !/^\d+$/.test(value)) throw invalidResponse(`${what} invalid`);
   return Number(value);
 };
 
@@ -114,17 +128,36 @@ const cents = ({ amount }: Listing['price']): bigint => BigInt(amount.replace('.
 type Stock = Pick<Listing, 'quantityAvailable' | 'quantitySold'>;
 
 /** One rule everywhere: still available = listed quantity - quantity sold. */
-const stockOf = (quantity: string | undefined, sold: string | undefined): Stock => {
-  const quantitySold = count(sold ?? '0', 'quantity sold');
-  const quantityAvailable = count(quantity, 'quantity') - quantitySold;
-  if (quantityAvailable < 0) throw invalidResponse('listing quantity sold above quantity');
+const stockOf = (quantity: string | undefined, sold: string | undefined, what: string): Stock => {
+  const quantitySold = count(sold ?? '0', `${what} sold`);
+  const quantityAvailable = count(quantity, what) - quantitySold;
+  if (quantityAvailable < 0) throw invalidResponse(`${what} sold above quantity`);
   return { quantityAvailable, quantitySold };
+};
+
+/** A simple listing; without Quantity, eBay's QuantityAvailable is already net of sales. */
+const itemStockOf = (item: TradingItem, id: string): Stock => {
+  const what = `listing ${id} quantity`;
+  if (item.Quantity === undefined && item.QuantityAvailable !== undefined) {
+    return {
+      quantityAvailable: count(item.QuantityAvailable, `${what} available`),
+      quantitySold: count(item.SellingStatus?.QuantitySold ?? '0', `${what} sold`),
+    };
+  }
+  return stockOf(item.Quantity, item.SellingStatus?.QuantitySold, what);
 };
 
 const variationsOf = (item: TradingItem): TradingVariation[] => asArray(item.Variations?.Variation);
 
+const variationStockOf = (variation: TradingVariation, id: string): Stock =>
+  stockOf(
+    variation.Quantity,
+    variation.SellingStatus?.QuantitySold,
+    `listing ${id} variation quantity`,
+  );
+
 /** Same rules as the listing: two-decimal price, available = quantity - sold. */
-const toVariation = (variation: TradingVariation): ListingVariation => ({
+const toVariation = (variation: TradingVariation, id: string): ListingVariation => ({
   sku: variation.SKU ?? null,
   attributes: Object.fromEntries(
     asArray(variation.VariationSpecifics?.NameValueList).map((specific) => [
@@ -134,23 +167,24 @@ const toVariation = (variation: TradingVariation): ListingVariation => ({
     ]),
   ),
   price: priceOf(variation.StartPrice),
-  ...stockOf(variation.Quantity, variation.SellingStatus?.QuantitySold),
+  ...variationStockOf(variation, id),
 });
 
 /** Price and stock of the listing; a multi-variation one ignores the item-level values. */
-const offerOf = (item: TradingItem): Pick<Listing, 'price' | 'hasVariations'> & Stock => {
+const offerOf = (
+  item: TradingItem,
+  id: string,
+): Pick<Listing, 'price' | 'hasVariations'> & Stock => {
   const variations = variationsOf(item);
   if (variations.length === 0) {
     return {
       price: priceOf(item.SellingStatus?.CurrentPrice),
-      ...stockOf(item.Quantity, item.SellingStatus?.QuantitySold),
+      ...itemStockOf(item, id),
       hasVariations: false,
     };
   }
   const prices = variations.map((variation) => priceOf(variation.StartPrice));
-  const stocks = variations.map((variation) =>
-    stockOf(variation.Quantity, variation.SellingStatus?.QuantitySold),
-  );
+  const stocks = variations.map((variation) => variationStockOf(variation, id));
   return {
     price: prices.reduce((lowest, price) => (cents(price) < cents(lowest) ? price : lowest)),
     quantityAvailable: stocks.reduce((sum, stock) => sum + stock.quantityAvailable, 0),
@@ -166,7 +200,7 @@ const toListing = (
   status: Listing['status'],
 ): Listing => {
   const id = required(item.ItemID, 'id');
-  const { hasVariations, ...offer } = offerOf(item);
+  const { hasVariations, ...offer } = offerOf(item, id);
   return {
     id,
     title: required(item.Title, 'title'),
@@ -184,7 +218,9 @@ type TradingPage = { items: TradingItem[]; total: number };
 
 /** `total` is required as soon as eBay sends an ActiveList (absent: no active listing). */
 const totalOf = (activeList: GetMyeBaySellingResponse['ActiveList']): number =>
-  activeList === undefined ? 0 : count(activeList.PaginationResult?.TotalNumberOfEntries, 'total');
+  activeList === undefined
+    ? 0
+    : count(activeList.PaginationResult?.TotalNumberOfEntries, 'listing total');
 
 const fetchActivePage = async (
   client: EbayApiClient,
@@ -228,7 +264,7 @@ const fetchEndedPage = async (
   )) as unknown as GetSellerListResponse;
   return {
     items: data.ItemArray?.Item ?? [],
-    total: count(data.PaginationResult?.TotalNumberOfEntries, 'total'),
+    total: count(data.PaginationResult?.TotalNumberOfEntries, 'listing total'),
   };
 };
 
@@ -363,7 +399,11 @@ export async function fetchListing(
   }
   const status = LISTING_STATUSES.get(item.SellingStatus?.ListingStatus);
   if (!status) throw invalidResponse('listing status unknown');
-  return { ...toListing(client, item, status), variations: variationsOf(item).map(toVariation) };
+  const listing = toListing(client, item, status);
+  return {
+    ...listing,
+    variations: variationsOf(item).map((variation) => toVariation(variation, listing.id)),
+  };
 }
 
 /** A listing change: at least one field; only the fields given are sent to eBay. */
