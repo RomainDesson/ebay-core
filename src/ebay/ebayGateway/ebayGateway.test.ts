@@ -2081,7 +2081,7 @@ describe('createEbayGateway', () => {
         );
 
         // Then
-        expect(error.code).toBe('NOT_FOUND');
+        expect(error.code).toBe('EBAY_API_ERROR');
         expect(onWritten).toHaveBeenCalledTimes(1);
       });
 
@@ -2245,6 +2245,96 @@ describe('createEbayGateway', () => {
 
         // Then
         expect(onWritten).not.toHaveBeenCalled();
+      });
+    });
+    describe('errors after an accepted write', () => {
+      const getItemFailureXml = (code: string) =>
+        `<?xml version="1.0" encoding="UTF-8"?><GetItemResponse xmlns="urn:ebay:apis:eBLBaseComponents"><Ack>Failure</Ack><Errors><ShortMessage>secret-ebay-message</ShortMessage><ErrorCode>${code}</ErrorCode><SeverityCode>Error</SeverityCode></Errors></GetItemResponse>`;
+      const endXml = `<?xml version="1.0" encoding="UTF-8"?><EndFixedPriceItemResponse xmlns="urn:ebay:apis:eBLBaseComponents"><Ack>Success</Ack></EndFixedPriceItemResponse>`;
+      const endFailureXml = (code: string) =>
+        `<?xml version="1.0" encoding="UTF-8"?><EndFixedPriceItemResponse xmlns="urn:ebay:apis:eBLBaseComponents"><Ack>Failure</Ack><Errors><ErrorCode>${code}</ErrorCode><SeverityCode>Error</SeverityCode></Errors></EndFixedPriceItemResponse>`;
+
+      /** Listing end: GetItem answers `reads` in turn, EndFixedPriceItem answers `end`. */
+      const endSetup = (reads: string[], end: string) => {
+        const ctx = setup({ found: WRITE_ACCOUNT });
+        const queue = [...reads];
+        ctx.request.get.mockResolvedValue({ data: EBAY_USER });
+        ctx.request.post.mockImplementation(async (_url: string, body: unknown) => ({
+          data: String(body).includes('EndFixedPriceItemRequest') ? end : queue.shift(),
+        }));
+        return ctx;
+      };
+
+      const expectOnlyUsualFields = (error: AppError) => {
+        expect(error.details).toBeUndefined();
+        expect(JSON.stringify({ message: error.message })).not.toContain('secret-ebay');
+      };
+
+      it('should turn the re-read failure of endListing into EBAY_API_ERROR', async () => {
+        // Given
+        const { gateway } = endSetup([getItemXml(), getItemFailureXml('17')], endXml);
+
+        // When
+        const error = await rejectionOf(gateway.endListing(ACCOUNT_ID, ITEM_ID, 'NOT_AVAILABLE'));
+
+        // Then
+        expect(error.code).toBe('EBAY_API_ERROR');
+        expectOnlyUsualFields(error);
+      });
+
+      it('should turn the re-read failure after an already-ended answer (1047) into EBAY_API_ERROR', async () => {
+        // Given
+        const { gateway } = endSetup(
+          [getItemXml(), getItemFailureXml('17')],
+          endFailureXml('1047'),
+        );
+
+        // When
+        const error = await rejectionOf(gateway.endListing(ACCOUNT_ID, ITEM_ID, 'NOT_AVAILABLE'));
+
+        // Then
+        expect(error.code).toBe('EBAY_API_ERROR');
+      });
+
+      it('should keep the code of a failure before the write of endListing', async () => {
+        // Given
+        const { gateway, request } = endSetup([getItemFailureXml('17')], endXml);
+
+        // When
+        const error = await rejectionOf(gateway.endListing(ACCOUNT_ID, ITEM_ID, 'NOT_AVAILABLE'));
+
+        // Then
+        expect(error.code).toBe('NOT_FOUND');
+        expect(request.post).toHaveBeenCalledTimes(1);
+      });
+
+      it.each([['an HTTP 409', httpError(409, { errors: [{ errorId: 1, message: 'nope' }] })]])(
+        'should turn the re-read failure of shipOrder (%s) into EBAY_API_ERROR',
+        async (_label, failure) => {
+          // Given
+          const { gateway } = orderSetup({ orders: [ebayOrder('NOT_STARTED'), failure] });
+
+          // When
+          const error = await rejectionOf(gateway.shipOrder(ACCOUNT_ID, ORDER_ID, SHIPMENT));
+
+          // Then
+          expect(error.code).toBe('EBAY_API_ERROR');
+          expectOnlyUsualFields(error);
+        },
+      );
+
+      it('should keep the code of a failure before the write of shipOrder', async () => {
+        // Given
+        const { gateway, request } = orderSetup({
+          orders: [httpError(404, { errors: [{ errorId: 32100, message: 'nope' }] })],
+        });
+
+        // When
+        const error = await rejectionOf(gateway.shipOrder(ACCOUNT_ID, ORDER_ID, SHIPMENT));
+
+        // Then
+        expect(error.code).toBe('NOT_FOUND');
+        expect(request.post).not.toHaveBeenCalled();
       });
     });
   });
