@@ -46,6 +46,13 @@ Contrôle automatique : le job CI `contract` ([.github/workflows/ci.yml](.github
 
 Ce que l'outil ne voit pas (sens d'un champ, nouvelle règle métier sur une même forme) reste à juger en revue.
 
+## 1.6.1
+
+Durcissement de la validation des routes d'écriture, sans changement de forme.
+
+- Routes d'écriture (`POST`, `PATCH`, `DELETE`) : un chemin terminé par `/` répond `404 NOT_FOUND`, sans appel eBay. Les lectures ne changent pas.
+- `PATCH /accounts/{id}/listings/{itemId}/variations/{sku}` : SKU validé plus strictement (quelques valeurs réservées refusées en `404 NOT_FOUND`, comme un identifiant mal formé).
+
 ## 1.6.0
 
 Ajout, avec un changement de comportement par défaut.

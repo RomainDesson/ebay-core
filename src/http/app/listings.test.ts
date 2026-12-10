@@ -350,6 +350,13 @@ class ListingsPage {
       .send(body as object);
   }
 
+  /** Any request on the real app, with the API key unless `auth` is false. */
+  call(method: 'get' | 'patch' | 'post', path: string, body?: object, auth = true) {
+    const call = request(this.app)[method](path);
+    if (auth) call.set(AUTH);
+    return body === undefined ? call : call.send(body);
+  }
+
   get ebayBody(): string {
     return this.ebayRequest.post.mock.calls[0][1] as string;
   }
@@ -2317,4 +2324,91 @@ describe.each([
       expect(page.idempotencyStore.reserve).not.toHaveBeenCalled();
     });
   });
+});
+
+describe('write routes with a trailing slash', () => {
+  const LISTING_URL = `/accounts/${ACCOUNT_ID}/listings/${ITEM_ID}`;
+  const WRITES = [
+    ['PATCH', 'patch', `${LISTING_URL}/`, { price: '10.00' }],
+    ['POST end', 'post', `${LISTING_URL}/end/`, {}],
+    ['PATCH variation', 'patch', `${LISTING_URL}/variations/TS-1/`, { price: '10.00' }],
+  ] as const;
+
+  it('should refuse the update of a simple listing with 404 NOT_FOUND, without any eBay call', async () => {
+    // Given
+    const page = new ListingsPage();
+    page.ebayAnswersRevision({ reads: [getItemResponse(), getItemAtPrice('10.00')] });
+
+    // When
+    const res = await page.call('patch', `${LISTING_URL}/`, { price: '10.00' });
+
+    // Then
+    expect(res.status).toBe(404);
+    expect(res.body.error.code).toBe('NOT_FOUND');
+    expect(page.ebayRequest.post).not.toHaveBeenCalled();
+    expect(page.ebayRequest.get).not.toHaveBeenCalled();
+  });
+
+  it.each(WRITES)(
+    'should answer %s without the API key with 401 UNAUTHORIZED',
+    async (_label, method, path, body) => {
+      // Given
+      const page = new ListingsPage();
+
+      // When
+      const res = await page.call(method, path, body, false);
+
+      // Then
+      expect(res.status).toBe(401);
+      expect(res.body.error.code).toBe('UNAUTHORIZED');
+    },
+  );
+});
+
+describe('reads with a trailing slash', () => {
+  it('should answer the listings like without the slash', async () => {
+    // Given
+    const page = new ListingsPage();
+    page.ebayAnswers(1);
+    const plain = await page.call('get', `/accounts/${ACCOUNT_ID}/listings`);
+
+    // When
+    const slashed = await page.call('get', `/accounts/${ACCOUNT_ID}/listings/`);
+
+    // Then
+    expect(slashed.status).toBe(plain.status);
+    expect(slashed.body).toEqual(plain.body);
+  });
+
+  it('should keep /health/ as it answers today: 401 without the key', async () => {
+    // Given
+    const page = new ListingsPage();
+
+    // When
+    const res = await page.call('get', '/health/', undefined, false);
+
+    // Then
+    expect(res.status).toBe(401);
+    expect(res.body.error.code).toBe('UNAUTHORIZED');
+  });
+});
+
+describe('PATCH /accounts/:id/listings/:itemId/variations/:sku (reserved SKU values)', () => {
+  it.each(['%2E', '%2E%2E'])(
+    'should answer 404 NOT_FOUND for the SKU %s, without any eBay call',
+    async (sku) => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersRevision({ reads: [getVariationItemResponse(), getVariationItemResponse()] });
+
+      // When
+      const res = await page.patchVariation({ price: '10.00' }, sku);
+
+      // Then
+      expect(res.status).toBe(404);
+      expect(res.body.error.code).toBe('NOT_FOUND');
+      expect(page.ebayRequest.post).not.toHaveBeenCalled();
+      expect(page.ebayRequest.get).not.toHaveBeenCalled();
+    },
+  );
 });

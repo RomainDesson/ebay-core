@@ -43,8 +43,12 @@ export const listListingsQuerySchema = paginationSchema
 /** eBay item ids are digits only; anything else is NOT_FOUND without calling eBay. */
 export const itemIdSchema = z.string().regex(/^\d+$/);
 
-/** eBay SKUs: up to 80 characters; anything else is NOT_FOUND without calling eBay. */
-export const skuSchema = z.string().min(1).max(80);
+/** eBay SKUs: up to 80 characters, reserved values excluded; else NOT_FOUND without calling eBay. */
+export const skuSchema = z
+  .string()
+  .min(1)
+  .max(80)
+  .refine((sku) => sku !== '.' && sku !== '..');
 
 /** Upper bound of a price, in the listing's currency: guards against typos (e.g. a missing dot). */
 export const MAX_PRICE = 1_000_000;

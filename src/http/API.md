@@ -317,12 +317,14 @@ ACCOUNT=3f6c2a1e-8b4d-4c7a-9e2f-1a2b3c4d5e6f
 
 Formats d'id (un id mal formé répond `404 NOT_FOUND` sans appel eBay) :
 
-| Id                    | Format            | Exemple                                |
-| --------------------- | ----------------- | -------------------------------------- |
-| `:id` (compte)        | UUID              | `3f6c2a1e-8b4d-4c7a-9e2f-1a2b3c4d5e6f` |
-| `:itemId` (annonce)   | chiffres          | `123456789012`                         |
-| `:sku` (variation)    | 1 à 80 caractères | `TSHIRT-M-BLEU`                        |
-| `:orderId` (commande) | `NN-NNNNN-NNNNN`  | `12-34567-89012`                       |
+| Id                    | Format                                             | Exemple                                |
+| --------------------- | -------------------------------------------------- | -------------------------------------- |
+| `:id` (compte)        | UUID                                               | `3f6c2a1e-8b4d-4c7a-9e2f-1a2b3c4d5e6f` |
+| `:itemId` (annonce)   | chiffres                                           | `123456789012`                         |
+| `:sku` (variation)    | 1 à 80 caractères, hors quelques valeurs réservées | `TSHIRT-M-BLEU`                        |
+| `:orderId` (commande) | `NN-NNNNN-NNNNN`                                   | `12-34567-89012`                       |
+
+Routes d'écriture (`POST`, `PATCH`, `DELETE`) : un chemin terminé par `/` répond `404 NOT_FOUND`, sans appel eBay. Les lectures (`GET`) ne changent pas.
 
 Toute route sous `/accounts/:id/` répond `404 NOT_FOUND` pour un compte inconnu, et `409 EBAY_AUTH_REQUIRED` pour un compte non connecté (hors routes de gestion du compte).
 
