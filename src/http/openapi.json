@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "ebay-core",
-    "version": "1.5.1",
+    "version": "1.6.0",
     "description": "Gateway for eBay seller accounts. Errors: { \"error\": { \"code\", \"message\", \"details\"? } }."
   },
   "security": [
@@ -2453,7 +2453,7 @@
             "required": false,
             "schema": {
               "default": "active",
-              "description": "active (default) or ended in the last 90 days",
+              "description": "active (default) or ended since endedSince",
               "type": "string",
               "enum": [
                 "active",
@@ -2470,6 +2470,17 @@
               "minLength": 1,
               "maxLength": 80,
               "description": "Title contains q (case-insensitive), or exact SKU of the listing or a variation"
+            }
+          },
+          {
+            "name": "endedSince",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+              "description": "With status=ended only: ISO 8601 UTC date, at most 90 days back; default: 30 days back"
             }
           }
         ],

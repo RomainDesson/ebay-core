@@ -1,20 +1,44 @@
 import { z } from 'zod';
 import { paginationSchema } from '../pagination';
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** Ended listings read by default: those ended in the last 30 days. */
+export const ENDED_SINCE_DEFAULT_MS = 30 * DAY_MS;
+
+/** eBay deletes a listing about 90 days after its end: no point looking further back. */
+const ENDED_SINCE_MAX_MS = 90 * DAY_MS;
+
 /** Active (default) or ended listings, optionally searched by title (contains) or exact SKU. */
-export const listListingsQuerySchema = paginationSchema.extend({
-  status: z
-    .enum(['active', 'ended'])
-    .default('active')
-    .describe('active (default) or ended in the last 90 days'),
-  q: z
-    .string()
-    .trim()
-    .min(1)
-    .max(80)
-    .describe('Title contains q (case-insensitive), or exact SKU of the listing or a variation')
-    .optional(),
-});
+export const listListingsQuerySchema = paginationSchema
+  .extend({
+    status: z
+      .enum(['active', 'ended'])
+      .default('active')
+      .describe('active (default) or ended since endedSince'),
+    q: z
+      .string()
+      .trim()
+      .min(1)
+      .max(80)
+      .describe('Title contains q (case-insensitive), or exact SKU of the listing or a variation')
+      .optional(),
+    endedSince: z.iso
+      .datetime()
+      .refine((since) => Date.parse(since) <= Date.now(), 'endedSince must not be in the future')
+      .refine(
+        (since) => Date.parse(since) >= Date.now() - ENDED_SINCE_MAX_MS,
+        'endedSince must be at most 90 days back',
+      )
+      .describe(
+        'With status=ended only: ISO 8601 UTC date, at most 90 days back; default: 30 days back',
+      )
+      .optional(),
+  })
+  .refine((query) => query.endedSince === undefined || query.status === 'ended', {
+    path: ['endedSince'],
+    message: 'endedSince requires status=ended',
+  });
 
 /** eBay item ids are digits only; anything else is NOT_FOUND without calling eBay. */
 export const itemIdSchema = z.string().regex(/^\d+$/);

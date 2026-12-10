@@ -4,6 +4,7 @@ import type { IdempotencyGuard } from '../idempotency';
 import type { Page } from '../pagination';
 import {
   END_REASONS,
+  ENDED_SINCE_DEFAULT_MS,
   endListingSchema,
   itemIdSchema,
   listListingsQuerySchema,
@@ -35,15 +36,22 @@ export class ListingService {
   /** NOT_FOUND for a malformed id, VALIDATION_ERROR for an invalid query; no eBay call then. */
   async listListings(accountId: string, query: unknown): Promise<Page<Listing>> {
     parseAccountId(accountId);
-    const { status, q, page, pageSize } = parseWith(
+    const { status, q, endedSince, page, pageSize } = parseWith(
       listListingsQuerySchema,
       query,
-      'Invalid query: status must be "active" or "ended", q a text of 1 to 80 characters, page an integer from 1, pageSize an integer from 1 to 100',
+      'Invalid query: status must be "active" or "ended", q a text of 1 to 80 characters, endedSince (status=ended only) an ISO 8601 UTC date at most 90 days back and not in the future, page an integer from 1, pageSize an integer from 1 to 100',
     );
     const listingQuery = { page, pageSize, ...(q === undefined ? {} : { q }) };
     const { items, total } =
       status === 'ended'
-        ? await this.deps.ebay.listEndedListings(accountId, listingQuery)
+        ? await this.deps.ebay.listEndedListings(accountId, {
+            ...listingQuery,
+            endedSince: new Date(
+              endedSince === undefined
+                ? Date.now() - ENDED_SINCE_DEFAULT_MS
+                : Date.parse(endedSince),
+            ).toISOString(),
+          })
         : await this.deps.ebay.listActiveListings(accountId, listingQuery);
     return { items, page, pageSize, total };
   }

@@ -46,6 +46,14 @@ Contrôle automatique : le job CI `contract` ([.github/workflows/ci.yml](.github
 
 Ce que l'outil ne voit pas (sens d'un champ, nouvelle règle métier sur une même forme) reste à juger en revue.
 
+## 1.6.0
+
+Ajout, avec un changement de comportement par défaut.
+
+- `GET /accounts/{id}/listings?status=ended` : paramètre facultatif `endedSince` (date ISO 8601 UTC, pas dans le futur, au plus 90 jours en arrière), accepté seulement avec `status=ended`. Les annonces rendues sont celles terminées depuis cette date.
+- **Changement de comportement** : sans `endedSince`, `status=ended` rend les annonces terminées des **30** derniers jours, et non plus des 90 derniers. Pour revenir au plus près de l'ancien comportement, passer `endedSince` = maintenant − 89 jours (maintenant − 90 jours arrive déjà au-delà de la limite quand la requête est lue, et serait refusé). Motif : une recherche (`q`) sur 90 jours dépassait la borne de 1 000 annonces sur un gros compte.
+- `422 LISTING_SEARCH_TOO_LARGE` sur une recherche des terminées : le message suggère un `endedSince` plus récent. `details` ne change pas.
+
 ## 1.5.1
 
 Corrections, sans changement de forme.
