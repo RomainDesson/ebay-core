@@ -500,7 +500,7 @@ Une annonce d'un autre vendeur répond `404 NOT_FOUND`, comme une annonce inconn
 Paginé. Paramètres facultatifs :
 
 - `status` : `active` (défaut) ou `ended`.
-- `endedSince` : avec `status=ended` seulement (sinon `VALIDATION_ERROR`). Date ISO 8601 en UTC (ex. `2026-12-01T00:00:00Z`), pas dans le futur, au plus 90 jours en arrière (eBay efface une annonce environ 90 jours après sa fin). Défaut : les 30 derniers jours.
+- `endedSince` : avec `status=ended` seulement (sinon `VALIDATION_ERROR`). Date ISO 8601 en UTC (ex. `2026-12-01T00:00:00Z`), pas dans le futur, au plus 90 jours en arrière (eBay efface une annonce environ 90 jours après sa fin). Défaut : les 30 derniers jours. Pour remonter au plus loin, passer maintenant − 89 jours : maintenant − 90 jours est déjà dépassé quand la requête arrive, donc refusé.
 - `q` : recherche, 1 à 80 caractères (espaces de début et de fin retirés). Une annonce correspond si son titre contient `q` (sans tenir compte de la casse), ou si son SKU ou le SKU d'une de ses variations est exactement `q` (casse comprise).
 
 Sans `q`, une requête lit une seule page chez eBay. Avec `q`, la gateway lit toutes les pages chez eBay, filtre, puis pagine les annonces trouvées : `total` est leur nombre exact.
