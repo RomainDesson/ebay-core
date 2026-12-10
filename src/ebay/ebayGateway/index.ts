@@ -3,6 +3,7 @@ import { AppError } from '../../errors';
 import { type EbayApiClient, type EbayUser, fetchEbayUser, invalidResponse } from '../ebayApi';
 import type { EbayClientFactory } from '../ebayClient';
 import {
+  type EndedListingQuery,
   type EndReason,
   endFixedPriceItem,
   fetchActiveListings,
@@ -41,10 +42,10 @@ export interface EbayGateway {
     accountId: string,
     query: ListingQuery,
   ): Promise<{ items: Listing[]; total: number }>;
-  /** Listings ended in the last 90 days, sold or not; same `q` search as the active ones. */
+  /** Listings ended since `endedSince`, sold or not; same `q` search as the active ones. */
   listEndedListings(
     accountId: string,
-    query: ListingQuery,
+    query: EndedListingQuery,
   ): Promise<{ items: Listing[]; total: number }>;
   /** A listing of the account's seller, with its variations; NOT_FOUND when unknown or another seller's. */
   getListing(accountId: string, itemId: string): Promise<ListingDetails>;

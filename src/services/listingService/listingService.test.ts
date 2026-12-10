@@ -7,6 +7,10 @@ import {
 import { IdempotencyGuard } from '../idempotency';
 import { ListingService } from '.';
 
+const NOW = 1_800_000_000_000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const daysAgo = (days: number) => new Date(NOW - days * DAY_MS).toISOString();
+
 const ACCOUNT_ID = '11111111-2222-4333-8444-555555555555';
 
 const LISTING: Listing = {
@@ -56,6 +60,90 @@ const rejectionOf = async (promise: Promise<unknown>): Promise<AppError> => {
 
 describe('ListingService', () => {
   describe('listListings', () => {
+    beforeEach(() => {
+      jest.spyOn(Date, 'now').mockReturnValue(NOW);
+    });
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    describe('endedSince', () => {
+      it.each([
+        ['without q', undefined],
+        ['with q', 'lamp'],
+      ])('should default endedSince to 30 days ago (%s)', async (_label, q) => {
+        // Given
+        const { ebay, service } = setup();
+
+        // When
+        await service.listListings(ACCOUNT_ID, { status: 'ended', q });
+
+        // Then
+        expect(ebay.listEndedListings).toHaveBeenCalledWith(
+          ACCOUNT_ID,
+          expect.objectContaining({ endedSince: daysAgo(30) }),
+        );
+      });
+
+      it('should pass a given endedSince to the gateway as an ISO string', async () => {
+        // Given
+        const { ebay, service } = setup();
+
+        // When
+        await service.listListings(ACCOUNT_ID, {
+          status: 'ended',
+          endedSince: '2026-12-01T00:00:00Z',
+        });
+
+        // Then
+        expect(ebay.listEndedListings).toHaveBeenCalledWith(ACCOUNT_ID, {
+          page: 1,
+          pageSize: 25,
+          endedSince: new Date('2026-12-01T00:00:00Z').toISOString(),
+        });
+      });
+
+      it('should accept an endedSince of exactly 90 days ago', async () => {
+        // Given
+        const { ebay, service } = setup();
+
+        // When
+        await service.listListings(ACCOUNT_ID, { status: 'ended', endedSince: daysAgo(90) });
+
+        // Then
+        expect(ebay.listEndedListings).toHaveBeenCalledWith(
+          ACCOUNT_ID,
+          expect.objectContaining({ endedSince: daysAgo(90) }),
+        );
+      });
+
+      it.each([
+        ['an offset instead of Z', { status: 'ended', endedSince: '2026-12-01T00:00:00+01:00' }],
+        [
+          'a date in the future',
+          { status: 'ended', endedSince: new Date(NOW + 1000).toISOString() },
+        ],
+        [
+          'a date 1 ms beyond 90 days',
+          { status: 'ended', endedSince: new Date(NOW - 90 * DAY_MS - 1).toISOString() },
+        ],
+        ['status active', { status: 'active', endedSince: daysAgo(1) }],
+        ['no status', { endedSince: daysAgo(1) }],
+      ])('should reject %s with VALIDATION_ERROR, without calling eBay', async (_label, query) => {
+        // Given
+        const { ebay, service } = setup();
+
+        // When
+        const error = await rejectionOf(service.listListings(ACCOUNT_ID, query));
+
+        // Then
+        expect(error.code).toBe('VALIDATION_ERROR');
+        expect(ebay.listActiveListings).not.toHaveBeenCalled();
+        expect(ebay.listEndedListings).not.toHaveBeenCalled();
+      });
+    });
+
     describe('search', () => {
       it('should pass the trimmed q to the active listings', async () => {
         // Given
@@ -89,6 +177,7 @@ describe('ListingService', () => {
           page: 2,
           pageSize: 10,
           q: 'lamp',
+          endedSince: daysAgo(30),
         });
         expect(ebay.listActiveListings).not.toHaveBeenCalled();
         expect(page).toEqual({ items: [ENDED_LISTING], page: 2, pageSize: 10, total: 1 });
@@ -105,6 +194,7 @@ describe('ListingService', () => {
         expect(ebay.listEndedListings).toHaveBeenCalledWith(ACCOUNT_ID, {
           page: 1,
           pageSize: 25,
+          endedSince: daysAgo(30),
         });
       });
 

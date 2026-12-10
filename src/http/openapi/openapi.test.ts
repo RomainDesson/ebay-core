@@ -152,7 +152,7 @@ describe('OpenAPI document', () => {
 
       // Then
       expect(doc.openapi).toBe('3.1.0');
-      expect(get(info, 'version')).toBe('1.5.1');
+      expect(get(info, 'version')).toBe('1.6.0');
       expect(typeof get(info, 'title')).toBe('string');
       expect((get(info, 'title') as string).length).toBeGreaterThan(0);
     });
@@ -473,6 +473,16 @@ describe('OpenAPI document', () => {
       expect(q.in).toBe('query');
       expect(q.required).not.toBe(true);
       expect(get(q, 'schema')).toMatchObject({ type: 'string', minLength: 1, maxLength: 80 });
+    });
+
+    it('should accept an optional endedSince date-time on the listings', () => {
+      // Given
+      const endedSince = parameter(LISTINGS, 'endedSince');
+
+      // When / Then
+      expect(endedSince.in).toBe('query');
+      expect(endedSince.required).not.toBe(true);
+      expect(get(endedSince, 'schema')).toMatchObject({ type: 'string', format: 'date-time' });
     });
 
     it('should list LISTING_SEARCH_TOO_LARGE under 422 on the listings search', () => {
