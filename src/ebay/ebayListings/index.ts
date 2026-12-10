@@ -14,6 +14,11 @@ export interface ListingQuery extends ListingPagination {
   q?: string;
 }
 
+/** Ended listings: those ended from `endedSince` (ISO 8601, at most 90 days back) to now. */
+export interface EndedListingQuery extends ListingQuery {
+  endedSince: string;
+}
+
 /** The XML parser gives one element as an object, several as an array. */
 type OneOrMany<T> = T | T[];
 
@@ -236,9 +241,6 @@ const fetchActivePage = async (
   return { items: data.ActiveList?.ItemArray?.Item ?? [], total: totalOf(data.ActiveList) };
 };
 
-/** Ended listings are kept about 90 days by eBay; GetSellerList windows stay under 120 days. */
-const ENDED_WINDOW_MS = 90 * 24 * 60 * 60 * 1000;
-
 /**
  * Listings ended between `from` and `to` (Trading GetSellerList), most recent first. Only
  * ReturnAll returns the variations; the descriptions it also returns never leave this module.
@@ -273,12 +275,24 @@ interface SearchPlan {
   ebayPageSize: number;
   maxPages: number;
   concurrency: number;
+  /** Appended to LISTING_SEARCH_TOO_LARGE's message: how the client narrows the search. */
+  narrowHint: string;
 }
 
 /** Active listings: eBay's own cap is 25,000 (125 pages of 200); light pages, 5 at once. */
-const ACTIVE_SEARCH: SearchPlan = { ebayPageSize: 200, maxPages: 125, concurrency: 5 };
+const ACTIVE_SEARCH: SearchPlan = {
+  ebayPageSize: 200,
+  maxPages: 125,
+  concurrency: 5,
+  narrowHint: '',
+};
 /** Ended listings: heavy ReturnAll pages, one at a time, at most 1,000 listings (~30 s). */
-const ENDED_SEARCH: SearchPlan = { ebayPageSize: 100, maxPages: 10, concurrency: 1 };
+const ENDED_SEARCH: SearchPlan = {
+  ebayPageSize: 100,
+  maxPages: 10,
+  concurrency: 1,
+  narrowHint: ': use a later endedSince',
+};
 
 /** Title contains `q` (case-insensitive), or the SKU of the listing or one of its variations is `q`. */
 const matches = (item: TradingItem, listing: Listing, q: string): boolean =>
@@ -294,7 +308,7 @@ const search = async (
   fetchPage: (page: number, pageSize: number) => Promise<TradingPage>,
   toListingOf: (item: TradingItem) => Listing,
   { q, page, pageSize }: Required<ListingQuery>,
-  { ebayPageSize, maxPages, concurrency }: SearchPlan,
+  { ebayPageSize, maxPages, concurrency, narrowHint }: SearchPlan,
 ): Promise<{ items: Listing[]; total: number }> => {
   const found = ({ items }: TradingPage): Listing[] =>
     items
@@ -306,9 +320,11 @@ const search = async (
   const pages = Math.ceil(first.total / ebayPageSize);
   if (pages > maxPages) {
     const limit = maxPages * ebayPageSize;
-    throw new AppError('LISTING_SEARCH_TOO_LARGE', `Too many listings to search (over ${limit})`, {
-      details: { limit },
-    });
+    throw new AppError(
+      'LISTING_SEARCH_TOO_LARGE',
+      `Too many listings to search (over ${limit})${narrowHint}`,
+      { details: { limit } },
+    );
   }
   const listings = found(first);
   for (let start = 2; start <= pages; start += concurrency) {
@@ -343,16 +359,15 @@ export async function fetchActiveListings(
   return { items: items.map(toActive), total };
 }
 
-/** Listings of the client's seller ended in the last 90 days, sold or not (GetSellerList). */
+/** Listings of the client's seller ended since `endedSince`, sold or not (GetSellerList). */
 export async function fetchEndedListings(
   client: EbayApiClient,
-  { page, pageSize, q }: ListingQuery,
+  { page, pageSize, q, endedSince }: EndedListingQuery,
 ): Promise<{ items: Listing[]; total: number }> {
-  // One window for every page of a search.
-  const now = Date.now();
+  // One window for every page of a search; at most 90 days, under GetSellerList's 120.
   const window = {
-    from: new Date(now - ENDED_WINDOW_MS).toISOString(),
-    to: new Date(now).toISOString(),
+    from: new Date(endedSince).toISOString(),
+    to: new Date(Date.now()).toISOString(),
   };
   // The end time is past: the listing is ended, whatever eBay's ListingStatus says.
   const toEnded = (item: TradingItem) => toListing(client, item, 'ENDED');

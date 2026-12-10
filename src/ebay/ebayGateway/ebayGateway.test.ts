@@ -12,6 +12,7 @@ const config = EBAY_CONFIG;
 const INVENTORY_READ_SCOPE = 'https://api.ebay.com/oauth/api_scope/sell.inventory.readonly';
 const INVENTORY_WRITE_SCOPE = 'https://api.ebay.com/oauth/api_scope/sell.inventory';
 const NOW = 1_800_000_000_000;
+const ENDED_SINCE = new Date(NOW - 30 * 24 * 60 * 60 * 1000).toISOString();
 const ACCOUNT_ID = '11111111-2222-4333-8444-555555555555';
 
 const ACCOUNT: Account = {
@@ -847,6 +848,7 @@ describe('createEbayGateway', () => {
       // Then
       expect(error.code).toBe('LISTING_SEARCH_TOO_LARGE');
       expect(error.details).toEqual({ limit: 25_000 });
+      expect(error.message).not.toContain('endedSince');
       expect(request.post).toHaveBeenCalledTimes(1);
     });
 
@@ -894,7 +896,6 @@ describe('createEbayGateway', () => {
       marketplaceId: 'EBAY_FR',
       scopes: ['scope/a', INVENTORY_READ_SCOPE],
     };
-    const DAY_MS = 24 * 60 * 60 * 1000;
 
     const item = ({
       id = 1,
@@ -925,13 +926,17 @@ describe('createEbayGateway', () => {
     });
 
     describe('request sent to eBay', () => {
-      it('should ask GetSellerList for the last 90 days, variations included, most recent end first', async () => {
+      it('should ask GetSellerList from endedSince to now, variations included, most recent end first', async () => {
         // Given
         const { gateway, request } = setup({ found: FR_ACCOUNT });
         request.post.mockResolvedValue({ data: sellerList([], 0, 0) });
 
         // When
-        await gateway.listEndedListings(ACCOUNT_ID, { page: 3, pageSize: 10 });
+        await gateway.listEndedListings(ACCOUNT_ID, {
+          endedSince: ENDED_SINCE,
+          page: 3,
+          pageSize: 10,
+        });
 
         // Then
         expect(request.post).toHaveBeenCalledTimes(1);
@@ -939,11 +944,7 @@ describe('createEbayGateway', () => {
         expect(url).toBe('https://api.sandbox.ebay.com/ws/api.dll');
         expect(options.headers['X-EBAY-API-SITEID']).toBe(71);
         expect(body).toContain('GetSellerListRequest');
-        expect(body).toMatch(
-          new RegExp(
-            `<EndTimeFrom>\\s*${new Date(NOW - 90 * DAY_MS).toISOString()}\\s*</EndTimeFrom>`,
-          ),
-        );
+        expect(body).toMatch(new RegExp(`<EndTimeFrom>\\s*${ENDED_SINCE}\\s*</EndTimeFrom>`));
         expect(body).toMatch(
           new RegExp(`<EndTimeTo>\\s*${new Date(NOW).toISOString()}\\s*</EndTimeTo>`),
         );
@@ -960,7 +961,7 @@ describe('createEbayGateway', () => {
 
         // When
         const error = await rejectionOf(
-          gateway.listEndedListings(ACCOUNT_ID, { page: 1, pageSize: 25 }),
+          gateway.listEndedListings(ACCOUNT_ID, { endedSince: ENDED_SINCE, page: 1, pageSize: 25 }),
         );
 
         // Then
@@ -978,7 +979,11 @@ describe('createEbayGateway', () => {
         });
 
         // When
-        const result = await gateway.listEndedListings(ACCOUNT_ID, { page: 1, pageSize: 25 });
+        const result = await gateway.listEndedListings(ACCOUNT_ID, {
+          endedSince: ENDED_SINCE,
+          page: 1,
+          pageSize: 25,
+        });
 
         // Then
         expect(result.total).toBe(42);
@@ -1004,7 +1009,11 @@ describe('createEbayGateway', () => {
         request.post.mockResolvedValue({ data: sellerList([item({ extra: variations })], 1) });
 
         // When
-        const result = await gateway.listEndedListings(ACCOUNT_ID, { page: 1, pageSize: 25 });
+        const result = await gateway.listEndedListings(ACCOUNT_ID, {
+          endedSince: ENDED_SINCE,
+          page: 1,
+          pageSize: 25,
+        });
 
         // Then
         expect(result.items[0]).toMatchObject({
@@ -1023,7 +1032,11 @@ describe('createEbayGateway', () => {
         request.post.mockResolvedValue({ data: sellerList([item({ image })], 1) });
 
         // When
-        const result = await gateway.listEndedListings(ACCOUNT_ID, { page: 1, pageSize: 25 });
+        const result = await gateway.listEndedListings(ACCOUNT_ID, {
+          endedSince: ENDED_SINCE,
+          page: 1,
+          pageSize: 25,
+        });
 
         // Then
         expect(result.items[0].imageUrl).toBe('https://i.ebayimg.com/lamp.jpg');
@@ -1035,7 +1048,11 @@ describe('createEbayGateway', () => {
         request.post.mockResolvedValue({ data: sellerList([], 0, 0) });
 
         // When
-        const result = await gateway.listEndedListings(ACCOUNT_ID, { page: 1, pageSize: 25 });
+        const result = await gateway.listEndedListings(ACCOUNT_ID, {
+          endedSince: ENDED_SINCE,
+          page: 1,
+          pageSize: 25,
+        });
 
         // Then
         expect(result).toEqual({ items: [], total: 0 });
@@ -1047,7 +1064,11 @@ describe('createEbayGateway', () => {
         request.post.mockResolvedValue({ data: sellerList([item()], 1) });
 
         // When
-        const result = await gateway.listEndedListings(ACCOUNT_ID, { page: 1, pageSize: 25 });
+        const result = await gateway.listEndedListings(ACCOUNT_ID, {
+          endedSince: ENDED_SINCE,
+          page: 1,
+          pageSize: 25,
+        });
 
         // Then
         expect(JSON.stringify(result)).not.toContain('SECRET-DESCRIPTION');
@@ -1066,7 +1087,11 @@ describe('createEbayGateway', () => {
 
           // When
           const error = await rejectionOf(
-            gateway.listEndedListings(ACCOUNT_ID, { page: 1, pageSize: 25 }),
+            gateway.listEndedListings(ACCOUNT_ID, {
+              endedSince: ENDED_SINCE,
+              page: 1,
+              pageSize: 25,
+            }),
           );
 
           // Then
@@ -1092,6 +1117,7 @@ describe('createEbayGateway', () => {
 
         // When
         const result = await gateway.listEndedListings(ACCOUNT_ID, {
+          endedSince: ENDED_SINCE,
           page: 1,
           pageSize: 25,
           q: 'lamp',
@@ -1123,6 +1149,7 @@ describe('createEbayGateway', () => {
 
         // When
         const result = await gateway.listEndedListings(ACCOUNT_ID, {
+          endedSince: ENDED_SINCE,
           page: 1,
           pageSize: 25,
           q: 'AB-12',
@@ -1144,6 +1171,7 @@ describe('createEbayGateway', () => {
 
         // When
         const result = await gateway.listEndedListings(ACCOUNT_ID, {
+          endedSince: ENDED_SINCE,
           page: 2,
           pageSize: 2,
           q: 'lamp',
@@ -1164,7 +1192,12 @@ describe('createEbayGateway', () => {
 
         // When
         const error = await rejectionOf(
-          gateway.listEndedListings(ACCOUNT_ID, { page: 1, pageSize: 25, q: 'lamp' }),
+          gateway.listEndedListings(ACCOUNT_ID, {
+            endedSince: ENDED_SINCE,
+            page: 1,
+            pageSize: 25,
+            q: 'lamp',
+          }),
         );
 
         // Then
@@ -1178,12 +1211,18 @@ describe('createEbayGateway', () => {
 
         // When
         const error = await rejectionOf(
-          gateway.listEndedListings(ACCOUNT_ID, { page: 1, pageSize: 25, q: 'lamp' }),
+          gateway.listEndedListings(ACCOUNT_ID, {
+            endedSince: ENDED_SINCE,
+            page: 1,
+            pageSize: 25,
+            q: 'lamp',
+          }),
         );
 
         // Then
         expect(error.code).toBe('LISTING_SEARCH_TOO_LARGE');
         expect(error.details).toEqual({ limit: 1000 });
+        expect(error.message).toContain('endedSince');
         expect(request.post).toHaveBeenCalledTimes(1);
       });
     });
@@ -1289,7 +1328,7 @@ describe('createEbayGateway', () => {
 
       // When
       const error = await rejectionOf(
-        gateway.listEndedListings(ACCOUNT_ID, { page: 1, pageSize: 25 }),
+        gateway.listEndedListings(ACCOUNT_ID, { endedSince: ENDED_SINCE, page: 1, pageSize: 25 }),
       );
 
       // Then
@@ -1328,7 +1367,12 @@ describe('createEbayGateway', () => {
           });
 
           // When
-          const result = await gateway.listEndedListings(ACCOUNT_ID, { page: 1, pageSize: 25, q });
+          const result = await gateway.listEndedListings(ACCOUNT_ID, {
+            endedSince: ENDED_SINCE,
+            page: 1,
+            pageSize: 25,
+            q,
+          });
 
           // Then
           expect(result.total).toBe(2);
@@ -1347,7 +1391,7 @@ describe('createEbayGateway', () => {
 
         // When
         const error = await rejectionOf(
-          gateway.listEndedListings(ACCOUNT_ID, { page: 1, pageSize: 25 }),
+          gateway.listEndedListings(ACCOUNT_ID, { endedSince: ENDED_SINCE, page: 1, pageSize: 25 }),
         );
 
         // Then
