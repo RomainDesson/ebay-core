@@ -18,7 +18,12 @@ const INVALID_REVISION = `Invalid body: price (a decimal string above 0 and at m
 export interface ListingServiceDependencies {
   ebay: Pick<
     EbayGateway,
-    'listActiveListings' | 'getListing' | 'reviseListing' | 'reviseVariation' | 'endListing'
+    | 'listActiveListings'
+    | 'listEndedListings'
+    | 'getListing'
+    | 'reviseListing'
+    | 'reviseVariation'
+    | 'endListing'
   >;
   idempotency: Pick<IdempotencyGuard, 'run'>;
 }
@@ -30,12 +35,16 @@ export class ListingService {
   /** NOT_FOUND for a malformed id, VALIDATION_ERROR for an invalid query; no eBay call then. */
   async listListings(accountId: string, query: unknown): Promise<Page<Listing>> {
     parseAccountId(accountId);
-    const { page, pageSize } = parseWith(
+    const { status, q, page, pageSize } = parseWith(
       listListingsQuerySchema,
       query,
-      'Invalid query: status must be "active", page an integer from 1, pageSize an integer from 1 to 100',
+      'Invalid query: status must be "active" or "ended", q a text of 1 to 80 characters, page an integer from 1, pageSize an integer from 1 to 100',
     );
-    const { items, total } = await this.deps.ebay.listActiveListings(accountId, { page, pageSize });
+    const listingQuery = { page, pageSize, ...(q === undefined ? {} : { q }) };
+    const { items, total } =
+      status === 'ended'
+        ? await this.deps.ebay.listEndedListings(accountId, listingQuery)
+        : await this.deps.ebay.listActiveListings(accountId, listingQuery);
     return { items, page, pageSize, total };
   }
 

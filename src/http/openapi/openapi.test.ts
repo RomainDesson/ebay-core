@@ -152,7 +152,7 @@ describe('OpenAPI document', () => {
 
       // Then
       expect(doc.openapi).toBe('3.1.0');
-      expect(get(info, 'version')).toBe('1.4.0');
+      expect(get(info, 'version')).toBe('1.5.0');
       expect(typeof get(info, 'title')).toBe('string');
       expect((get(info, 'title') as string).length).toBeGreaterThan(0);
     });
@@ -462,7 +462,25 @@ describe('OpenAPI document', () => {
 
     it('should filter the listings by status', () => {
       // Given / When / Then
-      expect(get(parameter(LISTINGS, 'status'), 'schema', 'enum')).toEqual(['active']);
+      expect(get(parameter(LISTINGS, 'status'), 'schema', 'enum')).toEqual(['active', 'ended']);
+    });
+
+    it('should search the listings with an optional q of 1 to 80 characters', () => {
+      // Given
+      const q = parameter(LISTINGS, 'q');
+
+      // When / Then
+      expect(q.in).toBe('query');
+      expect(q.required).not.toBe(true);
+      expect(get(q, 'schema')).toMatchObject({ type: 'string', minLength: 1, maxLength: 80 });
+    });
+
+    it('should list LISTING_SEARCH_TOO_LARGE under 422 on the listings search', () => {
+      // Given
+      const [, response] = responsesOf(find(LISTINGS)).find(([status]) => status === '422') ?? [];
+
+      // When / Then
+      expect(get(response, 'x-error-codes')).toContain('LISTING_SEARCH_TOO_LARGE');
     });
 
     it('should filter the orders by status and date', () => {

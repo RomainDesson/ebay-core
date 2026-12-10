@@ -21,14 +21,22 @@ const LISTING: Listing = {
   hasVariations: false,
 };
 
+const ENDED_LISTING: Listing = { ...LISTING, status: 'ENDED' };
+
 const setup = () => {
   const ebay: jest.Mocked<
     Pick<
       EbayGateway,
-      'listActiveListings' | 'getListing' | 'reviseListing' | 'reviseVariation' | 'endListing'
+      | 'listActiveListings'
+      | 'listEndedListings'
+      | 'getListing'
+      | 'reviseListing'
+      | 'reviseVariation'
+      | 'endListing'
     >
   > = {
     listActiveListings: jest.fn().mockResolvedValue({ items: [LISTING], total: 1 }),
+    listEndedListings: jest.fn().mockResolvedValue({ items: [ENDED_LISTING], total: 1 }),
     getListing: jest.fn().mockResolvedValue(LISTING),
     reviseListing: jest.fn().mockResolvedValue(LISTING),
     reviseVariation: jest.fn().mockResolvedValue(LISTING),
@@ -48,6 +56,88 @@ const rejectionOf = async (promise: Promise<unknown>): Promise<AppError> => {
 
 describe('ListingService', () => {
   describe('listListings', () => {
+    describe('search', () => {
+      it('should pass the trimmed q to the active listings', async () => {
+        // Given
+        const { ebay, service } = setup();
+
+        // When
+        await service.listListings(ACCOUNT_ID, { q: '  lamp  ' });
+
+        // Then
+        expect(ebay.listActiveListings).toHaveBeenCalledWith(ACCOUNT_ID, {
+          page: 1,
+          pageSize: 25,
+          q: 'lamp',
+        });
+      });
+
+      it('should read the ended listings with the page, the page size and q', async () => {
+        // Given
+        const { ebay, service } = setup();
+
+        // When
+        const page = await service.listListings(ACCOUNT_ID, {
+          status: 'ended',
+          q: 'lamp',
+          page: '2',
+          pageSize: '10',
+        });
+
+        // Then
+        expect(ebay.listEndedListings).toHaveBeenCalledWith(ACCOUNT_ID, {
+          page: 2,
+          pageSize: 10,
+          q: 'lamp',
+        });
+        expect(ebay.listActiveListings).not.toHaveBeenCalled();
+        expect(page).toEqual({ items: [ENDED_LISTING], page: 2, pageSize: 10, total: 1 });
+      });
+
+      it('should not send q to the ended listings when there is none', async () => {
+        // Given
+        const { ebay, service } = setup();
+
+        // When
+        await service.listListings(ACCOUNT_ID, { status: 'ended' });
+
+        // Then
+        expect(ebay.listEndedListings).toHaveBeenCalledWith(ACCOUNT_ID, {
+          page: 1,
+          pageSize: 25,
+        });
+      });
+
+      it.each([
+        ['an unknown status', { status: 'draft' }],
+        ['a blank q', { q: '   ' }],
+        ['an empty q', { q: '' }],
+        ['a q of 81 characters', { q: 'a'.repeat(81) }],
+      ])('should reject %s with VALIDATION_ERROR, without calling eBay', async (_label, query) => {
+        // Given
+        const { ebay, service } = setup();
+
+        // When
+        const error = await rejectionOf(service.listListings(ACCOUNT_ID, query));
+
+        // Then
+        expect(error.code).toBe('VALIDATION_ERROR');
+        expect(ebay.listActiveListings).not.toHaveBeenCalled();
+        expect(ebay.listEndedListings).not.toHaveBeenCalled();
+      });
+
+      it('should accept a q of 80 characters', async () => {
+        // Given
+        const { ebay, service } = setup();
+
+        // When
+        await service.listListings(ACCOUNT_ID, { q: 'a'.repeat(80) });
+
+        // Then
+        expect(ebay.listActiveListings).toHaveBeenCalledTimes(1);
+      });
+    });
+
     it('should read numeric strings (query string) and numbers (MCP)', async () => {
       // Given
       const { ebay, service } = setup();

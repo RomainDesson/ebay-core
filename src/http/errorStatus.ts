@@ -15,6 +15,8 @@ export const HTTP_STATUS_BY_CODE: Record<ErrorCode, number> = {
   EBAY_REQUEST_REJECTED: 422,
   LISTING_ENDED: 409,
   LISTING_HAS_VARIATIONS: 409,
+  // The search itself is too broad for the gateway's bound, not a resource state.
+  LISTING_SEARCH_TOO_LARGE: 422,
   ORDER_NOT_SHIPPABLE: 409,
   // Same key, other request: the request itself is wrong, not the resource state (IETF draft).
   IDEMPOTENCY_KEY_REUSED: 422,
