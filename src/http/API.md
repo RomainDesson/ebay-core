@@ -172,7 +172,7 @@ Les écritures sont :
 | `PATCH /accounts/:id`                                  | Oui (renommage)                                                                                                                         |
 | `DELETE /accounts/:id`                                 | Oui en pratique : le second appel répond `404`, à traiter comme un succès                                                               |
 
-Après une erreur sur une écriture, le client suit cette règle :
+Après une erreur sur une écriture, le client suit cette règle. Une erreur survenue **après** une écriture acceptée par eBay (à la relecture de la réponse) sort toujours en `502 EBAY_API_ERROR` : un code de refus ci-dessous signifie donc bien que rien n'a été écrit.
 
 | Code reçu                                                                                                       | L'écriture a-t-elle eu lieu ?                      | Que faire                                                                        |
 | --------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- | -------------------------------------------------------------------------------- |
@@ -198,12 +198,12 @@ curl -s -X POST $GW/accounts/$ACCOUNT/orders/12-34567-89012/shipping -H "$AUTH" 
 
 Même clé, même route et même corps (ordre des champs indifférent) :
 
-| Issue du premier envoi                                                                                                                                   | La relance                                                                                                                                                               |
-| -------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Succès                                                                                                                                                   | N'écrit pas. Répond `200` avec la ressource **relue chez eBay**, au même format que la première réponse. Elle peut avoir changé depuis (ex. une vente)                   |
-| Encore en cours                                                                                                                                          | `409 IDEMPOTENCY_IN_PROGRESS`, sans rien écrire                                                                                                                          |
-| Refus connu : 400, 404, `LISTING_ENDED`, `LISTING_HAS_VARIATIONS`, `ORDER_NOT_SHIPPABLE`, `EBAY_AUTH_REQUIRED`, `EBAY_REQUEST_REJECTED`, `EBAY_CONFLICT` | La clé est libérée : la relance est traitée comme un premier envoi. Exception : si eBay avait déjà accepté l'écriture (erreur à la relecture), la clé reste « en cours » |
-| Statut inconnu : `EBAY_AUTH_EXPIRED`, `EBAY_RATE_LIMIT`, `EBAY_API_ERROR`, `INTERNAL_ERROR`, timeout                                                     | La clé reste « en cours » jusqu'à son expiration : `409 IDEMPOTENCY_IN_PROGRESS` pendant 24 h                                                                            |
+| Issue du premier envoi                                                                                                                                   | La relance                                                                                                                                                                                      |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Succès                                                                                                                                                   | N'écrit pas. Répond `200` avec la ressource **relue chez eBay**, au même format que la première réponse. Elle peut avoir changé depuis (ex. une vente)                                          |
+| Encore en cours                                                                                                                                          | `409 IDEMPOTENCY_IN_PROGRESS`, sans rien écrire                                                                                                                                                 |
+| Refus connu : 400, 404, `LISTING_ENDED`, `LISTING_HAS_VARIATIONS`, `ORDER_NOT_SHIPPABLE`, `EBAY_AUTH_REQUIRED`, `EBAY_REQUEST_REJECTED`, `EBAY_CONFLICT` | La clé est libérée : la relance est traitée comme un premier envoi. Ces codes ne sortent qu'avant l'écriture : une erreur après une écriture acceptée sort en `EBAY_API_ERROR` (ligne suivante) |
+| Statut inconnu : `EBAY_AUTH_EXPIRED`, `EBAY_RATE_LIMIT`, `EBAY_API_ERROR`, `INTERNAL_ERROR`, timeout                                                     | La clé reste « en cours » jusqu'à son expiration : `409 IDEMPOTENCY_IN_PROGRESS` pendant 24 h                                                                                                   |
 
 Même clé avec une autre route ou un autre corps : `422 IDEMPOTENCY_KEY_REUSED`, sans rien écrire.
 
@@ -211,7 +211,7 @@ Même clé avec une autre route ou un autre corps : `422 IDEMPOTENCY_KEY_REUSED`
 
 #### Relire avant de relancer
 
-Une écriture se fait en trois temps : lecture de contrôle, écriture eBay, relecture pour la réponse. **Si la relecture finale échoue, le client reçoit une erreur alors que l'écriture a été appliquée.** Le client ne doit donc jamais conclure d'une erreur 5xx que l'écriture a échoué :
+Une écriture se fait en trois temps : lecture de contrôle, écriture eBay, relecture pour la réponse. **Si la relecture finale échoue, le client reçoit `502 EBAY_API_ERROR` alors que l'écriture a été appliquée**, quelle que soit la cause de l'échec. Le client ne doit donc jamais conclure d'une erreur 5xx que l'écriture a échoué :
 
 1. Relire la ressource : `GET /accounts/:id/listings/:itemId` ou `GET /accounts/:id/orders/:orderId`.
 2. Comparer avec ce qui était demandé : prix et quantité, `status: "ENDED"`, ou commande `SHIPPED`.
