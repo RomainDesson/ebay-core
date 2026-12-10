@@ -46,6 +46,13 @@ Contrôle automatique : le job CI `contract` ([.github/workflows/ci.yml](.github
 
 Ce que l'outil ne voit pas (sens d'un champ, nouvelle règle métier sur une même forme) reste à juger en revue.
 
+## 1.5.1
+
+Corrections, sans changement de forme.
+
+- `GET /accounts/{id}/listings?status=ended` : les descriptions HTML renvoyées par eBay ne font plus échouer la lecture (`500 INTERNAL_ERROR`). Une réponse eBay illisible donne désormais `502 EBAY_API_ERROR`, sur toutes les routes d'annonces.
+- `GET /accounts/{id}/listings` (liste et recherche) : une annonce simple sans quantité totale chez eBay est lue avec sa quantité disponible, au lieu de faire échouer toute la page en `502 EBAY_API_ERROR`. Les autres anomalies de quantité donnent toujours `502 EBAY_API_ERROR`, avec le n° de l'annonce dans le message.
+
 ## 1.5.0
 
 Ajout non cassant.

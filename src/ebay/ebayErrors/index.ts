@@ -23,6 +23,10 @@ const isLibError = (error: unknown): error is LibError =>
 
 const metaOf = (error: LibError): LibErrorMeta => (error.meta ?? {}) as LibErrorMeta;
 
+/** An error raised by the eBay call itself (axios or ebay-api), as opposed to any other error. */
+export const isEbayCallError = (error: unknown): boolean =>
+  axios.isAxiosError(error) || isLibError(error);
+
 /** HTTP status of a failed eBay call (axios or ebay-api error), if eBay answered. */
 export function ebayStatusOf(error: unknown): number | undefined {
   if (axios.isAxiosError(error)) return error.response?.status;
