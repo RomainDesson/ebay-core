@@ -397,6 +397,47 @@ describe('parseConfig', () => {
       },
     );
 
+    it('should expose a valid rateLimitMax on its entry', () => {
+      // Given / When
+      const config = parseConfig(envWith([entry({ rateLimitMax: 600 })]));
+
+      // Then
+      expect(config.http.scopedApiKeys).toEqual([
+        {
+          name: 'facturbay',
+          sha256: HASH,
+          scopes: ['read', 'accounts:connect'],
+          rateLimitMax: 600,
+        },
+      ]);
+    });
+
+    it('should not add a rateLimitMax key to an entry that has none', () => {
+      // Given / When
+      const config = parseConfig(envWith([entry()]));
+
+      // Then
+      expect(config.http.scopedApiKeys[0]).not.toHaveProperty('rateLimitMax');
+    });
+
+    it.each([
+      ['zero', 0],
+      ['negative', -5],
+      ['non-integer', 1.5],
+      ['a string', '600'],
+    ])('should refuse a rateLimitMax that is %s without echoing the value', (_label, value) => {
+      // Given / When
+      const error = captureConfigError(envWith([entry({ rateLimitMax: value })]));
+
+      // Then
+      expect(error.issues.length).toBeGreaterThan(0);
+      for (const issue of error.issues) {
+        expect(issue.startsWith('GATEWAY_SCOPED_KEYS:')).toBe(true);
+      }
+      expect(error.message).not.toContain(HASH);
+      expect(error.message).not.toContain(String(value));
+    });
+
     it('should refuse a sha256 equal to the fingerprint of GATEWAY_API_KEY', () => {
       // Given
       const value = [entry({ sha256: sha(GATEWAY_API_KEY) })];
