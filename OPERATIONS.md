@@ -9,7 +9,7 @@ Ne lancer **qu'une instance** de l'application par environnement eBay (pas de r�
 - les compteurs de limite de débit sont en mémoire, par processus : N instances = N fois la limite ;
 - le verrou de refresh des tokens est en mémoire : deux instances pourraient rafraîchir le même compte en même temps, et eBay invalide l'ancien refresh token → compte `NEEDS_REAUTH`.
 
-La clé de la gateway étant unique, sa limite (`RATE_LIMIT_MAX`) est partagée par tous les clients qui l'utilisent. Un redéploiement coupe l'instance quelques secondes : les compteurs repartent de zéro, rien n'est perdu côté données.
+Chaque clé a son propre compteur : sa limite (`RATE_LIMIT_MAX`) est partagée par tous les clients qui utilisent cette clé. Une clé à périmètres peut avoir une limite à elle (`rateLimitMax` dans son objet de `GATEWAY_SCOPED_KEYS`, requêtes par fenêtre `RATE_LIMIT_WINDOW_MS`) ; la clé principale et la clé en lecture seule gardent `RATE_LIMIT_MAX`. Un redéploiement coupe l'instance quelques secondes : les compteurs repartent de zéro, rien n'est perdu côté données.
 
 ## Stockage des tokens
 
@@ -60,7 +60,7 @@ Rotation suite à une fuite : changer d'abord la clé qui a fuité (`GATEWAY_API
 
 ## Variables obligatoires
 
-`EBAY_SANDBOX`, `EBAY_APP_ID`, `EBAY_CERT_ID`, `EBAY_DEV_ID`, `EBAY_RUNAME`, `GATEWAY_API_KEY` (32 caractères minimum), `DATABASE_URL`, `TOKEN_ENCRYPTION_KEY` (32 octets en base64), `OAUTH_STATE_SECRET` (32 caractères minimum). Une variable manquante ou invalide arrête le démarrage avec la liste des problèmes. Optionnelles : `PORT`, `EBAY_MARKETPLACE_ID`, `TRUST_PROXY`, `LOG_LEVEL`, `RATE_LIMIT_*`, `CORS_ORIGINS`, `GATEWAY_READONLY_API_KEY` (clé en lecture seule : 32 caractères minimum, différente de `GATEWAY_API_KEY`, n'ouvre que `GET` et `HEAD` ; générer avec `openssl rand -base64 32`), `GATEWAY_SCOPED_KEYS` (clés à périmètres : tableau JSON de `{ name, sha256, scopes }`, empreinte seulement), `OAUTH_RETURN_URLS` (URL de retour du callback OAuth autorisées, https, séparées par des virgules).
+`EBAY_SANDBOX`, `EBAY_APP_ID`, `EBAY_CERT_ID`, `EBAY_DEV_ID`, `EBAY_RUNAME`, `GATEWAY_API_KEY` (32 caractères minimum), `DATABASE_URL`, `TOKEN_ENCRYPTION_KEY` (32 octets en base64), `OAUTH_STATE_SECRET` (32 caractères minimum). Une variable manquante ou invalide arrête le démarrage avec la liste des problèmes. Optionnelles : `PORT`, `EBAY_MARKETPLACE_ID`, `TRUST_PROXY`, `LOG_LEVEL`, `RATE_LIMIT_*`, `CORS_ORIGINS`, `GATEWAY_READONLY_API_KEY` (clé en lecture seule : 32 caractères minimum, différente de `GATEWAY_API_KEY`, n'ouvre que `GET` et `HEAD` ; générer avec `openssl rand -base64 32`), `GATEWAY_SCOPED_KEYS` (clés à périmètres : tableau JSON de `{ name, sha256, scopes, rateLimitMax? }`, empreinte seulement ; `rateLimitMax`, entier > 0, remplace `RATE_LIMIT_MAX` pour cette clé), `OAUTH_RETURN_URLS` (URL de retour du callback OAuth autorisées, https, séparées par des virgules).
 
 ## Healthcheck
 
@@ -471,7 +471,7 @@ But : l'app de facturation connecte elle-même des comptes eBay (bouton « Conne
    GATEWAY_SCOPED_KEYS=[{"name":"facturbay","sha256":"<empreinte de l'étape 1>","scopes":["read","accounts:connect"]}]
    OAUTH_RETURN_URLS=https://<domaine de l'app de facturation>/<chemin de retour>
    ```
-   `name` : minuscules, chiffres et `-`. Plusieurs clés : plusieurs objets dans le tableau, noms et empreintes différents. Plusieurs URL de retour : séparées par des virgules, `https://` seulement, sans `#`. Le client doit envoyer l'URL **à l'identique** (même chemin, même `/` final). Une erreur de format arrête le démarrage avec la variable en cause (jamais sa valeur).
+   `name` : minuscules, chiffres et `-`. Limite propre à la clé (facultatif) : ajouter `"rateLimitMax":<entier > 0>` dans son objet (requêtes par fenêtre `RATE_LIMIT_WINDOW_MS`, sinon `RATE_LIMIT_MAX`). Plusieurs clés : plusieurs objets dans le tableau, noms et empreintes différents. Plusieurs URL de retour : séparées par des virgules, `https://` seulement, sans `#`. Le client doit envoyer l'URL **à l'identique** (même chemin, même `/` final). Une erreur de format arrête le démarrage avec la variable en cause (jamais sa valeur).
 3. **Recréer l'instance** (un conteneur ne relit son fichier d'environnement qu'à sa création ; la version reste celle de `.env`) :
    ```bash
    cd /opt/ebay-core
