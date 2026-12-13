@@ -1,4 +1,4 @@
-import type { Listing, ListingDetails, Order, OrderDetails, SellerIdentity } from '../../contract';
+import type { ListingDetails, Order, OrderDetails, SellerIdentity } from '../../contract';
 import { AppError } from '../../errors';
 import { type EbayApiClient, type EbayUser, fetchEbayUser, invalidResponse } from '../ebayApi';
 import type { EbayClientFactory } from '../ebayClient';
@@ -41,12 +41,12 @@ export interface EbayGateway {
   listActiveListings(
     accountId: string,
     query: ListingQuery,
-  ): Promise<{ items: Listing[]; total: number }>;
+  ): Promise<{ items: ListingDetails[]; total: number }>;
   /** Listings ended since `endedSince`, sold or not; same `q` search as the active ones. */
   listEndedListings(
     accountId: string,
     query: EndedListingQuery,
-  ): Promise<{ items: Listing[]; total: number }>;
+  ): Promise<{ items: ListingDetails[]; total: number }>;
   /** A listing of the account's seller, with its variations; NOT_FOUND when unknown or another seller's. */
   getListing(accountId: string, itemId: string): Promise<ListingDetails>;
   /**

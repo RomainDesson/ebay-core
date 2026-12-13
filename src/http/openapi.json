@@ -2795,7 +2795,7 @@
                             "type": "string"
                           },
                           "sku": {
-                            "description": "The listing's own SKU; null without one (variation SKUs are in the detail)",
+                            "description": "The listing's own SKU; null without one (variation SKUs are in variations)",
                             "type": [
                               "string",
                               "null"
@@ -2848,6 +2848,63 @@
                           "hasVariations": {
                             "type": "boolean",
                             "description": "Multi-variation listing: lowest variation price, quantities summed"
+                          },
+                          "variations": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "sku": {
+                                  "description": "null when the variation has no SKU: it cannot be changed",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "attributes": {
+                                  "type": "object",
+                                  "propertyNames": {
+                                    "type": "string"
+                                  },
+                                  "additionalProperties": {
+                                    "type": "string"
+                                  },
+                                  "description": "Variation specifics, e.g. { \"Size\": \"M\" }"
+                                },
+                                "price": {
+                                  "type": "object",
+                                  "properties": {
+                                    "amount": {
+                                      "type": "string",
+                                      "pattern": "^\\d+\\.\\d{2}$"
+                                    },
+                                    "currency": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "amount",
+                                    "currency"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "quantityAvailable": {
+                                  "type": "integer",
+                                  "minimum": 0
+                                },
+                                "quantitySold": {
+                                  "type": "integer"
+                                }
+                              },
+                              "required": [
+                                "sku",
+                                "attributes",
+                                "price",
+                                "quantityAvailable",
+                                "quantitySold"
+                              ],
+                              "additionalProperties": false
+                            }
                           }
                         },
                         "required": [
@@ -2860,7 +2917,8 @@
                           "url",
                           "imageUrl",
                           "status",
-                          "hasVariations"
+                          "hasVariations",
+                          "variations"
                         ],
                         "additionalProperties": false
                       }
@@ -3311,7 +3369,7 @@
                       "type": "string"
                     },
                     "sku": {
-                      "description": "The listing's own SKU; null without one (variation SKUs are in the detail)",
+                      "description": "The listing's own SKU; null without one (variation SKUs are in variations)",
                       "type": [
                         "string",
                         "null"
@@ -3855,7 +3913,7 @@
                       "type": "string"
                     },
                     "sku": {
-                      "description": "The listing's own SKU; null without one (variation SKUs are in the detail)",
+                      "description": "The listing's own SKU; null without one (variation SKUs are in variations)",
                       "type": [
                         "string",
                         "null"
@@ -4551,7 +4609,7 @@
                       "type": "string"
                     },
                     "sku": {
-                      "description": "The listing's own SKU; null without one (variation SKUs are in the detail)",
+                      "description": "The listing's own SKU; null without one (variation SKUs are in variations)",
                       "type": [
                         "string",
                         "null"
@@ -5219,7 +5277,7 @@
                       "type": "string"
                     },
                     "sku": {
-                      "description": "The listing's own SKU; null without one (variation SKUs are in the detail)",
+                      "description": "The listing's own SKU; null without one (variation SKUs are in variations)",
                       "type": [
                         "string",
                         "null"

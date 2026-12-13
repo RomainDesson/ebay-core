@@ -538,7 +538,7 @@ Annonces à prix fixe seulement (pas d'enchères). Format d'une annonce :
 | `imageUrl`          | chaîne ou `null`       | Photo principale, `null` sans photo                                                                                                                             |
 | `status`            | `ACTIVE` ou `ENDED`    | Statut                                                                                                                                                          |
 | `hasVariations`     | booléen                | Annonce à variations (taille, couleur…)                                                                                                                         |
-| `variations`        | tableau                | **Détail seulement** (et réponses d'écriture). `[]` pour une annonce simple                                                                                     |
+| `variations`        | tableau                | Variations de l'annonce, dans la liste (API 1.9.0) comme dans le détail et les réponses d'écriture. `[]` pour une annonce simple                                |
 
 Format d'une variation : `sku` (`null` si le vendeur n'en a pas mis : la variation n'est alors pas modifiable), `attributes` (ex. `{ "Taille": "M", "Couleur": "Bleu" }`), `price`, `quantityAvailable`, `quantitySold`.
 
@@ -584,7 +584,16 @@ curl -s "$GW/accounts/$ACCOUNT/listings?status=ended&q=TSHIRT-M-BLEU" -H "$AUTH"
       "url": "https://www.ebay.fr/itm/123456789012",
       "imageUrl": "https://i.ebayimg.com/images/g/exemple/s-l1600.jpg",
       "status": "ACTIVE",
-      "hasVariations": true
+      "hasVariations": true,
+      "variations": [
+        {
+          "sku": "TSHIRT-M-BLEU",
+          "attributes": { "Taille": "M", "Couleur": "Bleu" },
+          "price": { "amount": "19.90", "currency": "EUR" },
+          "quantityAvailable": 7,
+          "quantitySold": 3
+        }
+      ]
     }
   ],
   "page": 1,

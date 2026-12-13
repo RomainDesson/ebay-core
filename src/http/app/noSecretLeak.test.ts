@@ -283,11 +283,14 @@ const EBAY_ORDER_DETAIL = {
   ],
 };
 
-const getAnswer = (url: string) =>
+/** getOrders answer read with include=details: the mapped fields are clean, the markers sit in the unmapped ones. */
+const EBAY_ORDERS_FOR_DETAILS = { ...EBAY_ORDERS, orders: [EBAY_ORDER_DETAIL] };
+
+const getAnswer = (url: string, ordersAnswer: typeof EBAY_ORDERS) =>
   url.includes('/sell/fulfillment/v1/order/')
     ? EBAY_ORDER_DETAIL
     : url.includes('/sell/fulfillment/')
-      ? EBAY_ORDERS
+      ? ordersAnswer
       : {
           userId: 'ebay-user-1',
           username: 'seller',
@@ -296,7 +299,7 @@ const getAnswer = (url: string) =>
           email: ACCESS_TOKEN,
         };
 
-const makeEbayRequest = (failure: Failure) => {
+const makeEbayRequest = (failure: Failure, ordersAnswer: typeof EBAY_ORDERS) => {
   const fail = () =>
     Promise.reject(failure === 'raw-error' ? rawErrorWithSecrets() : axiosErrorWithSecrets());
   const answer = (data: unknown) =>
@@ -305,7 +308,11 @@ const makeEbayRequest = (failure: Failure) => {
     instance: {},
     get:
       failure === 'none'
-        ? jest.fn().mockImplementation((url: string) => Promise.resolve({ data: getAnswer(url) }))
+        ? jest
+            .fn()
+            .mockImplementation((url: string) =>
+              Promise.resolve({ data: getAnswer(url, ordersAnswer) }),
+            )
         : answer(null),
     post: failure === 'none' ? jest.fn().mockImplementation(tradingAnswer) : answer(null),
     postForm: answer({
@@ -320,7 +327,7 @@ const makeEbayRequest = (failure: Failure) => {
 };
 
 /** Real AccountService + real eBay layer, mounted in the real app, on fake stores. */
-const makeStack = (failure: Failure = 'none') => {
+const makeStack = (failure: Failure = 'none', ordersAnswer: typeof EBAY_ORDERS = EBAY_ORDERS) => {
   const storeFailure = () =>
     failure === 'app-error'
       ? new AppError('EBAY_API_ERROR', 'eBay request failed', { cause: rawErrorWithSecrets() })
@@ -345,7 +352,7 @@ const makeStack = (failure: Failure = 'none') => {
     get: answer(STORED_TOKENS),
     replace: answer(true),
   };
-  const ebayRequest = makeEbayRequest(failure);
+  const ebayRequest = makeEbayRequest(failure, ordersAnswer);
   const ebay = createEbayGateway({
     clients: createEbayClientFactory({
       config: EBAY_CONFIG,
@@ -591,6 +598,23 @@ describe('no secret in any response of any route', () => {
     expect(res.status).toBe(200);
     expect(res.body.shipTo.fullName).toBe('Marie Martin');
     expect(res.body.buyer.email).toBe('jean.dupont@example.com');
+    assertNoLeak(res);
+  });
+
+  it('should answer GET /accounts/:id/orders?include=details with real 200 details and no marker', async () => {
+    // Given
+    const { app } = makeStack('none', EBAY_ORDERS_FOR_DETAILS);
+
+    // When
+    const res = await request(app)
+      .get(`/accounts/${UUID}/orders?include=details`)
+      .set('Authorization', `Bearer ${API_KEY}`);
+
+    // Then
+    expect(res.status).toBe(200);
+    expect(res.body.items).toHaveLength(1);
+    expect(res.body.items[0].shipTo.fullName).toBe('Marie Martin');
+    expect(res.body.items[0].buyer.email).toBe('jean.dupont@example.com');
     assertNoLeak(res);
   });
 

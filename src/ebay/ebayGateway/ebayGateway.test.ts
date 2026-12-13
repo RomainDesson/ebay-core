@@ -809,6 +809,15 @@ describe('createEbayGateway', () => {
       // Then
       expect(result.items.map((listing) => listing.id)).toEqual(['1']);
       expect(result.items[0].hasVariations).toBe(true);
+      expect(result.items[0].variations).toEqual([
+        {
+          sku: 'TS-0',
+          attributes: {},
+          price: { amount: '9.00', currency: 'EUR' },
+          quantityAvailable: 2,
+          quantitySold: 0,
+        },
+      ]);
     });
 
     it('should paginate the matches itself, in eBay order, and count them all in total', async () => {
@@ -1013,6 +1022,7 @@ describe('createEbayGateway', () => {
             status: 'ENDED',
             hasVariations: false,
             sku: null,
+            variations: [],
           },
         ]);
       });
@@ -1053,6 +1063,22 @@ describe('createEbayGateway', () => {
           price: { amount: '7.50', currency: 'EUR' },
           quantityAvailable: 3,
           quantitySold: 4,
+          variations: [
+            {
+              sku: 'A',
+              attributes: {},
+              price: { amount: '9.00', currency: 'EUR' },
+              quantityAvailable: 3,
+              quantitySold: 1,
+            },
+            {
+              sku: 'B',
+              attributes: {},
+              price: { amount: '7.50', currency: 'EUR' },
+              quantityAvailable: 0,
+              quantitySold: 3,
+            },
+          ],
         });
       });
 
@@ -1189,6 +1215,10 @@ describe('createEbayGateway', () => {
 
         // Then
         expect(result.items.map((listing) => listing.id)).toEqual(['1', '2']);
+        expect(result.items.map((listing) => listing.variations.map((v) => v.sku))).toEqual([
+          [],
+          ['AB-12'],
+        ]);
       });
 
       it('should paginate the matches itself and count them all in total', async () => {

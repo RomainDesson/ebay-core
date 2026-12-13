@@ -755,14 +755,16 @@ describe('OpenAPI document', () => {
       }
     });
 
-    it('should expose the variations on the listing detail only', () => {
+    it('should expose the same required variations on the listing list items and the detail', () => {
       // Given
       const detail = okSchema('GET /accounts/{id}/listings/{itemId}');
       const listItem = get(props(okSchema(LISTINGS)).items, 'items');
 
       // When / Then
       expect(props(detail)).toHaveProperty('variations');
-      expect(props(listItem)).not.toHaveProperty('variations');
+      expect(props(listItem)).toHaveProperty('variations');
+      expect(get(listItem, 'required')).toContain('variations');
+      expect(props(listItem).variations).toEqual(props(detail).variations);
     });
 
     it.each(['GET /accounts', LISTINGS, ORDERS])('should wrap %s in a page', (label) => {
