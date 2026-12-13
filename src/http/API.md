@@ -526,18 +526,19 @@ curl -s $GW/accounts/$ACCOUNT/me -H "$AUTH"
 
 Annonces à prix fixe seulement (pas d'enchères). Format d'une annonce :
 
-| Champ               | Type                   | Sens                                                                        |
-| ------------------- | ---------------------- | --------------------------------------------------------------------------- |
-| `id`                | chaîne de chiffres     | N° d'annonce eBay                                                           |
-| `title`             | chaîne                 | Titre                                                                       |
-| `price`             | `{ amount, currency }` | Prix. Annonce à variations : prix de la variation la moins chère            |
-| `quantityAvailable` | entier ≥ 0             | Quantité encore en vente (ventes déduites). Variations : somme              |
-| `quantitySold`      | entier ≥ 0             | Quantité déjà vendue. Variations : somme                                    |
-| `url`               | chaîne                 | Page de l'annonce sur le site du compte                                     |
-| `imageUrl`          | chaîne ou `null`       | Photo principale, `null` sans photo                                         |
-| `status`            | `ACTIVE` ou `ENDED`    | Statut                                                                      |
-| `hasVariations`     | booléen                | Annonce à variations (taille, couleur…)                                     |
-| `variations`        | tableau                | **Détail seulement** (et réponses d'écriture). `[]` pour une annonce simple |
+| Champ               | Type                   | Sens                                                                                                                                                            |
+| ------------------- | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`                | chaîne de chiffres     | N° d'annonce eBay                                                                                                                                               |
+| `title`             | chaîne                 | Titre                                                                                                                                                           |
+| `sku`               | chaîne ou `null`       | SKU (« Libellé personnalisé ») de l'annonce, `null` sans SKU (API 1.8.0). Variations : celui de l'annonce elle-même, ceux des variations sont dans `variations` |
+| `price`             | `{ amount, currency }` | Prix. Annonce à variations : prix de la variation la moins chère                                                                                                |
+| `quantityAvailable` | entier ≥ 0             | Quantité encore en vente (ventes déduites). Variations : somme                                                                                                  |
+| `quantitySold`      | entier ≥ 0             | Quantité déjà vendue. Variations : somme                                                                                                                        |
+| `url`               | chaîne                 | Page de l'annonce sur le site du compte                                                                                                                         |
+| `imageUrl`          | chaîne ou `null`       | Photo principale, `null` sans photo                                                                                                                             |
+| `status`            | `ACTIVE` ou `ENDED`    | Statut                                                                                                                                                          |
+| `hasVariations`     | booléen                | Annonce à variations (taille, couleur…)                                                                                                                         |
+| `variations`        | tableau                | **Détail seulement** (et réponses d'écriture). `[]` pour une annonce simple                                                                                     |
 
 Format d'une variation : `sku` (`null` si le vendeur n'en a pas mis : la variation n'est alors pas modifiable), `attributes` (ex. `{ "Taille": "M", "Couleur": "Bleu" }`), `price`, `quantityAvailable`, `quantitySold`.
 
@@ -576,6 +577,7 @@ curl -s "$GW/accounts/$ACCOUNT/listings?status=ended&q=TSHIRT-M-BLEU" -H "$AUTH"
     {
       "id": "123456789012",
       "title": "T-shirt coton bio",
+      "sku": null,
       "price": { "amount": "19.90", "currency": "EUR" },
       "quantityAvailable": 7,
       "quantitySold": 3,
@@ -603,6 +605,7 @@ curl -s $GW/accounts/$ACCOUNT/listings/123456789012 -H "$AUTH"
 {
   "id": "123456789012",
   "title": "T-shirt coton bio",
+  "sku": null,
   "price": { "amount": "19.90", "currency": "EUR" },
   "quantityAvailable": 7,
   "quantitySold": 3,

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "ebay-core",
-    "version": "1.7.0",
+    "version": "1.8.0",
     "description": "Gateway for eBay seller accounts. Errors: { \"error\": { \"code\", \"message\", \"details\"? } }."
   },
   "security": [
@@ -2794,6 +2794,13 @@
                           "title": {
                             "type": "string"
                           },
+                          "sku": {
+                            "description": "The listing's own SKU; null without one (variation SKUs are in the detail)",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
                           "price": {
                             "type": "object",
                             "properties": {
@@ -2846,6 +2853,7 @@
                         "required": [
                           "id",
                           "title",
+                          "sku",
                           "price",
                           "quantityAvailable",
                           "quantitySold",
@@ -3302,6 +3310,13 @@
                     "title": {
                       "type": "string"
                     },
+                    "sku": {
+                      "description": "The listing's own SKU; null without one (variation SKUs are in the detail)",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
                     "price": {
                       "type": "object",
                       "properties": {
@@ -3411,6 +3426,7 @@
                   "required": [
                     "id",
                     "title",
+                    "sku",
                     "price",
                     "quantityAvailable",
                     "quantitySold",
@@ -3838,6 +3854,13 @@
                     "title": {
                       "type": "string"
                     },
+                    "sku": {
+                      "description": "The listing's own SKU; null without one (variation SKUs are in the detail)",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
                     "price": {
                       "type": "object",
                       "properties": {
@@ -3947,6 +3970,7 @@
                   "required": [
                     "id",
                     "title",
+                    "sku",
                     "price",
                     "quantityAvailable",
                     "quantitySold",
@@ -4526,6 +4550,13 @@
                     "title": {
                       "type": "string"
                     },
+                    "sku": {
+                      "description": "The listing's own SKU; null without one (variation SKUs are in the detail)",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
                     "price": {
                       "type": "object",
                       "properties": {
@@ -4635,6 +4666,7 @@
                   "required": [
                     "id",
                     "title",
+                    "sku",
                     "price",
                     "quantityAvailable",
                     "quantitySold",
@@ -5186,6 +5218,13 @@
                     "title": {
                       "type": "string"
                     },
+                    "sku": {
+                      "description": "The listing's own SKU; null without one (variation SKUs are in the detail)",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
                     "price": {
                       "type": "object",
                       "properties": {
@@ -5295,6 +5334,7 @@
                   "required": [
                     "id",
                     "title",
+                    "sku",
                     "price",
                     "quantityAvailable",
                     "quantitySold",

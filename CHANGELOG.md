@@ -46,6 +46,12 @@ Contrôle automatique : le job CI `contract` ([.github/workflows/ci.yml](.github
 
 Ce que l'outil ne voit pas (sens d'un champ, nouvelle règle métier sur une même forme) reste à juger en revue.
 
+## 1.8.0
+
+Ajout, non cassant.
+
+- **SKU de l'annonce** : chaque annonce a un champ `sku` (chaîne, ou `null` sans SKU), dans `GET /accounts/{id}/listings`, `GET /accounts/{id}/listings/{itemId}` et les réponses des écritures d'annonce qui relisent le détail. Annonce à variations : SKU de l'annonce elle-même s'il existe, sinon `null` ; ceux des variations restent dans `variations[].sku`. Règles : [API.md, « Annonces »](src/http/API.md#annonces).
+
 ## 1.7.0
 
 Ajouts, non cassants.
