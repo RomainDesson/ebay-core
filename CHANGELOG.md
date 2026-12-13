@@ -50,6 +50,12 @@ Ce que l'outil ne voit pas (sens d'un champ, nouvelle règle métier sur une mê
 
 - **Limite de débit par clé à périmètres** : une entrée de `GATEWAY_SCOPED_KEYS` accepte un `rateLimitMax` facultatif (entier > 0, requêtes par fenêtre `RATE_LIMIT_WINDOW_MS`). Absent : `RATE_LIMIT_MAX`, comme avant. La clé principale et la clé en lecture seule ne changent pas. La version de l'API ne monte pas : ni route, ni corps, ni réponse ne changent (toujours `429 RATE_LIMITED` au-delà de la limite). Réglage : [OPERATIONS.md](OPERATIONS.md).
 
+## 1.9.0
+
+Ajout, non cassant.
+
+- **Commandes avec détails dans la liste** : `GET /accounts/{id}/orders?include=details` rend chaque commande au format de `GET /accounts/{id}/orders/{orderId}` (acheteur, adresses, frais, dates, taxes, remboursements), en un seul appel eBay par page au lieu d'un détail par commande. `shippedAt` y vaut toujours `null` (lire le détail pour cette date). Sans `include`, la liste ne change pas. Une autre valeur de `include` → `400 VALIDATION_ERROR`. Dans le contrat, les champs du détail sont des propriétés facultatives des éléments de la liste. Règles : [API.md, « Commandes »](src/http/API.md#commandes).
+
 ## 1.8.0
 
 Ajout, non cassant.
