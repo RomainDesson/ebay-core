@@ -202,3 +202,30 @@ export const orderDetailsSchema = orderSchema.extend({
 });
 
 export type OrderDetails = z.infer<typeof orderDetailsSchema>;
+
+const WITH_DETAILS = 'Only with include=details';
+
+/**
+ * An order of the list: the Order fields, plus those of OrderDetails with include=details only
+ * (optional here, so that the list without include keeps its exact shape).
+ */
+export const orderListItemSchema = orderSchema
+  .extend({
+    buyer: buyerDetailsSchema.partial({ email: true, fullName: true, address: true }),
+    items: z.array(
+      orderDetailsItemSchema.partial({ deliveryCost: true, ebayCollectedTaxes: true }),
+    ),
+    ...orderDetailsSchema
+      .pick({
+        shipTo: true,
+        deliveryCost: true,
+        paidAt: true,
+        shippingService: true,
+        refunds: true,
+        refundedTotal: true,
+      })
+      .partial().shape,
+    // One call per order otherwise (getShippingFulfillments): the detail gives the date.
+    shippedAt: z.null().describe(`${WITH_DETAILS}; always null in the list`).optional(),
+  })
+  .describe(`Order; ${WITH_DETAILS}, the fields of the order detail too`);

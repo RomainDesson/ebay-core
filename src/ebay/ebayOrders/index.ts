@@ -25,6 +25,8 @@ export interface Shipment {
 export interface OrderQuery {
   status?: 'to_ship' | 'shipped';
   since?: string;
+  /** Each order in the detail format (OrderDetails), from the same single getOrders call. */
+  include?: 'details';
   page: number;
   pageSize: number;
 }
@@ -176,21 +178,19 @@ const toOrder = (order: EbayOrder): Order => ({
 const isSoldBy = (order: EbayOrder, username: string): boolean =>
   order.sellerId?.toLowerCase() === username.toLowerCase();
 
-/**
- * Orders of the seller named `sellerUsername` (Sell Fulfillment getOrders), one page. Without
- * `since`, eBay only returns the orders of the last 90 days.
- */
-export async function fetchOrders(
+/** One raw page of getOrders, every order checked to be the seller's. */
+const fetchOrdersPage = async (
   client: EbayApiClient,
   query: OrderQuery,
   sellerUsername: () => Promise<string>,
-): Promise<{ items: Order[]; total: number }> {
+): Promise<{ orders: EbayOrderDetails[]; total: number }> => {
   // Errors go up raw: withAccount translates them (a 401 forces one refresh and a replay).
-  const data: { orders?: EbayOrder[]; total?: number } = await client.sell.fulfillment.getOrders({
-    filter: filterOf(query),
-    limit: query.pageSize,
-    offset: (query.page - 1) * query.pageSize,
-  });
+  const data: { orders?: EbayOrderDetails[]; total?: number } =
+    await client.sell.fulfillment.getOrders({
+      filter: filterOf(query),
+      limit: query.pageSize,
+      offset: (query.page - 1) * query.pageSize,
+    });
   if (!Number.isInteger(data.total)) throw invalidResponse('orders without total');
   const orders = data.orders ?? [];
   // eBay scopes getOrders to the token's seller: another seller's order is an anomaly, and
@@ -201,7 +201,26 @@ export async function fetchOrders(
       throw invalidResponse('order of another seller');
     }
   }
-  return { items: orders.map(toOrder), total: data.total as number };
+  return { orders, total: data.total as number };
+};
+
+/**
+ * Orders of the seller named `sellerUsername` (Sell Fulfillment getOrders), one page. Without
+ * `since`, eBay only returns the orders of the last 90 days. With include=details, each order is
+ * an OrderDetails from the same call (eBay sends the same Order object as getOrder), shippedAt
+ * null: it would cost one getShippingFulfillments per order.
+ */
+export async function fetchOrders(
+  client: EbayApiClient,
+  query: OrderQuery,
+  sellerUsername: () => Promise<string>,
+): Promise<{ items: Order[] | OrderDetails[]; total: number }> {
+  const { orders, total } = await fetchOrdersPage(client, query, sellerUsername);
+  const items =
+    query.include === 'details'
+      ? orders.map((order) => toOrderDetails(order, null))
+      : orders.map(toOrder);
+  return { items, total };
 }
 
 const orderNotFound = () => new AppError('NOT_FOUND', 'Order not found');
@@ -311,6 +330,11 @@ export async function fetchOrder(
   sellerUsername: () => Promise<string>,
 ): Promise<OrderDetails> {
   const data = await readOrder(client, orderId, sellerUsername);
+  return toOrderDetails(data, await shippedAtOf(client, data, orderId));
+}
+
+/** One mapping for the detail and the list with details; `shippedAt` is read apart. */
+const toOrderDetails = (data: EbayOrderDetails, shippedAt: string | null): OrderDetails => {
   const order = toOrder(data);
   const refunds = refundsOf(data, order.total.currency);
   return {
@@ -320,13 +344,13 @@ export async function fetchOrder(
     shipTo: shipToOf(data),
     deliveryCost: optionalAmountOf(data.pricingSummary?.deliveryCost, 'delivery cost'),
     paidAt: paidAtOf(data),
-    shippedAt: await shippedAtOf(client, data, orderId),
+    shippedAt,
     shippingService:
       data.fulfillmentStartInstructions?.[0]?.shippingStep?.shippingServiceCode ?? null,
     refunds,
     refundedTotal: refundedTotalOf(refunds, order.total.currency),
   };
-}
+};
 
 /** Raw order of the seller; NOT_FOUND when unknown or another seller's. */
 const readOrder = async (
