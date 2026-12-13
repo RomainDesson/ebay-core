@@ -52,12 +52,13 @@ Une gateway peut aussi avoir une **clé en lecture seule** (`GATEWAY_READONLY_AP
 
 L'exploitant peut aussi donner à un client une **clé à périmètres** (`GATEWAY_SCOPED_KEYS`, API 1.7.0). Elle s'envoie de la même façon et n'ouvre que les routes de ses périmètres :
 
-| Périmètre          | Routes ouvertes                                 |
-| ------------------ | ----------------------------------------------- |
-| `read`             | toute route en `GET` ou `HEAD`                  |
-| `accounts:connect` | `POST /accounts` et `POST /accounts/:id/reauth` |
+| Périmètre          | Routes ouvertes                                                                                                     |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------- |
+| `read`             | toute route en `GET` ou `HEAD`                                                                                      |
+| `accounts:connect` | `POST /accounts` et `POST /accounts/:id/reauth`                                                                     |
+| `listings:write`   | `PATCH /accounts/:id/listings/:itemId` et `PATCH /accounts/:id/listings/:itemId/variations/:sku` (prix et quantité) |
 
-Exemple : une app de facturation reçoit `read` + `accounts:connect` ; elle lit et connecte des comptes, mais ne modifie ni annonce ni commande. Toute autre route répond `403 API_KEY_SCOPE_MISSING`, sans atteindre la route. `details.requiredScope` donne le périmètre qui manque, ou `null` si aucun périmètre n'ouvre cette route (clé principale seulement). Une route ajoutée plus tard est fermée aux clés à périmètres tant qu'aucun périmètre ne la déclare.
+Exemple : une app de facturation reçoit `read` + `accounts:connect` ; elle lit et connecte des comptes, mais ne modifie ni annonce ni commande. Pour modifier le prix et la quantité des annonces sans la clé principale, ajouter `listings:write` ; clore une annonce (`POST …/end`) et expédier une commande restent réservés à la clé principale. Toute autre route répond `403 API_KEY_SCOPE_MISSING`, sans atteindre la route. `details.requiredScope` donne le périmètre qui manque, ou `null` si aucun périmètre n'ouvre cette route (clé principale seulement). Une route ajoutée plus tard est fermée aux clés à périmètres tant qu'aucun périmètre ne la déclare.
 
 Seule la clé principale (`GATEWAY_API_KEY`) ouvre toutes les routes.
 
