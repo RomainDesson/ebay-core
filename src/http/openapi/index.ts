@@ -4,6 +4,7 @@ import {
   accountSummarySchema,
   listingDetailsSchema,
   orderDetailsSchema,
+  orderListItemSchema,
   orderSchema,
   pageSchema,
   sellerIdentitySchema,
@@ -29,7 +30,7 @@ import { PUBLIC_ROUTES } from '../app';
 import { HTTP_STATUS_BY_CODE } from '../errorStatus';
 
 /** Version of the REST contract (semver). */
-const API_VERSION = '1.8.0';
+const API_VERSION = '1.9.0';
 
 type Method = 'get' | 'post' | 'patch' | 'delete';
 
@@ -222,7 +223,7 @@ const ROUTES: RouteSpec[] = [
     operationId: 'listOrders',
     summary: 'One page of orders of the seller',
     query: listOrdersQuerySchema,
-    response: pageSchema(orderSchema),
+    response: pageSchema(orderListItemSchema),
     errors: ['VALIDATION_ERROR', ...EBAY_READ],
   },
   {

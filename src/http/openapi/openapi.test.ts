@@ -153,7 +153,7 @@ describe('OpenAPI document', () => {
 
       // Then
       expect(doc.openapi).toBe('3.1.0');
-      expect(get(info, 'version')).toBe('1.8.0');
+      expect(get(info, 'version')).toBe('1.9.0');
       expect(typeof get(info, 'title')).toBe('string');
       expect((get(info, 'title') as string).length).toBeGreaterThan(0);
     });
@@ -667,17 +667,68 @@ describe('OpenAPI document', () => {
   });
 
   describe('responses', () => {
-    it('should expose the shipping address on the order detail only', () => {
+    it('should require the shipping address on the order detail and leave it optional on the list items', () => {
       // Given
       const detail = okSchema('GET /accounts/{id}/orders/{orderId}');
-      const list = okSchema(ORDERS);
+      const listItem = get(props(okSchema(ORDERS)).items, 'items');
+      const optionalFields = [
+        'shipTo',
+        'deliveryCost',
+        'paidAt',
+        'shippedAt',
+        'shippingService',
+        'refunds',
+        'refundedTotal',
+      ];
 
       // When
-      const listItem = get(props(list).items, 'items');
+      const listRequired = (get(listItem, 'required') ?? []) as string[];
 
       // Then
-      expect(props(detail)).toHaveProperty('shipTo');
-      expect(props(listItem)).not.toHaveProperty('shipTo');
+      expect(get(detail, 'required')).toContain('shipTo');
+      for (const field of optionalFields) {
+        expect(props(listItem)).toHaveProperty(field);
+        expect(listRequired).not.toContain(field);
+      }
+      expect(listRequired).toEqual(
+        expect.arrayContaining([
+          'id',
+          'createdAt',
+          'status',
+          'paymentStatus',
+          'buyer',
+          'total',
+          'items',
+        ]),
+      );
+    });
+
+    it('should keep the buyer username required and the other buyer and line detail fields optional on the list items', () => {
+      // Given
+      const listItem = get(props(okSchema(ORDERS)).items, 'items');
+      const buyer = props(listItem).buyer;
+      const line = get(props(listItem).items, 'items');
+
+      // When / Then
+      expect(get(buyer, 'required')).toEqual(['username']);
+      for (const field of ['email', 'fullName', 'address']) {
+        expect(props(buyer)).toHaveProperty(field);
+      }
+      for (const field of ['deliveryCost', 'ebayCollectedTaxes']) {
+        expect(props(line)).toHaveProperty(field);
+        expect(get(line, 'required')).not.toContain(field);
+      }
+      expect(get(line, 'required')).toContain('lineTotal');
+    });
+
+    it('should document an optional include query parameter on the orders, with the single value details', () => {
+      // Given
+      const include = parameter(ORDERS, 'include');
+
+      // When / Then
+      expect(include.in).toBe('query');
+      expect(include.required).not.toBe(true);
+      expect(get(include, 'schema', 'enum')).toEqual(['details']);
     });
 
     it('should list the accounts without tokens nor scopes', () => {

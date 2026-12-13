@@ -76,8 +76,14 @@ export interface EbayGateway {
    * (NOT_FOUND); an already ended listing is returned as is, without any write.
    */
   endListing(accountId: string, itemId: string, reason: EndReason): Promise<ListingDetails>;
-  /** Orders of the account's seller, one page; EBAY_AUTH_REQUIRED without sell.fulfillment. */
-  listOrders(accountId: string, query: OrderQuery): Promise<{ items: Order[]; total: number }>;
+  /**
+   * Orders of the account's seller, one page (OrderDetails with include=details, shippedAt null);
+   * EBAY_AUTH_REQUIRED without sell.fulfillment.
+   */
+  listOrders(
+    accountId: string,
+    query: OrderQuery,
+  ): Promise<{ items: Order[] | OrderDetails[]; total: number }>;
   /** An order of the account's seller, with its shipping address; NOT_FOUND when unknown. */
   getOrder(accountId: string, orderId: string): Promise<OrderDetails>;
   /** The same order without its address: the format of shipOrder's response. */
