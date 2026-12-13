@@ -1,4 +1,4 @@
-import type { EbayGateway, Listing, ListingDetails } from '../../ebay';
+import type { EbayGateway, ListingDetails } from '../../ebay';
 import { parseAccountId, parseId, parseWith } from '../../validation';
 import type { IdempotencyGuard } from '../idempotency';
 import type { Page } from '../pagination';
@@ -34,7 +34,7 @@ export class ListingService {
   constructor(private readonly deps: ListingServiceDependencies) {}
 
   /** NOT_FOUND for a malformed id, VALIDATION_ERROR for an invalid query; no eBay call then. */
-  async listListings(accountId: string, query: unknown): Promise<Page<Listing>> {
+  async listListings(accountId: string, query: unknown): Promise<Page<ListingDetails>> {
     parseAccountId(accountId);
     const { status, q, endedSince, page, pageSize } = parseWith(
       listListingsQuerySchema,

@@ -56,13 +56,13 @@ const amountSchema = z.object({
 export type Amount = z.infer<typeof amountSchema>;
 
 /** A listing of the seller. */
-export const listingSchema = z.object({
+const listingSchema = z.object({
   id: z.string(),
   title: z.string(),
   sku: z
     .string()
     .nullable()
-    .describe("The listing's own SKU; null without one (variation SKUs are in the detail)"),
+    .describe("The listing's own SKU; null without one (variation SKUs are in variations)"),
   price: amountSchema.describe('Lowest variation price for a multi-variation listing'),
   quantityAvailable: z
     .int()
@@ -79,7 +79,7 @@ export const listingSchema = z.object({
 
 export type Listing = z.infer<typeof listingSchema>;
 
-/** One variation of a multi-variation listing (detail only). */
+/** One variation of a multi-variation listing (list and detail). */
 const listingVariationSchema = z.object({
   sku: z.string().nullable().describe('null when the variation has no SKU: it cannot be changed'),
   attributes: z
@@ -92,7 +92,7 @@ const listingVariationSchema = z.object({
 
 export type ListingVariation = z.infer<typeof listingVariationSchema>;
 
-/** A listing with its variations (empty for a single-variation listing). */
+/** A listing with its variations (empty for a single-variation listing): list and detail. */
 export const listingDetailsSchema = listingSchema.extend({
   variations: z.array(listingVariationSchema),
 });
