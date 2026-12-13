@@ -59,6 +59,10 @@ export type Amount = z.infer<typeof amountSchema>;
 export const listingSchema = z.object({
   id: z.string(),
   title: z.string(),
+  sku: z
+    .string()
+    .nullable()
+    .describe("The listing's own SKU; null without one (variation SKUs are in the detail)"),
   price: amountSchema.describe('Lowest variation price for a multi-variation listing'),
   quantityAvailable: z
     .int()

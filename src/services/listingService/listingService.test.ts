@@ -23,6 +23,7 @@ const LISTING: Listing = {
   imageUrl: null,
   status: 'ACTIVE',
   hasVariations: false,
+  sku: null,
 };
 
 const ENDED_LISTING: Listing = { ...LISTING, status: 'ENDED' };
