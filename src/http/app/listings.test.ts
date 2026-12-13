@@ -54,6 +54,7 @@ const listing = (n: number) => ({
   imageUrl: `https://i.ebayimg.com/lamp${n}.jpg`,
   status: 'ACTIVE',
   hasVariations: false,
+  sku: null,
 });
 
 const tradingResponse = (itemCount: number, total = itemCount) => {
@@ -866,6 +867,7 @@ describe('GET /accounts/:id/listings/:itemId', () => {
         imageUrl: 'https://i.ebayimg.com/lamp.jpg',
         status: 'ACTIVE',
         hasVariations: false,
+        sku: null,
         variations: [],
       });
       expect(res.body).not.toHaveProperty('quantity');
@@ -1201,6 +1203,7 @@ describe('PATCH /accounts/:id/listings/:itemId', () => {
         imageUrl: 'https://i.ebayimg.com/lamp.jpg',
         status: 'ACTIVE',
         hasVariations: false,
+        sku: null,
         variations: [],
       });
       expect(res.body).not.toHaveProperty('quantity');
@@ -1643,6 +1646,7 @@ describe('POST /accounts/:id/listings/:itemId/end', () => {
         imageUrl: 'https://i.ebayimg.com/lamp.jpg',
         status: 'ENDED',
         hasVariations: false,
+        sku: null,
         variations: [],
       });
     });

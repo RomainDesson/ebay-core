@@ -153,7 +153,7 @@ describe('OpenAPI document', () => {
 
       // Then
       expect(doc.openapi).toBe('3.1.0');
-      expect(get(info, 'version')).toBe('1.7.0');
+      expect(get(info, 'version')).toBe('1.8.0');
       expect(typeof get(info, 'title')).toBe('string');
       expect((get(info, 'title') as string).length).toBeGreaterThan(0);
     });
@@ -690,6 +690,18 @@ describe('OpenAPI document', () => {
       // Then
       expect(get(props(item).createdAt, 'format')).toBe('date-time');
       expect(fields.filter((name) => /token|scope/i.test(name))).toEqual([]);
+    });
+
+    it('should expose a nullable string sku on the listing list and detail', () => {
+      // Given
+      const detail = okSchema('GET /accounts/{id}/listings/{itemId}');
+      const listItem = get(props(okSchema(LISTINGS)).items, 'items');
+
+      // When / Then
+      for (const schema of [detail, listItem]) {
+        expect(JSON.stringify(props(schema).sku)).toContain('"string"');
+        expect(JSON.stringify(props(schema).sku)).toContain('"null"');
+      }
     });
 
     it('should expose the variations on the listing detail only', () => {

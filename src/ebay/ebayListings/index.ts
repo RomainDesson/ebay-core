@@ -209,6 +209,8 @@ const toListing = (
   return {
     id,
     title: required(item.Title, 'title'),
+    // An empty <SKU> is no SKU.
+    sku: item.SKU || null,
     ...offer,
     // Built, not eBay's ViewItemURL: the list gives the listing site's domain, not the account's.
     url: listingUrl(client.config.marketplaceId, Boolean(client.config.sandbox), id),
@@ -297,7 +299,7 @@ const ENDED_SEARCH: SearchPlan = {
 /** Title contains `q` (case-insensitive), or the SKU of the listing or one of its variations is `q`. */
 const matches = (item: TradingItem, listing: Listing, q: string): boolean =>
   listing.title.toLowerCase().includes(q.toLowerCase()) ||
-  item.SKU === q ||
+  listing.sku === q ||
   variationsOf(item).some((variation) => variation.SKU === q);
 
 /**
