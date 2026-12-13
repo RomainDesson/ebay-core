@@ -30,13 +30,14 @@ const account = (overrides: Partial<Account> = {}): Account => ({
 const OTHER_ID = '99999999-2222-4333-8444-555555555555';
 const REFRESH_EXPIRY = new Date(NOW + 86_400_000);
 
-const summaryOf = (a: Account) => ({
+const summaryOf = (a: Account, reconnectRequired = false) => ({
   id: a.id,
   label: a.label,
   ebayUserId: a.ebayUserId,
   status: a.status,
   marketplaceId: a.marketplaceId,
   createdAt: a.createdAt,
+  reconnectRequired,
 });
 
 const tokens = {
@@ -103,6 +104,67 @@ const rejectionOf = async (promise: Promise<unknown>): Promise<AppError> => {
   }
   throw new Error('expected the promise to reject');
 };
+
+describe('AccountService reconnectRequired', () => {
+  const connected = (scopes: string[]) => account({ status: 'CONNECTED', scopes });
+  const detailsOf = (a: Account): AccountDetails => ({ ...a, refreshTokenExpiresAt: null });
+
+  describe('getAccount', () => {
+    it.each([
+      ['a CONNECTED account lacks a scope', connected(['scope-a']), true],
+      ['a CONNECTED account has every scope', connected(['scope-a', 'scope-b']), false],
+      ['a CONNECTED account has extra scopes', connected(['scope-a', 'scope-b', 'x']), false],
+      [
+        'a NEEDS_REAUTH account lacks scopes',
+        account({ status: 'NEEDS_REAUTH', scopes: [] }),
+        false,
+      ],
+      ['a PENDING account lacks scopes', account({ status: 'PENDING', scopes: [] }), false],
+    ])('should be computed when %s', async (_label, stored, expected) => {
+      // Given
+      const { service, accountStore } = setup();
+      accountStore.getDetails.mockResolvedValue(detailsOf(stored));
+
+      // When
+      const result = await service.getAccount(ACCOUNT_ID);
+
+      // Then
+      expect(result.reconnectRequired).toBe(expected);
+      expect(result).not.toHaveProperty('scopes');
+    });
+  });
+
+  describe('listAccounts', () => {
+    it('should flag each account on its own scopes', async () => {
+      // Given
+      const { service, accountStore } = setup();
+      accountStore.list.mockResolvedValue([
+        connected(['scope-a']),
+        connected(['scope-a', 'scope-b']),
+      ]);
+
+      // When
+      const result = await service.listAccounts({});
+
+      // Then
+      expect(result.items.map((item) => item.reconnectRequired)).toEqual([true, false]);
+    });
+  });
+
+  describe('renameAccount', () => {
+    it('should flag a CONNECTED account that lacks a scope', async () => {
+      // Given
+      const { service, accountStore } = setup();
+      accountStore.rename.mockResolvedValue(connected(['scope-a']));
+
+      // When
+      const result = await service.renameAccount(ACCOUNT_ID, 'New');
+
+      // Then
+      expect(result.reconnectRequired).toBe(true);
+    });
+  });
+});
 
 describe('AccountService', () => {
   describe('getSellerIdentity', () => {
@@ -331,7 +393,7 @@ describe('AccountService', () => {
 
       expect(accountStore.getDetails).toHaveBeenCalledWith(ACCOUNT_ID);
       expect(result).toEqual({
-        ...summaryOf(account({ status: 'CONNECTED' })),
+        ...summaryOf(account({ status: 'CONNECTED' }), false),
         refreshTokenExpiresAt: REFRESH_EXPIRY,
       });
     });

@@ -10,8 +10,10 @@ export const INVENTORY_SCOPE = 'https://api.ebay.com/oauth/api_scope/sell.invent
 /**
  * The single list of OAuth scopes requested when connecting a seller account: listings
  * (sell.inventory), orders (sell.fulfillment) and the seller identity (commerce.identity, read by
- * the callback and GET /accounts/:id/me). A refresh asks for the scopes stored on the account:
- * adding a scope here means reconnecting each account (POST /accounts/:id/reauth).
+ * the callback and GET /accounts/:id/me), then the scopes of the upcoming domains, granted in one
+ * reconnection (#148; no route requires them yet). A refresh asks for the scopes stored on the
+ * account: adding a scope here means reconnecting each account (POST /accounts/:id/reauth), and
+ * the scope must be offered by both application keysets, or eBay rejects the authorization URL.
  */
 export const EBAY_SCOPES: readonly string[] = Object.freeze([
   'https://api.ebay.com/oauth/api_scope',
@@ -19,4 +21,15 @@ export const EBAY_SCOPES: readonly string[] = Object.freeze([
   INVENTORY_READ_SCOPE,
   'https://api.ebay.com/oauth/api_scope/commerce.identity.readonly',
   FULFILLMENT_SCOPE,
+  // Traffic report, seller standards, customer service metrics.
+  'https://api.ebay.com/oauth/api_scope/sell.analytics.readonly',
+  'https://api.ebay.com/oauth/api_scope/sell.finances',
+  'https://api.ebay.com/oauth/api_scope/commerce.message',
+  // Returns, item-not-received inquiries, cancellations: the write scope also opens the reads.
+  'https://api.ebay.com/oauth/api_scope/sell.return',
+  'https://api.ebay.com/oauth/api_scope/sell.inquiry',
+  'https://api.ebay.com/oauth/api_scope/sell.cancellation',
+  'https://api.ebay.com/oauth/api_scope/sell.payment.dispute',
+  'https://api.ebay.com/oauth/api_scope/commerce.notification.subscription',
+  'https://api.ebay.com/oauth/api_scope/commerce.feedback',
 ]);

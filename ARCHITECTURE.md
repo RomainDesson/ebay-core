@@ -144,7 +144,7 @@ sequenceDiagram
 
 - `connect` n'accepte qu'un compte `PENDING`, ou `NEEDS_REAUTH` avec le même vendeur (ou aucun connu). Le contrôle est dans le filtre de l'écriture, jamais lire puis écrire.
 - Un autre vendeur → `EBAY_ACCOUNT_MISMATCH`. Un vendeur déjà rattaché ailleurs → `EBAY_ACCOUNT_ALREADY_LINKED` (index unique sur `ebayUserId`). Compte supprimé entre-temps → `NOT_FOUND`. Dans ces cas, rien n'est écrit.
-- Les scopes enregistrés sont ceux accordés par eBay, sinon ceux demandés. Source unique : `EBAY_SCOPES` ([src/ebay/scopes.ts](src/ebay/scopes.ts)). Ajouter un scope impose `POST /accounts/:id/reauth` sur chaque compte.
+- Les scopes enregistrés sont ceux accordés par eBay, sinon ceux demandés. Source unique : `EBAY_SCOPES` ([src/ebay/scopes.ts](src/ebay/scopes.ts)). Ajouter un scope impose `POST /accounts/:id/reauth` sur chaque compte ; d'ici là, son `reconnectRequired` vaut `true` (procédure : [OPERATIONS.md](OPERATIONS.md#ajout-de-scopes-ebay--reconnexion-des-comptes)).
 - Les erreurs du callback sont rendues en page HTML (le vendeur est dans son navigateur), texte échappé.
 
 ## Données

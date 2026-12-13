@@ -45,13 +45,17 @@ const accountNotFound = () => new AppError('NOT_FOUND', 'Account not found');
 /** Where the callback sends the browser back, from the verified state only. */
 export type CallbackReturnTarget = { accountId: string; returnUrl: string };
 
-const toSummary = (account: Account): AccountSummary => ({
+const toSummary = (account: Account, requiredScopes: readonly string[]): AccountSummary => ({
   id: account.id,
   label: account.label,
   ebayUserId: account.ebayUserId,
   status: account.status,
   marketplaceId: account.marketplaceId,
   createdAt: account.createdAt,
+  // The scopes themselves stay private: only whether one is missing.
+  reconnectRequired:
+    account.status === 'CONNECTED' &&
+    requiredScopes.some((scope) => !account.scopes.includes(scope)),
 });
 
 /** Seller account use cases: creation and connection through eBay OAuth. */
@@ -72,7 +76,7 @@ export class AccountService {
       scopes: oauthClient.scopes,
     });
     return {
-      account: toSummary(account),
+      account: toSummary(account, oauthClient.scopes),
       authUrl: this.authorizationUrl(account.id, validReturnUrl),
     };
   }
@@ -153,7 +157,9 @@ export class AccountService {
     const accounts = await this.deps.accountStore.list();
     const start = (page - 1) * pageSize;
     return {
-      items: accounts.slice(start, start + pageSize).map(toSummary),
+      items: accounts
+        .slice(start, start + pageSize)
+        .map((account) => toSummary(account, this.deps.oauthClient.scopes)),
       page,
       pageSize,
       total: accounts.length,
@@ -164,7 +170,10 @@ export class AccountService {
   async getAccount(accountId: string): Promise<AccountDetailsView> {
     const details = await this.deps.accountStore.getDetails(parseAccountId(accountId));
     if (!details) throw accountNotFound();
-    return { ...toSummary(details), refreshTokenExpiresAt: details.refreshTokenExpiresAt };
+    return {
+      ...toSummary(details, this.deps.oauthClient.scopes),
+      refreshTokenExpiresAt: details.refreshTokenExpiresAt,
+    };
   }
 
   /** NOT_FOUND for an unknown or malformed id, VALIDATION_ERROR for an invalid label. */
@@ -172,7 +181,7 @@ export class AccountService {
     const id = parseAccountId(accountId);
     const account = await this.deps.accountStore.rename(id, parseLabel(label));
     if (!account) throw accountNotFound();
-    return toSummary(account);
+    return toSummary(account, this.deps.oauthClient.scopes);
   }
 
   /**
