@@ -538,7 +538,7 @@ Annonces à prix fixe seulement (pas d'enchères). Format d'une annonce :
 | `imageUrl`          | chaîne ou `null`       | Photo principale, `null` sans photo                                                                                                                             |
 | `status`            | `ACTIVE` ou `ENDED`    | Statut                                                                                                                                                          |
 | `hasVariations`     | booléen                | Annonce à variations (taille, couleur…)                                                                                                                         |
-| `variations`        | tableau                | **Détail seulement** (et réponses d'écriture). `[]` pour une annonce simple                                                                                     |
+| `variations`        | tableau                | Variations de l'annonce, dans la liste (API 1.9.0) comme dans le détail et les réponses d'écriture. `[]` pour une annonce simple                                |
 
 Format d'une variation : `sku` (`null` si le vendeur n'en a pas mis : la variation n'est alors pas modifiable), `attributes` (ex. `{ "Taille": "M", "Couleur": "Bleu" }`), `price`, `quantityAvailable`, `quantitySold`.
 
@@ -584,7 +584,16 @@ curl -s "$GW/accounts/$ACCOUNT/listings?status=ended&q=TSHIRT-M-BLEU" -H "$AUTH"
       "url": "https://www.ebay.fr/itm/123456789012",
       "imageUrl": "https://i.ebayimg.com/images/g/exemple/s-l1600.jpg",
       "status": "ACTIVE",
-      "hasVariations": true
+      "hasVariations": true,
+      "variations": [
+        {
+          "sku": "TSHIRT-M-BLEU",
+          "attributes": { "Taille": "M", "Couleur": "Bleu" },
+          "price": { "amount": "19.90", "currency": "EUR" },
+          "quantityAvailable": 7,
+          "quantitySold": 3
+        }
+      ]
     }
   ],
   "page": 1,
@@ -689,7 +698,7 @@ Format d'une commande :
 | `buyer`         | `{ username }`                                                      | Pseudo de l'acheteur (ni nom ni adresse)                                                                                           |
 | `total`         | `{ amount, currency }`                                              | Total payé par l'acheteur                                                                                                          |
 | `items`         | tableau                                                             | Lignes : `listingId`, `title`, `sku` (ou `null`), `quantity` (quantité achetée), `lineTotal` (prix de la ligne, quantité comprise) |
-| `shipTo`        | objet ou `null`                                                     | **Détail seulement** : adresse de livraison                                                                                        |
+| `shipTo`        | objet ou `null`                                                     | **Détail seulement** (ou liste avec `include=details`) : adresse de livraison                                                      |
 
 Le détail ajoute aussi les champs de facturation (voir plus bas).
 
@@ -699,10 +708,11 @@ Une commande d'un autre vendeur répond `404 NOT_FOUND`, comme une commande inco
 
 Paginé. Filtres facultatifs :
 
-| Paramètre | Valeurs                                                      | Défaut            |
-| --------- | ------------------------------------------------------------ | ----------------- |
-| `status`  | `to_ship` (à expédier, y compris partiellement) ou `shipped` | toutes            |
-| `since`   | date ISO 8601, pas dans le futur                             | 90 derniers jours |
+| Paramètre | Valeurs                                                         | Défaut            |
+| --------- | --------------------------------------------------------------- | ----------------- |
+| `status`  | `to_ship` (à expédier, y compris partiellement) ou `shipped`    | toutes            |
+| `since`   | date ISO 8601, pas dans le futur                                | 90 derniers jours |
+| `include` | `details` : chaque commande au format du détail (voir plus bas) | format `Order`    |
 
 ```bash
 curl -s "$GW/accounts/$ACCOUNT/orders?status=to_ship&since=2026-11-01T00:00:00Z" -H "$AUTH"
@@ -735,9 +745,15 @@ curl -s "$GW/accounts/$ACCOUNT/orders?status=to_ship&since=2026-11-01T00:00:00Z"
 }
 ```
 
+**Avec `include=details`** (API 1.9.0) : chaque commande est au format du détail (`GET /accounts/:id/orders/:orderId`), mêmes champs et mêmes règles, lue dans le même appel eBay que la page. Pour un client de facturation, une page de 100 commandes coûte ainsi 2 appels eBay au lieu d'environ 300 (3 par détail). Seule différence : `shippedAt` vaut toujours `null` dans la liste. eBay ne donne la date d'expédition que par un appel par commande (`getShippingFulfillments`) : lire le détail de la commande si cette date est nécessaire. Une seule commande invalide (ex. remboursement dans une autre devise) rejette toute la page en `502 EBAY_API_ERROR`. Toute autre valeur de `include` (vide, répétée, en majuscules) → `400 VALIDATION_ERROR`, sans appel eBay.
+
+```bash
+curl -s "$GW/accounts/$ACCOUNT/orders?include=details&pageSize=100" -H "$AUTH"
+```
+
 #### `GET /accounts/:id/orders/:orderId` — détail d'une commande
 
-Même format, plus l'adresse de livraison et les champs utiles à une facture. Seule route qui expose le nom, l'e-mail et les adresses de l'acheteur ; jamais son téléphone. ebay-core ne stocke rien.
+Même format, plus l'adresse de livraison et les champs utiles à une facture. Avec la liste en `include=details`, seule route qui expose le nom, l'e-mail et les adresses de l'acheteur ; jamais son téléphone. ebay-core ne stocke rien.
 
 | Champ                        | Type                                  | Sens                                                                                                                                                                                                               |
 | ---------------------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -815,7 +831,7 @@ curl -s $GW/accounts/$ACCOUNT/orders/12-34567-89012 -H "$AUTH"
 
 Chaque champ de `shipTo` et de `buyer.address` peut être `null` ; `shipTo` vaut `null` si eBay n'envoie aucune adresse. eBay cesse d'envoyer certaines données de l'acheteur : l'e-mail 14 jours après la commande, le nom et les lignes de rue de l'adresse (`addressLine1`, `addressLine2`) 90 jours après. Ces champs passent alors à `null`. Source : doc eBay Sell Fulfillment `getOrder`, types `ExtendedContact` (`buyer.buyerRegistrationAddress`, champs `email` et `fullName`) et `Address` (`addressLine1`, `addressLine2`).
 
-Remboursements : `refunds` reprend `paymentSummary.refunds` de `getOrder` (remboursements de toute la commande, pas ceux d'une ligne). Un remboursement `PENDING` ou `FAILED` n'entre pas dans `refundedTotal`. Ce montant suffit pour un avoir, total ou partiel ; `paymentStatus` (`PARTIALLY_REFUNDED`, `FULLY_REFUNDED`) dit s'il y en a un. La liste des commandes n'a ni `refunds` ni `refundedTotal`.
+Remboursements : `refunds` reprend `paymentSummary.refunds` de `getOrder` (remboursements de toute la commande, pas ceux d'une ligne). Un remboursement `PENDING` ou `FAILED` n'entre pas dans `refundedTotal`. Ce montant suffit pour un avoir, total ou partiel ; `paymentStatus` (`PARTIALLY_REFUNDED`, `FULLY_REFUNDED`) dit s'il y en a un. La liste des commandes n'a ni `refunds` ni `refundedTotal`, sauf avec `include=details`.
 
 **Conséquence pour un client de facturation** : lire le détail de la commande peu après la vente, dans les 14 jours pour avoir l'e-mail, et garder de son côté ce dont la facture a besoin. ebay-core ne stocke rien et ne pourra pas les rendre plus tard.
 

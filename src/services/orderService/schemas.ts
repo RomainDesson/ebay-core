@@ -1,13 +1,22 @@
 import { z } from 'zod';
 import { paginationSchema } from '../pagination';
 
-/** `status`: to_ship or shipped (absent: all); `since`: ISO 8601 date, not in the future. */
+/**
+ * `status`: to_ship or shipped (absent: all); `since`: ISO 8601 date, not in the future;
+ * `include=details`: each order in the detail format.
+ */
 export const listOrdersQuerySchema = paginationSchema.extend({
   status: z.enum(['to_ship', 'shipped']).describe('Absent: all orders').optional(),
   since: z.iso
     .datetime({ offset: true })
     .refine((since) => Date.parse(since) <= Date.now(), 'since must not be in the future')
     .describe('ISO 8601 date, not in the future; absent: the last 90 days')
+    .optional(),
+  include: z
+    .enum(['details'])
+    .describe(
+      'details: each order with the fields of the order detail (buyer, addresses, billing), shippedAt always null',
+    )
     .optional(),
 });
 

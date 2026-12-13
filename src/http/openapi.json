@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "ebay-core",
-    "version": "1.8.0",
+    "version": "1.9.0",
     "description": "Gateway for eBay seller accounts. Errors: { \"error\": { \"code\", \"message\", \"details\"? } }."
   },
   "security": [
@@ -2795,7 +2795,7 @@
                             "type": "string"
                           },
                           "sku": {
-                            "description": "The listing's own SKU; null without one (variation SKUs are in the detail)",
+                            "description": "The listing's own SKU; null without one (variation SKUs are in variations)",
                             "type": [
                               "string",
                               "null"
@@ -2848,6 +2848,63 @@
                           "hasVariations": {
                             "type": "boolean",
                             "description": "Multi-variation listing: lowest variation price, quantities summed"
+                          },
+                          "variations": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "sku": {
+                                  "description": "null when the variation has no SKU: it cannot be changed",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "attributes": {
+                                  "type": "object",
+                                  "propertyNames": {
+                                    "type": "string"
+                                  },
+                                  "additionalProperties": {
+                                    "type": "string"
+                                  },
+                                  "description": "Variation specifics, e.g. { \"Size\": \"M\" }"
+                                },
+                                "price": {
+                                  "type": "object",
+                                  "properties": {
+                                    "amount": {
+                                      "type": "string",
+                                      "pattern": "^\\d+\\.\\d{2}$"
+                                    },
+                                    "currency": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "amount",
+                                    "currency"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "quantityAvailable": {
+                                  "type": "integer",
+                                  "minimum": 0
+                                },
+                                "quantitySold": {
+                                  "type": "integer"
+                                }
+                              },
+                              "required": [
+                                "sku",
+                                "attributes",
+                                "price",
+                                "quantityAvailable",
+                                "quantitySold"
+                              ],
+                              "additionalProperties": false
+                            }
                           }
                         },
                         "required": [
@@ -2860,7 +2917,8 @@
                           "url",
                           "imageUrl",
                           "status",
-                          "hasVariations"
+                          "hasVariations",
+                          "variations"
                         ],
                         "additionalProperties": false
                       }
@@ -3311,7 +3369,7 @@
                       "type": "string"
                     },
                     "sku": {
-                      "description": "The listing's own SKU; null without one (variation SKUs are in the detail)",
+                      "description": "The listing's own SKU; null without one (variation SKUs are in variations)",
                       "type": [
                         "string",
                         "null"
@@ -3855,7 +3913,7 @@
                       "type": "string"
                     },
                     "sku": {
-                      "description": "The listing's own SKU; null without one (variation SKUs are in the detail)",
+                      "description": "The listing's own SKU; null without one (variation SKUs are in variations)",
                       "type": [
                         "string",
                         "null"
@@ -4551,7 +4609,7 @@
                       "type": "string"
                     },
                     "sku": {
-                      "description": "The listing's own SKU; null without one (variation SKUs are in the detail)",
+                      "description": "The listing's own SKU; null without one (variation SKUs are in variations)",
                       "type": [
                         "string",
                         "null"
@@ -5219,7 +5277,7 @@
                       "type": "string"
                     },
                     "sku": {
-                      "description": "The listing's own SKU; null without one (variation SKUs are in the detail)",
+                      "description": "The listing's own SKU; null without one (variation SKUs are in variations)",
                       "type": [
                         "string",
                         "null"
@@ -5877,6 +5935,18 @@
               "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$",
               "description": "ISO 8601 date, not in the future; absent: the last 90 days"
             }
+          },
+          {
+            "name": "include",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "details"
+              ],
+              "description": "details: each order with the fields of the order detail (buyer, addresses, billing), shippedAt always null"
+            }
           }
         ],
         "responses": {
@@ -5924,6 +5994,78 @@
                             "properties": {
                               "username": {
                                 "type": "string"
+                              },
+                              "email": {
+                                "description": "Relay address given by eBay, not the real one; eBay stops sending it 14 days after the order (null then)",
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "fullName": {
+                                "description": "eBay stops sending it 90 days after the order",
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "address": {
+                                "anyOf": [
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "addressLine1": {
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ]
+                                      },
+                                      "addressLine2": {
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ]
+                                      },
+                                      "city": {
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ]
+                                      },
+                                      "postalCode": {
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ]
+                                      },
+                                      "stateOrProvince": {
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ]
+                                      },
+                                      "countryCode": {
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "addressLine1",
+                                      "addressLine2",
+                                      "city",
+                                      "postalCode",
+                                      "stateOrProvince",
+                                      "countryCode"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "description": "Buyer's eBay registration address, not the payment method's address nor the shipping one (shipTo); null when eBay sends none. eBay stops sending the street lines 90 days after the order"
                               }
                             },
                             "required": [
@@ -5986,6 +6128,74 @@
                                   ],
                                   "additionalProperties": false,
                                   "description": "Price of the line, quantity included"
+                                },
+                                "deliveryCost": {
+                                  "anyOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "amount": {
+                                          "type": "string",
+                                          "pattern": "^\\d+\\.\\d{2}$"
+                                        },
+                                        "currency": {
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": [
+                                        "amount",
+                                        "currency"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ],
+                                  "description": "Shipping cost of the line; null when unknown"
+                                },
+                                "ebayCollectedTaxes": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "type": {
+                                        "type": "string",
+                                        "description": "eBay taxType, e.g. VAT"
+                                      },
+                                      "amount": {
+                                        "type": "object",
+                                        "properties": {
+                                          "amount": {
+                                            "type": "string",
+                                            "pattern": "^\\d+\\.\\d{2}$"
+                                          },
+                                          "currency": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "required": [
+                                          "amount",
+                                          "currency"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      "method": {
+                                        "description": "eBay collectionMethod, e.g. NET",
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "type",
+                                      "amount",
+                                      "method"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  "description": "Empty when eBay collects none"
                                 }
                               },
                               "required": [
@@ -5997,6 +6207,176 @@
                               ],
                               "additionalProperties": false
                             }
+                          },
+                          "shipTo": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "fullName": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "addressLine1": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "addressLine2": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "city": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "postalCode": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "stateOrProvince": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "countryCode": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "fullName",
+                                  "addressLine1",
+                                  "addressLine2",
+                                  "city",
+                                  "postalCode",
+                                  "stateOrProvince",
+                                  "countryCode"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "description": "null when eBay sends no shipping address"
+                          },
+                          "deliveryCost": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "amount": {
+                                    "type": "string",
+                                    "pattern": "^\\d+\\.\\d{2}$"
+                                  },
+                                  "currency": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "amount",
+                                  "currency"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "description": "Delivery cost of the order, before any delivery discount"
+                          },
+                          "paidAt": {
+                            "description": "ISO 8601, UTC; null while unpaid",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "shippingService": {
+                            "description": "eBay shippingServiceCode",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "refunds": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "amount": {
+                                  "type": "object",
+                                  "properties": {
+                                    "amount": {
+                                      "type": "string",
+                                      "pattern": "^\\d+\\.\\d{2}$"
+                                    },
+                                    "currency": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "amount",
+                                    "currency"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "date": {
+                                  "type": "string",
+                                  "description": "ISO 8601, UTC"
+                                },
+                                "status": {
+                                  "type": "string",
+                                  "enum": [
+                                    "PENDING",
+                                    "REFUNDED",
+                                    "FAILED"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "amount",
+                                "date",
+                                "status"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "description": "Refunds of the whole order; empty when none"
+                          },
+                          "refundedTotal": {
+                            "type": "object",
+                            "properties": {
+                              "amount": {
+                                "type": "string",
+                                "pattern": "^\\d+\\.\\d{2}$"
+                              },
+                              "currency": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "amount",
+                              "currency"
+                            ],
+                            "additionalProperties": false,
+                            "description": "Sum of the REFUNDED refunds, computed by the gateway; 0.00 in the order currency when none"
+                          },
+                          "shippedAt": {
+                            "type": "null",
+                            "description": "Only with include=details; always null in the list"
                           }
                         },
                         "required": [
@@ -6008,7 +6388,8 @@
                           "total",
                           "items"
                         ],
-                        "additionalProperties": false
+                        "additionalProperties": false,
+                        "description": "Order; Only with include=details, the fields of the order detail too"
                       }
                     },
                     "page": {
