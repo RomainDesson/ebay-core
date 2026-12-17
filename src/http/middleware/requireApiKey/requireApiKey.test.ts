@@ -27,6 +27,10 @@ const SCOPE_ROUTES: ScopeRoutes = {
     { method: 'POST', path: '/accounts' },
     { method: 'POST', path: '/accounts/:id/reauth' },
   ],
+  'listings:write': [
+    { method: 'PATCH', path: '/accounts/:id/listings/:itemId' },
+    { method: 'PATCH', path: '/accounts/:id/listings/:itemId/variations/:sku' },
+  ],
 };
 
 const PUBLIC: readonly PublicRoute[] = [
@@ -69,6 +73,15 @@ const makeApp = (
   app.all('/accounts/:id/reauth', (_req, res) => {
     res.json({ reauth: true });
   });
+  app.all('/accounts/:id/listings/:itemId', (_req, res) => {
+    res.json({ listing: true });
+  });
+  app.all('/accounts/:id/listings/:itemId/variations/:sku', (_req, res) => {
+    res.json({ variation: true });
+  });
+  app.all('/accounts/:id/listings/:itemId/end', (_req, res) => {
+    res.json({ ended: true });
+  });
   app.all('/accounts/:id', (_req, res) => {
     res.json({ account: true });
   });
@@ -82,7 +95,12 @@ const makeApp = (
 
 const UNAUTHORIZED_CASES: [string, Record<string, string>][] = [
   ['no Authorization header', {}],
-  ['a Basic scheme', { Authorization: `Basic ${Buffer.from(`u:${API_KEY}`).toString('base64')}` }],
+  [
+    'a Basic scheme',
+    {
+      Authorization: `Basic ${Buffer.from(`u:${API_KEY}`).toString('base64')}`,
+    },
+  ],
   ['the raw key without scheme', { Authorization: API_KEY }],
   ['a wrong key of the same length', { Authorization: `Bearer ${'x'.repeat(API_KEY.length)}` }],
   ['a shorter key', { Authorization: `Bearer ${API_KEY.slice(0, -1)}` }],
@@ -398,7 +416,9 @@ describe('requireApiKey', () => {
         // Then
         expect(res.status).toBe(403);
         expect(res.body.error.code).toBe('API_KEY_SCOPE_MISSING');
-        expect(res.body.error.details).toEqual({ requiredScope: 'accounts:connect' });
+        expect(res.body.error.details).toEqual({
+          requiredScope: 'accounts:connect',
+        });
       },
     );
 
@@ -426,6 +446,73 @@ describe('requireApiKey', () => {
         expect(res.body.error.code).toBe('API_KEY_SCOPE_MISSING');
         expect(res.body.error.details).toEqual({ requiredScope: null });
         expect(res.body.written).toBeUndefined();
+      },
+    );
+
+    it.each([
+      ['PATCH', '/accounts/abc/listings/123'],
+      ['PATCH', '/accounts/abc/listings/123/variations/SKU-1'],
+      ['PATCH', '/accounts/a.b%2Fc/listings/1.2/variations/SKU%2F1.x'],
+    ])('should let %s %s through with listings:write', async (method, path) => {
+      // Given
+      const app = makeScopedApp(['listings:write']);
+
+      // When
+      const res = await request(app)[method.toLowerCase() as 'patch'](path).set(bearer(SCOPED_KEY));
+
+      // Then
+      expect(res.status).toBe(200);
+    });
+
+    it.each([
+      ['PATCH', '/accounts/abc/listings/123'],
+      ['PATCH', '/accounts/abc/listings/123/variations/SKU-1'],
+    ])(
+      'should answer 403 requiredScope listings:write to %s %s with read only',
+      async (method, path) => {
+        // Given
+        const app = makeScopedApp(['read']);
+
+        // When
+        const res = await request(app)
+          [method.toLowerCase() as 'patch'](path)
+          .set(bearer(SCOPED_KEY));
+
+        // Then
+        expect(res.status).toBe(403);
+        expect(res.body.error.code).toBe('API_KEY_SCOPE_MISSING');
+        expect(res.body.error.details).toEqual({
+          requiredScope: 'listings:write',
+        });
+      },
+    );
+
+    it.each([
+      ['PUT', '/accounts/abc/listings/123'],
+      ['POST', '/accounts/abc/listings/123'],
+      ['DELETE', '/accounts/abc/listings/123/variations/SKU-1'],
+      ['POST', '/accounts/abc/listings/123/end'],
+      ['PATCH', '/accounts/abc/listings/123/end'],
+      ['PATCH', '/accounts/abc'],
+      ['PATCH', '/accounts/abc/listings/123/'],
+      ['PATCH', '/accounts/abc/listings/123/variations/SKU-1/'],
+      ['PATCH', '/accounts/abc/listings/123/variations/SKU-1/extra'],
+    ])(
+      'should answer 403 requiredScope null to %s %s with listings:write, reserved to the main key',
+      async (method, path) => {
+        // Given
+        const app = makeScopedApp(['read', 'listings:write']);
+
+        // When
+        const res = await request(app)
+          [method.toLowerCase() as 'post'](path)
+          .set(bearer(SCOPED_KEY));
+
+        // Then
+        expect(res.status).toBe(403);
+        expect(res.body.error.code).toBe('API_KEY_SCOPE_MISSING');
+        expect(res.body.error.details).toEqual({ requiredScope: null });
+        expect(res.body.ended).toBeUndefined();
       },
     );
 

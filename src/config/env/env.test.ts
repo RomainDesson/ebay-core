@@ -111,7 +111,11 @@ describe('parseConfig', () => {
 
     expect(config.server.port).toBe(3000);
     expect(config.ebay.marketplaceId).toBe('EBAY_FR');
-    expect(config.http.rateLimit).toEqual({ windowMs: 900000, max: 100, publicMax: 20 });
+    expect(config.http.rateLimit).toEqual({
+      windowMs: 900000,
+      max: 100,
+      publicMax: 20,
+    });
     expect(config.http.trustProxy).toBe(0);
     expect(config.http.corsOrigins).toEqual([]);
   });
@@ -346,21 +350,40 @@ describe('parseConfig', () => {
 
     it('should expose a valid entry as http.scopedApiKeys', () => {
       // Given
-      const other = entry({ name: 'reader-2', sha256: 'b'.repeat(64), scopes: ['read'] });
+      const other = entry({
+        name: 'reader-2',
+        sha256: 'b'.repeat(64),
+        scopes: ['read'],
+      });
 
       // When
       const config = parseConfig(envWith([entry(), other]));
 
       // Then
       expect(config.http.scopedApiKeys).toEqual([
-        { name: 'facturbay', sha256: HASH, scopes: ['read', 'accounts:connect'] },
+        {
+          name: 'facturbay',
+          sha256: HASH,
+          scopes: ['read', 'accounts:connect'],
+        },
         { name: 'reader-2', sha256: 'b'.repeat(64), scopes: ['read'] },
       ]);
     });
 
     it('should expose the known scopes', () => {
       // Given / When / Then
-      expect(API_KEY_SCOPES).toEqual(['read', 'accounts:connect']);
+      expect(API_KEY_SCOPES).toEqual(['read', 'accounts:connect', 'listings:write']);
+    });
+
+    it('should accept the listings:write scope', () => {
+      // Given
+      const scopes = ['read', 'listings:write'];
+
+      // When
+      const config = parseConfig(envWith([entry({ scopes })]));
+
+      // Then
+      expect(config.http.scopedApiKeys).toEqual([{ name: 'facturbay', sha256: HASH, scopes }]);
     });
 
     it.each([
@@ -643,7 +666,11 @@ describe('DEBUG guard', () => {
 
     it('should report the DEBUG issue together with the other issues', () => {
       // Given
-      const env = validEnv({ EBAY_SANDBOX: 'false', DEBUG: 'ebay:*', EBAY_CERT_ID: undefined });
+      const env = validEnv({
+        EBAY_SANDBOX: 'false',
+        DEBUG: 'ebay:*',
+        EBAY_CERT_ID: undefined,
+      });
 
       // When
       const error = captureConfigError(env);
