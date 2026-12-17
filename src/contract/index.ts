@@ -25,6 +25,11 @@ export const accountSummarySchema = z.object({
   status: accountStatusSchema,
   marketplaceId: z.string(),
   createdAt: z.date(),
+  reconnectRequired: z
+    .boolean()
+    .describe(
+      'true: CONNECTED but missing a scope the gateway now requests; reconnect with POST /accounts/{id}/reauth',
+    ),
 });
 
 export type AccountSummary = z.infer<typeof accountSummarySchema>;

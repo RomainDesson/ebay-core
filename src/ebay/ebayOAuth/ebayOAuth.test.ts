@@ -56,6 +56,34 @@ describe('EBAY_SCOPES', () => {
   });
 });
 
+describe('EBAY_SCOPES list', () => {
+  it('should be exactly the 5 former scopes followed by the 9 new ones', () => {
+    // Given
+    const base = 'https://api.ebay.com/oauth/api_scope';
+
+    // When
+    const scopes = [...EBAY_SCOPES];
+
+    // Then
+    expect(scopes).toEqual([
+      'https://api.ebay.com/oauth/api_scope',
+      'https://api.ebay.com/oauth/api_scope/sell.inventory',
+      'https://api.ebay.com/oauth/api_scope/sell.inventory.readonly',
+      'https://api.ebay.com/oauth/api_scope/commerce.identity.readonly',
+      'https://api.ebay.com/oauth/api_scope/sell.fulfillment',
+      `${base}/sell.analytics.readonly`,
+      `${base}/sell.finances`,
+      `${base}/commerce.message`,
+      `${base}/sell.return`,
+      `${base}/sell.inquiry`,
+      `${base}/sell.cancellation`,
+      `${base}/sell.payment.dispute`,
+      `${base}/commerce.notification.subscription`,
+      `${base}/commerce.feedback`,
+    ]);
+  });
+});
+
 describe('createEbayOAuthClient', () => {
   let request: ReturnType<typeof fakeRequest>;
 

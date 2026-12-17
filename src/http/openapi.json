@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "ebay-core",
-    "version": "1.8.0",
+    "version": "1.10.0",
     "description": "Gateway for eBay seller accounts. Errors: { \"error\": { \"code\", \"message\", \"details\"? } }."
   },
   "security": [
@@ -302,6 +302,10 @@
                         "createdAt": {
                           "type": "string",
                           "format": "date-time"
+                        },
+                        "reconnectRequired": {
+                          "type": "boolean",
+                          "description": "true: CONNECTED but missing a scope the gateway now requests; reconnect with POST /accounts/{id}/reauth"
                         }
                       },
                       "required": [
@@ -310,7 +314,8 @@
                         "ebayUserId",
                         "status",
                         "marketplaceId",
-                        "createdAt"
+                        "createdAt",
+                        "reconnectRequired"
                       ],
                       "additionalProperties": false
                     },
@@ -694,6 +699,10 @@
                           "createdAt": {
                             "type": "string",
                             "format": "date-time"
+                          },
+                          "reconnectRequired": {
+                            "type": "boolean",
+                            "description": "true: CONNECTED but missing a scope the gateway now requests; reconnect with POST /accounts/{id}/reauth"
                           }
                         },
                         "required": [
@@ -702,7 +711,8 @@
                           "ebayUserId",
                           "status",
                           "marketplaceId",
-                          "createdAt"
+                          "createdAt",
+                          "reconnectRequired"
                         ],
                         "additionalProperties": false
                       }
@@ -997,6 +1007,10 @@
                       "type": "string",
                       "format": "date-time"
                     },
+                    "reconnectRequired": {
+                      "type": "boolean",
+                      "description": "true: CONNECTED but missing a scope the gateway now requests; reconnect with POST /accounts/{id}/reauth"
+                    },
                     "refreshTokenExpiresAt": {
                       "anyOf": [
                         {
@@ -1017,6 +1031,7 @@
                     "status",
                     "marketplaceId",
                     "createdAt",
+                    "reconnectRequired",
                     "refreshTokenExpiresAt"
                   ],
                   "additionalProperties": false
@@ -1306,6 +1321,10 @@
                     "createdAt": {
                       "type": "string",
                       "format": "date-time"
+                    },
+                    "reconnectRequired": {
+                      "type": "boolean",
+                      "description": "true: CONNECTED but missing a scope the gateway now requests; reconnect with POST /accounts/{id}/reauth"
                     }
                   },
                   "required": [
@@ -1314,7 +1333,8 @@
                     "ebayUserId",
                     "status",
                     "marketplaceId",
-                    "createdAt"
+                    "createdAt",
+                    "reconnectRequired"
                   ],
                   "additionalProperties": false
                 }
