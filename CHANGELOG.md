@@ -46,6 +46,29 @@ Contrôle automatique : le job CI `contract` ([.github/workflows/ci.yml](.github
 
 Ce que l'outil ne voit pas (sens d'un champ, nouvelle règle métier sur une même forme) reste à juger en revue.
 
+## Exploitation, sans changement du contrat
+
+- **Limite de débit par clé à périmètres** : une entrée de `GATEWAY_SCOPED_KEYS` accepte un `rateLimitMax` facultatif (entier > 0, requêtes par fenêtre `RATE_LIMIT_WINDOW_MS`). Absent : `RATE_LIMIT_MAX`, comme avant. La clé principale et la clé en lecture seule ne changent pas. La version de l'API ne monte pas : ni route, ni corps, ni réponse ne changent (toujours `429 RATE_LIMITED` au-delà de la limite). Réglage : [OPERATIONS.md](OPERATIONS.md).
+
+## 1.9.1
+
+Correctif, sans changement de forme.
+
+- **Montants convertis par eBay** : un remboursement payé dans une autre devise que la commande (acheteur étranger) faisait échouer la commande en `502 EBAY_API_ERROR`, et avec elle toute la page de `GET /accounts/{id}/orders?include=details`. Il est désormais exposé dans la devise de `total`, avec la valeur qu'eBay donne dans cette devise (jamais un taux calculé par la gateway), et compte dans `refundedTotal`. Même conversion pour les lignes, les frais de port et les taxes quand eBay donne une valeur dans la devise de `total` ; sinon ils restent tels qu'eBay les envoie, comme avant. Seul un remboursement sans valeur dans la devise de `total` reste `502 EBAY_API_ERROR`. Règles : [API.md, « Commandes »](src/http/API.md#commandes).
+
+## 1.9.0
+
+Ajouts, non cassants.
+
+- **Commandes avec détails dans la liste** : `GET /accounts/{id}/orders?include=details` rend chaque commande au format de `GET /accounts/{id}/orders/{orderId}` (acheteur, adresses, frais, dates, taxes, remboursements), en un seul appel eBay par page au lieu d'un détail par commande. `shippedAt` y vaut toujours `null` (lire le détail pour cette date). Sans `include`, la liste ne change pas. Une autre valeur de `include` → `400 VALIDATION_ERROR`. Dans le contrat, les champs du détail sont des propriétés facultatives des éléments de la liste. Règles : [API.md, « Commandes »](src/http/API.md#commandes).
+- **Variations dans la liste des annonces** : chaque annonce de `GET /accounts/{id}/listings` (actives, terminées, recherche) a désormais `variations`, au même format que le détail (`sku`, `attributes`, `price`, quantités ; `[]` pour une annonce simple). Plus besoin de lire le détail de chaque annonce à variations. Aucun appel eBay en plus. Règles : [API.md, « Annonces »](src/http/API.md#annonces).
+
+## 1.8.0
+
+Ajout, non cassant.
+
+- **SKU de l'annonce** : chaque annonce a un champ `sku` (chaîne, ou `null` sans SKU), dans `GET /accounts/{id}/listings`, `GET /accounts/{id}/listings/{itemId}` et les réponses des écritures d'annonce qui relisent le détail. Annonce à variations : SKU de l'annonce elle-même s'il existe, sinon `null` ; ceux des variations restent dans `variations[].sku`. Règles : [API.md, « Annonces »](src/http/API.md#annonces).
+
 ## 1.7.0
 
 Ajouts, non cassants.

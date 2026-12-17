@@ -327,8 +327,9 @@ describe('createEbayGateway', () => {
       available = '99',
       sold = '<QuantitySold>1</QuantitySold>',
       image = '<PictureDetails><GalleryURL>https://i.ebayimg.com/lamp.jpg</GalleryURL></PictureDetails>',
+      extra = '',
     } = {}) =>
-      `<Item>${id ? `<ItemID>${id}</ItemID>` : ''}<Title>${title}</Title>
+      `<Item>${id ? `<ItemID>${id}</ItemID>` : ''}<Title>${title}</Title>${extra}
         <Quantity>${quantity}</Quantity><QuantityAvailable>${available}</QuantityAvailable>
         <SellingStatus><CurrentPrice currencyID="EUR">${price}</CurrentPrice>${sold}</SellingStatus>
         <ListingDetails><ViewItemURL>https://www.ebay.fr/itm/${id}</ViewItemURL></ListingDetails>
@@ -418,6 +419,19 @@ describe('createEbayGateway', () => {
 
         // Then
         expect(items[0]).toMatchObject({ quantitySold: 0, imageUrl: null });
+      });
+
+      it('should map sku to the SKU of the item', async () => {
+        const extra = '<SKU>LAMP-1</SKU>';
+        // Given
+        const { gateway, request } = frSetup();
+        request.post.mockResolvedValue({ data: activeList([itemXml({ extra })], 1) });
+
+        // When
+        const { items } = await gateway.listActiveListings(ACCOUNT_ID, PAGINATION);
+
+        // Then
+        expect(items[0].sku).toBe('LAMP-1');
       });
 
       it('should compute the quantity as Quantity minus QuantitySold, ignoring QuantityAvailable', async () => {
@@ -795,6 +809,15 @@ describe('createEbayGateway', () => {
       // Then
       expect(result.items.map((listing) => listing.id)).toEqual(['1']);
       expect(result.items[0].hasVariations).toBe(true);
+      expect(result.items[0].variations).toEqual([
+        {
+          sku: 'TS-0',
+          attributes: {},
+          price: { amount: '9.00', currency: 'EUR' },
+          quantityAvailable: 2,
+          quantitySold: 0,
+        },
+      ]);
     });
 
     it('should paginate the matches itself, in eBay order, and count them all in total', async () => {
@@ -998,8 +1021,27 @@ describe('createEbayGateway', () => {
             imageUrl: null,
             status: 'ENDED',
             hasVariations: false,
+            sku: null,
+            variations: [],
           },
         ]);
+      });
+
+      it('should map sku to the SKU of the item', async () => {
+        const extra = '<SKU>LAMP-1</SKU>';
+        // Given
+        const { gateway, request } = setup({ found: FR_ACCOUNT });
+        request.post.mockResolvedValue({ data: sellerList([item({ extra })], 1) });
+
+        // When
+        const result = await gateway.listEndedListings(ACCOUNT_ID, {
+          endedSince: ENDED_SINCE,
+          page: 1,
+          pageSize: 25,
+        });
+
+        // Then
+        expect(result.items[0].sku).toBe('LAMP-1');
       });
 
       it('should take the lowest variation price and sum the variation quantities', async () => {
@@ -1021,6 +1063,22 @@ describe('createEbayGateway', () => {
           price: { amount: '7.50', currency: 'EUR' },
           quantityAvailable: 3,
           quantitySold: 4,
+          variations: [
+            {
+              sku: 'A',
+              attributes: {},
+              price: { amount: '9.00', currency: 'EUR' },
+              quantityAvailable: 3,
+              quantitySold: 1,
+            },
+            {
+              sku: 'B',
+              attributes: {},
+              price: { amount: '7.50', currency: 'EUR' },
+              quantityAvailable: 0,
+              quantitySold: 3,
+            },
+          ],
         });
       });
 
@@ -1157,6 +1215,10 @@ describe('createEbayGateway', () => {
 
         // Then
         expect(result.items.map((listing) => listing.id)).toEqual(['1', '2']);
+        expect(result.items.map((listing) => listing.variations.map((v) => v.sku))).toEqual([
+          [],
+          ['AB-12'],
+        ]);
       });
 
       it('should paginate the matches itself and count them all in total', async () => {
@@ -1451,8 +1513,9 @@ describe('createEbayGateway', () => {
       status = 'Active',
       image = '<PictureDetails><GalleryURL>https://i.ebayimg.com/lamp.jpg</GalleryURL></PictureDetails>',
       title = 'Vintage lamp',
+      extra = '',
     } = {}) =>
-      `<?xml version="1.0" encoding="UTF-8"?><GetItemResponse xmlns="urn:ebay:apis:eBLBaseComponents"><Ack>Success</Ack><Item><ItemID>${ITEM_ID}</ItemID><Title>${title}</Title><Quantity>${quantity}</Quantity><Seller><UserID>${seller}</UserID></Seller><SellingStatus><CurrentPrice currencyID="EUR">12.50</CurrentPrice>${sold}<ListingStatus>${status}</ListingStatus></SellingStatus><ListingDetails><ViewItemURL>https://www.ebay.fr/itm/${ITEM_ID}</ViewItemURL></ListingDetails>${image}</Item></GetItemResponse>`;
+      `<?xml version="1.0" encoding="UTF-8"?><GetItemResponse xmlns="urn:ebay:apis:eBLBaseComponents"><Ack>Success</Ack><Item><ItemID>${ITEM_ID}</ItemID><Title>${title}</Title>${extra}<Quantity>${quantity}</Quantity><Seller><UserID>${seller}</UserID></Seller><SellingStatus><CurrentPrice currencyID="EUR">12.50</CurrentPrice>${sold}<ListingStatus>${status}</ListingStatus></SellingStatus><ListingDetails><ViewItemURL>https://www.ebay.fr/itm/${ITEM_ID}</ViewItemURL></ListingDetails>${image}</Item></GetItemResponse>`;
 
     const failureResponse = (code: string) =>
       `<?xml version="1.0" encoding="UTF-8"?><GetItemResponse xmlns="urn:ebay:apis:eBLBaseComponents"><Ack>Failure</Ack><Errors><ShortMessage>secret-ebay-message</ShortMessage><LongMessage>secret-ebay-long-message</LongMessage><ErrorCode>${code}</ErrorCode><SeverityCode>Error</SeverityCode></Errors></GetItemResponse>`;
@@ -1501,6 +1564,40 @@ describe('createEbayGateway', () => {
     });
 
     describe('response mapping', () => {
+      it.each([
+        ['the SKU of the item', '<SKU>LAMP-1</SKU>', 'LAMP-1'],
+        ['null without SKU', '', null],
+        ['null for an empty SKU', '<SKU></SKU>', null],
+      ])('should map sku to %s', async (_label, extra, expected) => {
+        // Given
+        const { gateway } = setupWith(getItemResponse({ extra }));
+
+        // When
+        const found = await gateway.getListing(ACCOUNT_ID, ITEM_ID);
+
+        // Then
+        expect(found.sku).toBe(expected);
+      });
+
+      it.each([
+        ['null without item SKU', '', null],
+        ['the SKU of the item', '<SKU>PARENT</SKU>', 'PARENT'],
+      ])(
+        'should map the listing sku to %s on a variation listing, variation SKUs kept',
+        async (_label, extra, expected) => {
+          // Given
+          const variations = `<Variations><Variation><SKU>VAR-1</SKU><StartPrice currencyID="EUR">9.00</StartPrice><Quantity>2</Quantity><SellingStatus><QuantitySold>0</QuantitySold></SellingStatus></Variation></Variations>`;
+          const { gateway } = setupWith(getItemResponse({ extra: extra + variations }));
+
+          // When
+          const found = await gateway.getListing(ACCOUNT_ID, ITEM_ID);
+
+          // Then
+          expect(found.sku).toBe(expected);
+          expect(found.variations.map((variation) => variation.sku)).toEqual(['VAR-1']);
+        },
+      );
+
       it('should compute the quantity as Quantity minus QuantitySold', async () => {
         // Given
         const { gateway } = setupWith(

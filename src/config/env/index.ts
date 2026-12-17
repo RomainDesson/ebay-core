@@ -68,10 +68,16 @@ export const API_KEY_SCOPES = ['read', 'accounts:connect', 'listings:write'] as 
 export type ApiKeyScope = (typeof API_KEY_SCOPES)[number];
 
 /** A scoped API key: only the SHA-256 (hex) of the key is configured, never the key. */
-export type ScopedApiKey = { name: string; sha256: string; scopes: ApiKeyScope[] };
+export type ScopedApiKey = {
+  name: string;
+  sha256: string;
+  scopes: ApiKeyScope[];
+  /** Own limit per RATE_LIMIT_WINDOW_MS window; absent → RATE_LIMIT_MAX. */
+  rateLimitMax?: number;
+};
 
 const SCOPED_KEYS_FORMAT =
-  'must be a JSON array of {"name","sha256","scopes"} (name: lowercase letters, digits and "-"; sha256: 64 lowercase hex characters; scopes: a non-empty list of known scopes)';
+  'must be a JSON array of {"name","sha256","scopes"} (name: lowercase letters, digits and "-"; sha256: 64 lowercase hex characters; scopes: a non-empty list of known scopes; rateLimitMax: optional positive integer)';
 
 const scopedKeyEntry = z.strictObject({
   name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/),
@@ -80,6 +86,7 @@ const scopedKeyEntry = z.strictObject({
     .array(z.enum(API_KEY_SCOPES))
     .min(1)
     .refine((scopes) => new Set(scopes).size === scopes.length),
+  rateLimitMax: z.number().int().positive().optional(),
 });
 
 /** JSON array of scoped keys; empty or absent means none. Issues never echo the value. */

@@ -465,5 +465,57 @@ describe('scoped API keys at the app level', () => {
       expect(blocked.status).toBe(429);
       expect(res.status).toBe(200);
     });
+
+    describe('rateLimitMax on a scoped key', () => {
+      const withKeys = (max: number, rateLimitMax: number): AppConfig['http'] => ({
+        ...HTTP,
+        rateLimit: { windowMs: 60_000, max, publicMax: 1000 },
+        scopedApiKeys: [
+          { name: 'one', sha256: sha256(READ_KEY), scopes: ['read'], rateLimitMax },
+          { name: 'two', sha256: sha256(CONNECT_KEY), scopes: ['read'] },
+        ],
+      });
+
+      it('should let the key use its own limit above rateLimit.max', async () => {
+        // Given
+        const page = new ScopedKeyPage(withKeys(1, 3));
+
+        // When
+        const statuses: number[] = [];
+        for (let i = 0; i < 4; i += 1) {
+          statuses.push((await page.get('/accounts', READ_KEY)).status);
+        }
+
+        // Then
+        expect(statuses).toEqual([200, 200, 200, 429]);
+      });
+
+      it('should keep rateLimit.max for another scoped key without rateLimitMax', async () => {
+        // Given
+        const page = new ScopedKeyPage(withKeys(1, 3));
+
+        // When
+        const first = await page.get('/accounts', CONNECT_KEY);
+        const second = await page.get('/accounts', CONNECT_KEY);
+
+        // Then
+        expect(first.status).toBe(200);
+        expect(second.status).toBe(429);
+        expect(second.body.error.code).toBe('RATE_LIMITED');
+      });
+
+      it('should apply a rateLimitMax lower than rateLimit.max', async () => {
+        // Given
+        const page = new ScopedKeyPage(withKeys(5, 1));
+
+        // When
+        const first = await page.get('/accounts', READ_KEY);
+        const second = await page.get('/accounts', READ_KEY);
+
+        // Then
+        expect(first.status).toBe(200);
+        expect(second.status).toBe(429);
+      });
+    });
   });
 });

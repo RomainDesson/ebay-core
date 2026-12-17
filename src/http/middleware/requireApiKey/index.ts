@@ -43,7 +43,11 @@ const pathPattern = (path: string): RegExp =>
       .join('/')}$`,
   );
 
-type CompiledScopedKey = { digest: Buffer; scopes: ReadonlySet<ApiKeyScope> };
+type CompiledScopedKey = {
+  digest: Buffer;
+  scopes: ReadonlySet<ApiKeyScope>;
+  rateLimitMax?: number;
+};
 
 /**
  * Requires `Authorization: Bearer <key>` on every route except the explicit public ones.
@@ -63,6 +67,7 @@ export function requireApiKey({
   const scoped: CompiledScopedKey[] = scopedKeys.map((key) => ({
     digest: Buffer.from(key.sha256, 'hex'),
     scopes: new Set(key.scopes),
+    rateLimitMax: key.rateLimitMax,
   }));
   const routesByScope = (
     Object.entries(scopeRoutes) as [ApiKeyScope, readonly ScopedRoute[]][]
@@ -107,6 +112,8 @@ export function requireApiKey({
       if (isMain || isReadOnly || scopedKey !== undefined) {
         // Rate limiting counts by fingerprint, never by the raw key: one counter per key.
         res.locals.apiKeyFingerprint = received.toString('hex').slice(0, 16);
+        // Own limit of a scoped key, read by the per-key limiter (absent → the common max).
+        res.locals.apiKeyRateLimitMax = scopedKey?.rateLimitMax;
         if (isMain) {
           next();
           return;

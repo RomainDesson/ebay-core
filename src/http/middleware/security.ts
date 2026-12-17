@@ -6,7 +6,7 @@ import { AppError } from '../../errors';
 
 export interface RateLimitOptions {
   windowMs: number;
-  /** Maximum per API key on authenticated routes. */
+  /** Maximum per API key on authenticated routes, unless the key has its own (`res.locals.apiKeyRateLimitMax`). */
   max: number;
   /** Maximum per client IP on public routes and rejected requests (stricter). */
   publicMax: number;
@@ -37,7 +37,7 @@ export function createRateLimiters({ windowMs, max, publicMax }: RateLimitOption
   const keyLimiter = rateLimit({
     ...tooManyRequests,
     windowMs,
-    limit: max,
+    limit: (_req: Request, res: Response) => res.locals.apiKeyRateLimitMax ?? max,
     skip: (_req: Request, res: Response) => !hasKey(res),
     keyGenerator: (_req: Request, res: Response) => String(res.locals.apiKeyFingerprint),
   });
