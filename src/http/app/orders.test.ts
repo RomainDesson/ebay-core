@@ -222,6 +222,73 @@ const refundedOrder = (refunds: unknown[] = [ebayRefund()]) => ({
   paymentSummary: { refunds },
 });
 
+// eBay Amount converted by eBay: `value` in `currency`, the original in `convertedFrom*`.
+const convertedAmount = (
+  value: string,
+  currency: string,
+  convertedFromValue: string,
+  convertedFromCurrency: string,
+) => ({ value, currency, convertedFromValue, convertedFromCurrency });
+
+// Raw amount in GBP only (no EUR value at all), for an EUR order.
+const GBP_ONLY = { value: '5.50', currency: 'GBP' };
+
+type AmountBody = {
+  deliveryCost: unknown;
+  items: { lineTotal: unknown; deliveryCost: unknown; ebayCollectedTaxes: { amount: unknown }[] }[];
+};
+
+// Billed order with one amount replaced, and where the gateway exposes that amount.
+const AMOUNT_CASES: [
+  string,
+  (amount: unknown) => Record<string, unknown>,
+  (body: AmountBody) => unknown,
+][] = [
+  [
+    'a line total',
+    (amount) => {
+      const raw = billedOrder();
+      return { ...raw, lineItems: [{ ...raw.lineItems[0], lineItemCost: amount }] };
+    },
+    (body) => body.items[0].lineTotal,
+  ],
+  [
+    'the order delivery cost',
+    (amount) => {
+      const raw = billedOrder();
+      return { ...raw, pricingSummary: { ...raw.pricingSummary, deliveryCost: amount } };
+    },
+    (body) => body.deliveryCost,
+  ],
+  [
+    'a line delivery cost',
+    (amount) => {
+      const raw = billedOrder();
+      return {
+        ...raw,
+        lineItems: [{ ...raw.lineItems[0], deliveryCost: { shippingCost: amount } }],
+      };
+    },
+    (body) => body.items[0].deliveryCost,
+  ],
+  [
+    'a tax',
+    (amount) => {
+      const raw = billedOrder();
+      return {
+        ...raw,
+        lineItems: [
+          {
+            ...raw.lineItems[0],
+            ebayCollectAndRemitTaxes: [{ taxType: 'VAT', amount, collectionMethod: 'NET' }],
+          },
+        ],
+      };
+    },
+    (body) => body.items[0].ebayCollectedTaxes[0].amount,
+  ],
+];
+
 const httpError = (
   status: number,
   data: unknown = { errors: [{ errorId: 1, message: 'secret-ebay-message' }] },
@@ -768,10 +835,10 @@ describe('GET /accounts/:id/orders?include=details', () => {
         { paymentSummary: { refunds: [ebayRefund({ refundStatus: 'SOMETHING_NEW' })] } },
       ],
       [
-        'a refund in another currency than the total',
+        'a refund in another currency than the total and no value in the order currency',
         {
           paymentSummary: {
-            refunds: [ebayRefund({ amount: { value: '5.50', currency: 'USD' } })],
+            refunds: [ebayRefund({ amount: convertedAmount('5.50', 'USD', '4.00', 'GBP') })],
           },
         },
       ],
@@ -1164,6 +1231,85 @@ describe('GET /accounts/:id/orders/:orderId', () => {
       ]);
       expect(res.body.refundedTotal).toEqual({ amount: '0.30', currency: 'EUR' });
     });
+
+    it('should expose a refund converted by eBay in the order currency, and count it in refundedTotal', async () => {
+      // Given
+      const page = new OrderDetailsPage();
+      page.ebayAnswers(
+        refundedOrder([ebayRefund({ amount: convertedAmount('6.20', 'GBP', '7.30', 'EUR') })]),
+      );
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.refunds[0].amount).toEqual({ amount: '7.30', currency: 'EUR' });
+      expect(res.body.refundedTotal).toEqual({ amount: '7.30', currency: 'EUR' });
+    });
+
+    it('should use the value of a refund already in the order currency whatever it was converted from', async () => {
+      // Given
+      const page = new OrderDetailsPage();
+      page.ebayAnswers(
+        refundedOrder([ebayRefund({ amount: convertedAmount('7.30', 'EUR', '6.20', 'GBP') })]),
+      );
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.refunds[0].amount).toEqual({ amount: '7.30', currency: 'EUR' });
+      expect(res.body.refundedTotal).toEqual({ amount: '7.30', currency: 'EUR' });
+    });
+
+    it('should answer 502 EBAY_API_ERROR when a refund has no value in the order currency', async () => {
+      // Given
+      const page = new OrderDetailsPage();
+      page.ebayAnswers(
+        refundedOrder([ebayRefund({ amount: convertedAmount('5.50', 'USD', '4.00', 'GBP') })]),
+      );
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(502);
+      expect(res.body.error.code).toBe('EBAY_API_ERROR');
+    });
+
+    it.each(AMOUNT_CASES)(
+      'should expose %s in the order currency from convertedFromValue',
+      async (_label, withAmount, read) => {
+        // Given
+        const page = new OrderDetailsPage();
+        page.ebayAnswers(withAmount(convertedAmount('3.90', 'GBP', '4.5', 'EUR')));
+
+        // When
+        const res = await page.get();
+
+        // Then
+        expect(res.status).toBe(200);
+        expect(read(res.body)).toEqual({ amount: '4.50', currency: 'EUR' });
+      },
+    );
+
+    it.each(AMOUNT_CASES)(
+      'should expose %s as eBay sends it when it has no value in the order currency',
+      async (_label, withAmount, read) => {
+        // Given
+        const page = new OrderDetailsPage();
+        page.ebayAnswers(withAmount(GBP_ONLY));
+
+        // When
+        const res = await page.get();
+
+        // Then
+        expect(res.status).toBe(200);
+        expect(read(res.body)).toEqual({ amount: '5.50', currency: 'GBP' });
+      },
+    );
 
     it.each([
       ['an unknown status', { refundStatus: 'SOMETHING_NEW' }],

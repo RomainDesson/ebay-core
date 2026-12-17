@@ -174,7 +174,9 @@ const orderDetailsItemSchema = orderSchema.shape.items.element.extend({
 
 /** A refund of the whole order, as eBay reports it. */
 const refundSchema = z.object({
-  amount: amountSchema,
+  amount: amountSchema.describe(
+    "In the order currency: eBay's converted value when the refund was paid in another currency",
+  ),
   date: z.string().describe('ISO 8601, UTC'),
   status: z.enum(['PENDING', 'REFUNDED', 'FAILED']),
 });

@@ -702,6 +702,8 @@ Format d'une commande :
 
 Le détail ajoute aussi les champs de facturation (voir plus bas).
 
+Devise des montants : un montant qu'eBay a converti (ex. remboursement payé dans la devise d'un acheteur étranger) est exposé dans la devise de `total`, avec la valeur qu'eBay donne dans cette devise, jamais avec un taux calculé par la gateway. Un remboursement sans valeur dans la devise de `total` → `502 EBAY_API_ERROR`. Une ligne, des frais de port ou une taxe sans valeur dans cette devise sont rendus tels qu'eBay les envoie, dans leur propre devise : vérifier `currency` avant d'additionner.
+
 Une commande d'un autre vendeur répond `404 NOT_FOUND`, comme une commande inconnue.
 
 #### `GET /accounts/:id/orders` — commandes
@@ -745,7 +747,7 @@ curl -s "$GW/accounts/$ACCOUNT/orders?status=to_ship&since=2026-11-01T00:00:00Z"
 }
 ```
 
-**Avec `include=details`** (API 1.9.0) : chaque commande est au format du détail (`GET /accounts/:id/orders/:orderId`), mêmes champs et mêmes règles, lue dans le même appel eBay que la page. Pour un client de facturation, une page de 100 commandes coûte ainsi 2 appels eBay au lieu d'environ 300 (3 par détail). Seule différence : `shippedAt` vaut toujours `null` dans la liste. eBay ne donne la date d'expédition que par un appel par commande (`getShippingFulfillments`) : lire le détail de la commande si cette date est nécessaire. Une seule commande invalide (ex. remboursement dans une autre devise) rejette toute la page en `502 EBAY_API_ERROR`. Toute autre valeur de `include` (vide, répétée, en majuscules) → `400 VALIDATION_ERROR`, sans appel eBay.
+**Avec `include=details`** (API 1.9.0) : chaque commande est au format du détail (`GET /accounts/:id/orders/:orderId`), mêmes champs et mêmes règles, lue dans le même appel eBay que la page. Pour un client de facturation, une page de 100 commandes coûte ainsi 2 appels eBay au lieu d'environ 300 (3 par détail). Seule différence : `shippedAt` vaut toujours `null` dans la liste. eBay ne donne la date d'expédition que par un appel par commande (`getShippingFulfillments`) : lire le détail de la commande si cette date est nécessaire. Une seule commande invalide (ex. remboursement sans valeur dans la devise de `total`) rejette toute la page en `502 EBAY_API_ERROR`. Toute autre valeur de `include` (vide, répétée, en majuscules) → `400 VALIDATION_ERROR`, sans appel eBay.
 
 ```bash
 curl -s "$GW/accounts/$ACCOUNT/orders?include=details&pageSize=100" -H "$AUTH"

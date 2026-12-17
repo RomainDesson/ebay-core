@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "ebay-core",
-    "version": "1.9.0",
+    "version": "1.9.1",
     "description": "Gateway for eBay seller accounts. Errors: { \"error\": { \"code\", \"message\", \"details\"? } }."
   },
   "security": [
@@ -6332,7 +6332,8 @@
                                     "amount",
                                     "currency"
                                   ],
-                                  "additionalProperties": false
+                                  "additionalProperties": false,
+                                  "description": "In the order currency: eBay's converted value when the refund was paid in another currency"
                                 },
                                 "date": {
                                   "type": "string",
@@ -7170,7 +7171,8 @@
                               "amount",
                               "currency"
                             ],
-                            "additionalProperties": false
+                            "additionalProperties": false,
+                            "description": "In the order currency: eBay's converted value when the refund was paid in another currency"
                           },
                           "date": {
                             "type": "string",
