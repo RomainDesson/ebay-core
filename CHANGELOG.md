@@ -54,7 +54,7 @@ Ce que l'outil ne voit pas (sens d'un champ, nouvelle règle métier sur une mê
 
 Correctif, sans changement de forme.
 
-- **Montants convertis par eBay** : un remboursement payé dans une autre devise que la commande (acheteur étranger) faisait échouer la commande en `502 EBAY_API_ERROR`, et avec elle toute la page de `GET /accounts/{id}/orders?include=details`. Il est désormais exposé dans la devise de `total`, avec la valeur qu'eBay donne dans cette devise (jamais un taux calculé par la gateway), et compte dans `refundedTotal`. Même règle pour les lignes, les frais de port et les taxes. Seul un montant sans valeur dans la devise de `total` reste `502 EBAY_API_ERROR`. Règles : [API.md, « Commandes »](src/http/API.md#commandes).
+- **Montants convertis par eBay** : un remboursement payé dans une autre devise que la commande (acheteur étranger) faisait échouer la commande en `502 EBAY_API_ERROR`, et avec elle toute la page de `GET /accounts/{id}/orders?include=details`. Il est désormais exposé dans la devise de `total`, avec la valeur qu'eBay donne dans cette devise (jamais un taux calculé par la gateway), et compte dans `refundedTotal`. Même conversion pour les lignes, les frais de port et les taxes quand eBay donne une valeur dans la devise de `total` ; sinon ils restent tels qu'eBay les envoie, comme avant. Seul un remboursement sans valeur dans la devise de `total` reste `502 EBAY_API_ERROR`. Règles : [API.md, « Commandes »](src/http/API.md#commandes).
 
 ## 1.9.0
 

@@ -131,11 +131,21 @@ const amountIn = (amount: EbayAmount | undefined, currency: string, what: string
   throw invalidResponse(`order ${what} without a value in the order currency`);
 };
 
-const optionalAmountIn = (
+// Lines, delivery costs and taxes: eBay's amount as is when none is in the order currency (no new 502).
+const amountPreferring = (
   amount: EbayAmount | undefined,
   currency: string,
   what: string,
-): Amount | null => (amount === undefined ? null : amountIn(amount, currency, what));
+): Amount =>
+  amount?.convertedFromCurrency === currency && amount.currency !== currency
+    ? amountIn(amount, currency, what)
+    : amountOf(amount, what);
+
+const optionalAmountPreferring = (
+  amount: EbayAmount | undefined,
+  currency: string,
+  what: string,
+): Amount | null => (amount === undefined ? null : amountPreferring(amount, currency, what));
 
 const dateOf = (value: string | undefined, what: string): string => {
   const date = new Date(required(value, what));
@@ -187,7 +197,7 @@ const toOrder = (order: EbayOrder): Order => {
       title: required(item.title, 'title'),
       sku: item.sku ?? null,
       quantity: quantityOf(item.quantity),
-      lineTotal: amountIn(item.lineItemCost, total.currency, 'line total'),
+      lineTotal: amountPreferring(item.lineItemCost, total.currency, 'line total'),
     })),
   };
 };
@@ -287,10 +297,14 @@ const itemsOf = (
 ): OrderDetails['items'] =>
   lineItemsOf(order).map((line, index) => ({
     ...items[index],
-    deliveryCost: optionalAmountIn(line.deliveryCost?.shippingCost, currency, 'line delivery cost'),
+    deliveryCost: optionalAmountPreferring(
+      line.deliveryCost?.shippingCost,
+      currency,
+      'line delivery cost',
+    ),
     ebayCollectedTaxes: (line.ebayCollectAndRemitTaxes ?? []).map((tax) => ({
       type: required(tax.taxType, 'tax type'),
-      amount: amountIn(tax.amount, currency, 'tax'),
+      amount: amountPreferring(tax.amount, currency, 'tax'),
       method: tax.collectionMethod ?? null,
     })),
   }));
@@ -364,7 +378,11 @@ const toOrderDetails = (data: EbayOrderDetails, shippedAt: string | null): Order
     buyer: buyerOf(data),
     items: itemsOf(data, order.items, currency),
     shipTo: shipToOf(data),
-    deliveryCost: optionalAmountIn(data.pricingSummary?.deliveryCost, currency, 'delivery cost'),
+    deliveryCost: optionalAmountPreferring(
+      data.pricingSummary?.deliveryCost,
+      currency,
+      'delivery cost',
+    ),
     paidAt: paidAtOf(data),
     shippedAt,
     shippingService:

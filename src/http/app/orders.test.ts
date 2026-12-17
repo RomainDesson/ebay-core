@@ -1296,8 +1296,8 @@ describe('GET /accounts/:id/orders/:orderId', () => {
     );
 
     it.each(AMOUNT_CASES)(
-      'should answer 502 EBAY_API_ERROR when %s has no value in the order currency',
-      async (_label, withAmount) => {
+      'should expose %s as eBay sends it when it has no value in the order currency',
+      async (_label, withAmount, read) => {
         // Given
         const page = new OrderDetailsPage();
         page.ebayAnswers(withAmount(GBP_ONLY));
@@ -1306,8 +1306,8 @@ describe('GET /accounts/:id/orders/:orderId', () => {
         const res = await page.get();
 
         // Then
-        expect(res.status).toBe(502);
-        expect(res.body.error.code).toBe('EBAY_API_ERROR');
+        expect(res.status).toBe(200);
+        expect(read(res.body)).toEqual({ amount: '5.50', currency: 'GBP' });
       },
     );
 
