@@ -153,9 +153,21 @@ describe('OpenAPI document', () => {
 
       // Then
       expect(doc.openapi).toBe('3.1.0');
-      expect(get(info, 'version')).toBe('1.9.1');
+      expect(get(info, 'version')).toBe('1.10.0');
       expect(typeof get(info, 'title')).toBe('string');
       expect((get(info, 'title') as string).length).toBeGreaterThan(0);
+    });
+
+    it('should declare reconnectRequired as a required boolean on the account summary and details', () => {
+      // Given / When
+      const summary = okSchema('GET /accounts/{id}');
+      const list = get(okSchema('GET /accounts'), 'properties', 'items', 'items');
+
+      // Then
+      for (const schema of [summary, list]) {
+        expect(get(schema, 'properties', 'reconnectRequired', 'type')).toBe('boolean');
+        expect(get(schema, 'required')).toContain('reconnectRequired');
+      }
     });
 
     it('should protect everything with a bearer key by default', () => {

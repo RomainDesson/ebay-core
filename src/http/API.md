@@ -315,9 +315,9 @@ Pour reconnecter : `POST /accounts/:id/reauth`, puis même parcours que la conne
 
 ### Scopes
 
-La gateway demande à eBay une liste fixe de droits (scopes) : annonces (lecture et écriture), commandes, identité du vendeur. Le client ne les voit jamais.
+La gateway demande à eBay une liste fixe de droits (scopes) : annonces (lecture et écriture), commandes, identité du vendeur et, depuis l'API 1.10.0, ceux des domaines à venir (statistiques, finances, messages, retours, réclamations, annulations, litiges de paiement, notifications, évaluations). Le client ne les voit jamais.
 
-Si une version de la gateway ajoute un scope, les comptes existants ne l'ont pas. Les opérations qui l'exigent répondent `EBAY_AUTH_REQUIRED` (message : reconnecter avec `/reauth`), les autres continuent de marcher. `POST /accounts/:id/reauth` sur un tel compte le passe en `NEEDS_REAUTH` et donne l'`authUrl`. Sur un compte qui a déjà tous ses scopes : `409 ACCOUNT_ALREADY_CONNECTED`.
+Si une version de la gateway ajoute un scope, les comptes existants ne l'ont pas : leur `reconnectRequired` passe à `true`. Les opérations qui l'exigent répondent `EBAY_AUTH_REQUIRED` (message : reconnecter avec `/reauth`), les autres continuent de marcher. `POST /accounts/:id/reauth` sur un tel compte le passe en `NEEDS_REAUTH` et donne l'`authUrl`. Sur un compte qui a déjà tous ses scopes : `409 ACCOUNT_ALREADY_CONNECTED`.
 
 ### Suppression
 
@@ -412,7 +412,8 @@ curl -s -X POST $GW/accounts -H "$AUTH" -H 'Content-Type: application/json' \
     "ebayUserId": null,
     "status": "PENDING",
     "marketplaceId": "EBAY_FR",
-    "createdAt": "2026-12-01T10:00:00.000Z"
+    "createdAt": "2026-12-01T10:00:00.000Z",
+    "reconnectRequired": false
   },
   "authUrl": "https://auth.ebay.com/oauth2/authorize?client_id=…&state=…"
 }
@@ -437,7 +438,8 @@ curl -s "$GW/accounts?page=1&pageSize=25" -H "$AUTH"
       "ebayUserId": "exampleEbayUserId",
       "status": "CONNECTED",
       "marketplaceId": "EBAY_FR",
-      "createdAt": "2026-12-01T10:00:00.000Z"
+      "createdAt": "2026-12-01T10:00:00.000Z",
+      "reconnectRequired": false
     }
   ],
   "page": 1,
@@ -460,11 +462,12 @@ curl -s $GW/accounts/$ACCOUNT -H "$AUTH"
   "status": "CONNECTED",
   "marketplaceId": "EBAY_FR",
   "createdAt": "2026-12-01T10:00:00.000Z",
+  "reconnectRequired": false,
   "refreshTokenExpiresAt": "2028-06-01T10:00:00.000Z"
 }
 ```
 
-`refreshTokenExpiresAt` : date à laquelle le vendeur devra se reconnecter (`null` si inconnue ou compte jamais connecté). `ebayUserId` est `null` tant que le compte n'a jamais été connecté. Ne fait aucun appel eBay.
+`reconnectRequired` (API 1.10.0, présent sur chaque compte de `GET /accounts` et des réponses de création et de renommage) : `true` quand le compte est `CONNECTED` mais n'a pas encore tous les scopes de la gateway (voir [Scopes](#scopes)), `false` sinon. Ce n'est pas un nouveau statut : le compte marche toujours pour les routes existantes. `refreshTokenExpiresAt` : date à laquelle le vendeur devra se reconnecter (`null` si inconnue ou compte jamais connecté). `ebayUserId` est `null` tant que le compte n'a jamais été connecté. Ne fait aucun appel eBay.
 
 #### `PATCH /accounts/:id` — renommer
 

@@ -123,6 +123,7 @@ const SUMMARY = {
   status: 'CONNECTED',
   marketplaceId: 'EBAY_FR',
   createdAt: '2026-12-03T10:00:00.000Z',
+  reconnectRequired: true,
 };
 
 const STORED_TOKENS = {

@@ -58,6 +58,17 @@ Chaque changement demande un redémarrage de l'application.
 
 Rotation suite à une fuite : changer d'abord la clé qui a fuité (`GATEWAY_API_KEY`, `GATEWAY_READONLY_API_KEY` ou une clé de `GATEWAY_SCOPED_KEYS`), puis les autres selon ce qui a fuité ; si une base ou une sauvegarde a fuité avec la clé de chiffrement, changer aussi `TOKEN_ENCRYPTION_KEY` et révoquer les consentements côté eBay.
 
+## Ajout de scopes eBay : reconnexion des comptes
+
+La liste des scopes demandés à eBay est unique (`EBAY_SCOPES`, `src/ebay/scopes.ts`). Une version qui en ajoute impose de reconnecter chaque compte, une fois.
+
+1. **Avant la release : vérifier les jeux de clés.** Portail développeur eBay > *Application Keys* > *User Tokens*, pour la sandbox **et** la production. Dans l'encadré RuName, *See all* : le paramètre `scope` de l'exemple liste les scopes du jeu de clés. Chaque scope de `EBAY_SCOPES` doit y être. Un seul absent : eBay refuse toute l'URL de connexion (`invalid_scope`), pour tous les comptes, nouveaux comme reconnectés. Un scope absent se demande au support eBay ; en attendant, il sort de la liste.
+2. **Après le déploiement** : rien ne casse. Les comptes gardent les routes existantes ; `GET /accounts` montre `reconnectRequired: true` pour chaque compte `CONNECTED` à qui il manque un scope.
+3. **Reconnecter chaque compte** : depuis le client (bouton « Connecter un compte eBay » de l'application de facturation), ou `POST /accounts/:id/reauth`, puis ouvrir `authUrl` et se connecter avec **le même** vendeur eBay. Le compte passe en `NEEDS_REAUTH` jusqu'à la fin du parcours : les appels eBay de ce compte répondent `EBAY_AUTH_REQUIRED` entre-temps, donc reconnecter un compte à la fois, et aller au bout.
+4. **Vérifier** : `GET /accounts/:id` → `status: CONNECTED` et `reconnectRequired: false`.
+
+Si eBay affiche `invalid_scope` au moment du consentement : le compte reste `NEEDS_REAUTH` (aucune écriture). Revenir à la version précédente (`./deploy.sh <sha> <digest>`, voir « Exploitation courante ») : les tokens n'ont pas changé, le compte refait le parcours avec l'ancienne liste. Puis retirer le scope manquant.
+
 ## Variables obligatoires
 
 `EBAY_SANDBOX`, `EBAY_APP_ID`, `EBAY_CERT_ID`, `EBAY_DEV_ID`, `EBAY_RUNAME`, `GATEWAY_API_KEY` (32 caractères minimum), `DATABASE_URL`, `TOKEN_ENCRYPTION_KEY` (32 octets en base64), `OAUTH_STATE_SECRET` (32 caractères minimum). Une variable manquante ou invalide arrête le démarrage avec la liste des problèmes. Optionnelles : `PORT`, `EBAY_MARKETPLACE_ID`, `TRUST_PROXY`, `LOG_LEVEL`, `RATE_LIMIT_*`, `CORS_ORIGINS`, `GATEWAY_READONLY_API_KEY` (clé en lecture seule : 32 caractères minimum, différente de `GATEWAY_API_KEY`, n'ouvre que `GET` et `HEAD` ; générer avec `openssl rand -base64 32`), `GATEWAY_SCOPED_KEYS` (clés à périmètres : tableau JSON de `{ name, sha256, scopes, rateLimitMax? }`, empreinte seulement ; `rateLimitMax`, entier > 0, remplace `RATE_LIMIT_MAX` pour cette clé), `OAUTH_RETURN_URLS` (URL de retour du callback OAuth autorisées, https, séparées par des virgules).

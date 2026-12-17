@@ -36,6 +36,7 @@ const SUMMARY = {
   status: 'CONNECTED' as const,
   marketplaceId: ACCOUNT.marketplaceId,
   createdAt: ACCOUNT.createdAt,
+  reconnectRequired: false,
 };
 const PENDING_SUMMARY = {
   id: ACCOUNT.id,
@@ -44,6 +45,7 @@ const PENDING_SUMMARY = {
   status: 'PENDING' as const,
   marketplaceId: ACCOUNT.marketplaceId,
   createdAt: ACCOUNT.createdAt,
+  reconnectRequired: false,
 };
 const AUTH_URL = 'https://auth.sandbox.ebay.com/oauth2/authorize?state=signed';
 
@@ -213,6 +215,25 @@ describe('createApp', () => {
     });
 
     describe('GET /accounts/:id', () => {
+      it('should pass reconnectRequired through to the JSON body', async () => {
+        // Given
+        const accountService = makeAccountService();
+        accountService.getAccount.mockResolvedValue({
+          ...SUMMARY,
+          reconnectRequired: true,
+          refreshTokenExpiresAt: null,
+        });
+
+        // When
+        const res = await request(makeApp(HTTP, accountService))
+          .get(`/accounts/${ACCOUNT.id}`)
+          .set(AUTH);
+
+        // Then
+        expect(res.status).toBe(200);
+        expect(res.body.reconnectRequired).toBe(true);
+      });
+
       it('should return the account with its refresh token expiry', async () => {
         const accountService = makeAccountService();
         accountService.getAccount.mockResolvedValue({
