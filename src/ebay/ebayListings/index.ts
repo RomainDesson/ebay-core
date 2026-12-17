@@ -198,12 +198,15 @@ const offerOf = (
   };
 };
 
-/** One rule for the list and the detail; missing required fields reject the whole answer. */
+/**
+ * One rule for the list and the detail, variations included; missing required fields reject the
+ * whole answer.
+ */
 const toListing = (
   client: EbayApiClient,
   item: TradingItem,
   status: Listing['status'],
-): Listing => {
+): ListingDetails => {
   const id = required(item.ItemID, 'id');
   const { hasVariations, ...offer } = offerOf(item, id);
   return {
@@ -217,6 +220,7 @@ const toListing = (
     imageUrl: imageOf(item),
     status,
     hasVariations,
+    variations: variationsOf(item).map((variation) => toVariation(variation, id)),
   };
 };
 
@@ -308,11 +312,11 @@ const matches = (item: TradingItem, listing: Listing, q: string): boolean =>
  */
 const search = async (
   fetchPage: (page: number, pageSize: number) => Promise<TradingPage>,
-  toListingOf: (item: TradingItem) => Listing,
+  toListingOf: (item: TradingItem) => ListingDetails,
   { q, page, pageSize }: Required<ListingQuery>,
   { ebayPageSize, maxPages, concurrency, narrowHint }: SearchPlan,
-): Promise<{ items: Listing[]; total: number }> => {
-  const found = ({ items }: TradingPage): Listing[] =>
+): Promise<{ items: ListingDetails[]; total: number }> => {
+  const found = ({ items }: TradingPage): ListingDetails[] =>
     items
       .map((item) => ({ item, listing: toListingOf(item) }))
       .filter(({ item, listing }) => matches(item, listing, q))
@@ -347,7 +351,7 @@ const search = async (
 export async function fetchActiveListings(
   client: EbayApiClient,
   { page, pageSize, q }: ListingQuery,
-): Promise<{ items: Listing[]; total: number }> {
+): Promise<{ items: ListingDetails[]; total: number }> {
   const toActive = (item: TradingItem) => toListing(client, item, 'ACTIVE');
   if (q !== undefined) {
     return search(
@@ -365,7 +369,7 @@ export async function fetchActiveListings(
 export async function fetchEndedListings(
   client: EbayApiClient,
   { page, pageSize, q, endedSince }: EndedListingQuery,
-): Promise<{ items: Listing[]; total: number }> {
+): Promise<{ items: ListingDetails[]; total: number }> {
   // One window for every page of a search; at most 90 days, under GetSellerList's 120.
   const window = {
     from: new Date(endedSince).toISOString(),
@@ -416,11 +420,7 @@ export async function fetchListing(
   }
   const status = LISTING_STATUSES.get(item.SellingStatus?.ListingStatus);
   if (!status) throw invalidResponse('listing status unknown');
-  const listing = toListing(client, item, status);
-  return {
-    ...listing,
-    variations: variationsOf(item).map((variation) => toVariation(variation, listing.id)),
-  };
+  return toListing(client, item, status);
 }
 
 /** A listing change: at least one field; only the fields given are sent to eBay. */

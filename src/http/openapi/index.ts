@@ -3,8 +3,8 @@ import {
   accountDetailsSchema,
   accountSummarySchema,
   listingDetailsSchema,
-  listingSchema,
   orderDetailsSchema,
+  orderListItemSchema,
   orderSchema,
   pageSchema,
   sellerIdentitySchema,
@@ -177,7 +177,7 @@ const ROUTES: RouteSpec[] = [
     operationId: 'listListings',
     summary: 'One page of active or ended listings, optionally searched by title or SKU',
     query: listListingsQuerySchema,
-    response: pageSchema(listingSchema),
+    response: pageSchema(listingDetailsSchema),
     errors: ['VALIDATION_ERROR', 'LISTING_SEARCH_TOO_LARGE', ...TRADING_READ],
   },
   {
@@ -223,7 +223,7 @@ const ROUTES: RouteSpec[] = [
     operationId: 'listOrders',
     summary: 'One page of orders of the seller',
     query: listOrdersQuerySchema,
-    response: pageSchema(orderSchema),
+    response: pageSchema(orderListItemSchema),
     errors: ['VALIDATION_ERROR', ...EBAY_READ],
   },
   {

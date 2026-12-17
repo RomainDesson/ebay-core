@@ -25,6 +25,8 @@ export interface Shipment {
 export interface OrderQuery {
   status?: 'to_ship' | 'shipped';
   since?: string;
+  /** Each order in the detail format (OrderDetails), from the same single getOrders call. */
+  include?: 'details';
   page: number;
   pageSize: number;
 }
@@ -32,6 +34,9 @@ export interface OrderQuery {
 interface EbayAmount {
   value?: string;
   currency?: string;
+  /** Amount before eBay's conversion; sent only when eBay converted it. */
+  convertedFromValue?: string;
+  convertedFromCurrency?: string;
 }
 
 interface EbayAddress {
@@ -117,8 +122,30 @@ const amountOf = (amount: EbayAmount | undefined, what: string): Amount => ({
   currency: required(amount?.currency, `${what} currency`),
 });
 
-const optionalAmountOf = (amount: EbayAmount | undefined, what: string): Amount | null =>
-  amount === undefined ? null : amountOf(amount, what);
+// eBay's own value in the order currency, either side of its conversion; never a computed rate.
+const amountIn = (amount: EbayAmount | undefined, currency: string, what: string): Amount => {
+  if (amount?.currency === currency) return amountOf(amount, what);
+  if (amount?.convertedFromCurrency === currency) {
+    return { amount: decimalAmount(amount.convertedFromValue, what), currency };
+  }
+  throw invalidResponse(`order ${what} without a value in the order currency`);
+};
+
+// Lines, delivery costs and taxes: eBay's amount as is when none is in the order currency (no new 502).
+const amountPreferring = (
+  amount: EbayAmount | undefined,
+  currency: string,
+  what: string,
+): Amount =>
+  amount?.convertedFromCurrency === currency && amount.currency !== currency
+    ? amountIn(amount, currency, what)
+    : amountOf(amount, what);
+
+const optionalAmountPreferring = (
+  amount: EbayAmount | undefined,
+  currency: string,
+  what: string,
+): Amount | null => (amount === undefined ? null : amountPreferring(amount, currency, what));
 
 const dateOf = (value: string | undefined, what: string): string => {
   const date = new Date(required(value, what));
@@ -156,41 +183,42 @@ const lineItemsOf = (order: EbayOrder): NonNullable<EbayOrder['lineItems']> => {
 };
 
 /** Missing required fields reject the whole answer: an Order never holds placeholders. */
-const toOrder = (order: EbayOrder): Order => ({
-  id: required(order.orderId, 'id'),
-  createdAt: dateOf(order.creationDate, 'creation date'),
-  status: statusOf(order),
-  paymentStatus: paymentStatusOf(order),
-  buyer: { username: required(order.buyer?.username, 'buyer username') },
-  total: amountOf(order.pricingSummary?.total, 'total'),
-  items: lineItemsOf(order).map((item) => ({
-    listingId: required(item.legacyItemId, 'listing id'),
-    title: required(item.title, 'title'),
-    sku: item.sku ?? null,
-    quantity: quantityOf(item.quantity),
-    lineTotal: amountOf(item.lineItemCost, 'line total'),
-  })),
-});
+const toOrder = (order: EbayOrder): Order => {
+  const total = amountOf(order.pricingSummary?.total, 'total');
+  return {
+    id: required(order.orderId, 'id'),
+    createdAt: dateOf(order.creationDate, 'creation date'),
+    status: statusOf(order),
+    paymentStatus: paymentStatusOf(order),
+    buyer: { username: required(order.buyer?.username, 'buyer username') },
+    total,
+    items: lineItemsOf(order).map((item) => ({
+      listingId: required(item.legacyItemId, 'listing id'),
+      title: required(item.title, 'title'),
+      sku: item.sku ?? null,
+      quantity: quantityOf(item.quantity),
+      lineTotal: amountPreferring(item.lineItemCost, total.currency, 'line total'),
+    })),
+  };
+};
 
 // Case ignored, as for listings: eBay usernames are not case-sensitive.
 const isSoldBy = (order: EbayOrder, username: string): boolean =>
   order.sellerId?.toLowerCase() === username.toLowerCase();
 
-/**
- * Orders of the seller named `sellerUsername` (Sell Fulfillment getOrders), one page. Without
- * `since`, eBay only returns the orders of the last 90 days.
- */
-export async function fetchOrders(
+/** One raw page of getOrders, every order checked to be the seller's. */
+const fetchOrdersPage = async (
   client: EbayApiClient,
   query: OrderQuery,
   sellerUsername: () => Promise<string>,
-): Promise<{ items: Order[]; total: number }> {
+): Promise<{ orders: EbayOrderDetails[]; total: number }> => {
   // Errors go up raw: withAccount translates them (a 401 forces one refresh and a replay).
-  const data: { orders?: EbayOrder[]; total?: number } = await client.sell.fulfillment.getOrders({
-    filter: filterOf(query),
-    limit: query.pageSize,
-    offset: (query.page - 1) * query.pageSize,
-  });
+  const data: { orders?: EbayOrderDetails[]; total?: number } =
+    await client.sell.fulfillment.getOrders({
+      filter: filterOf(query),
+      limit: query.pageSize,
+      offset: (query.page - 1) * query.pageSize,
+    });
   if (!Number.isInteger(data.total)) throw invalidResponse('orders without total');
   const orders = data.orders ?? [];
   // eBay scopes getOrders to the token's seller: another seller's order is an anomaly, and
@@ -201,7 +229,26 @@ export async function fetchOrders(
       throw invalidResponse('order of another seller');
     }
   }
-  return { items: orders.map(toOrder), total: data.total as number };
+  return { orders, total: data.total as number };
+};
+
+/**
+ * Orders of the seller named `sellerUsername` (Sell Fulfillment getOrders), one page. Without
+ * `since`, eBay only returns the orders of the last 90 days. With include=details, each order is
+ * an OrderDetails from the same call (eBay sends the same Order object as getOrder), shippedAt
+ * null: it would cost one getShippingFulfillments per order.
+ */
+export async function fetchOrders(
+  client: EbayApiClient,
+  query: OrderQuery,
+  sellerUsername: () => Promise<string>,
+): Promise<{ items: Order[] | OrderDetails[]; total: number }> {
+  const { orders, total } = await fetchOrdersPage(client, query, sellerUsername);
+  const items =
+    query.include === 'details'
+      ? orders.map((order) => toOrderDetails(order, null))
+      : orders.map(toOrder);
+  return { items, total };
 }
 
 const orderNotFound = () => new AppError('NOT_FOUND', 'Order not found');
@@ -243,13 +290,21 @@ const buyerOf = (order: EbayOrderDetails): OrderDetails['buyer'] => {
   };
 };
 
-const itemsOf = (order: EbayOrderDetails, items: Order['items']): OrderDetails['items'] =>
+const itemsOf = (
+  order: EbayOrderDetails,
+  items: Order['items'],
+  currency: string,
+): OrderDetails['items'] =>
   lineItemsOf(order).map((line, index) => ({
     ...items[index],
-    deliveryCost: optionalAmountOf(line.deliveryCost?.shippingCost, 'line delivery cost'),
+    deliveryCost: optionalAmountPreferring(
+      line.deliveryCost?.shippingCost,
+      currency,
+      'line delivery cost',
+    ),
     ebayCollectedTaxes: (line.ebayCollectAndRemitTaxes ?? []).map((tax) => ({
       type: required(tax.taxType, 'tax type'),
-      amount: amountOf(tax.amount, 'tax'),
+      amount: amountPreferring(tax.amount, currency, 'tax'),
       method: tax.collectionMethod ?? null,
     })),
   }));
@@ -264,8 +319,7 @@ const paidAtOf = (order: EbayOrderDetails): string | null =>
 // Whitelist: refundId and refundReferenceId are never read.
 const refundsOf = (order: EbayOrderDetails, currency: string): Refund[] =>
   (order.paymentSummary?.refunds ?? []).map((refund) => {
-    const amount = amountOf(refund.amount, 'refund');
-    if (amount.currency !== currency) throw invalidResponse('refund currency differs from order');
+    const amount = amountIn(refund.amount, currency, 'refund');
     const status = orderDetailsSchema.shape.refunds.element.shape.status.safeParse(
       required(refund.refundStatus, 'refund status'),
     );
@@ -311,22 +365,32 @@ export async function fetchOrder(
   sellerUsername: () => Promise<string>,
 ): Promise<OrderDetails> {
   const data = await readOrder(client, orderId, sellerUsername);
+  return toOrderDetails(data, await shippedAtOf(client, data, orderId));
+}
+
+/** One mapping for the detail and the list with details; `shippedAt` is read apart. */
+const toOrderDetails = (data: EbayOrderDetails, shippedAt: string | null): OrderDetails => {
   const order = toOrder(data);
-  const refunds = refundsOf(data, order.total.currency);
+  const { currency } = order.total;
+  const refunds = refundsOf(data, currency);
   return {
     ...order,
     buyer: buyerOf(data),
-    items: itemsOf(data, order.items),
+    items: itemsOf(data, order.items, currency),
     shipTo: shipToOf(data),
-    deliveryCost: optionalAmountOf(data.pricingSummary?.deliveryCost, 'delivery cost'),
+    deliveryCost: optionalAmountPreferring(
+      data.pricingSummary?.deliveryCost,
+      currency,
+      'delivery cost',
+    ),
     paidAt: paidAtOf(data),
-    shippedAt: await shippedAtOf(client, data, orderId),
+    shippedAt,
     shippingService:
       data.fulfillmentStartInstructions?.[0]?.shippingStep?.shippingServiceCode ?? null,
     refunds,
-    refundedTotal: refundedTotalOf(refunds, order.total.currency),
+    refundedTotal: refundedTotalOf(refunds, currency),
   };
-}
+};
 
 /** Raw order of the seller; NOT_FOUND when unknown or another seller's. */
 const readOrder = async (

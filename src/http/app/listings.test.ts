@@ -55,6 +55,22 @@ const listing = (n: number) => ({
   status: 'ACTIVE',
   hasVariations: false,
   sku: null,
+  variations: [],
+});
+
+/** A variation as the list and the detail answer it, with the Size attribute. */
+const variationOf = (
+  sku: string,
+  size: string,
+  amount: string,
+  quantityAvailable: number,
+  quantitySold: number,
+) => ({
+  sku,
+  attributes: { Size: size },
+  price: { amount, currency: 'EUR' },
+  quantityAvailable,
+  quantitySold,
 });
 
 const tradingResponse = (itemCount: number, total = itemCount) => {
@@ -559,8 +575,15 @@ describe('GET /accounts/:id/listings', () => {
           quantityAvailable: 9,
           quantitySold: 3,
           hasVariations: true,
+          variations: [
+            variationOf('TS-0', 'S0', '12.00', 3, 1),
+            variationOf('TS-1', 'S1', '9.90', 3, 2),
+            variationOf('TS-2', 'S2', '10.50', 3, 0),
+          ],
         },
       ]);
+      expect(page.tradingBodies('GetItem')).toHaveLength(0);
+      expect(page.ebayRequest.post).toHaveBeenCalledTimes(1);
     });
 
     it('should answer 200 with both a variation listing and a normal one on the same page', async () => {
@@ -578,16 +601,17 @@ describe('GET /accounts/:id/listings', () => {
       expect(res.body.items[1]).toEqual(listing(2));
     });
 
-    it('should not add variations to the items of the list', async () => {
+    it('should answer 502 EBAY_API_ERROR when a variation attribute has no Name', async () => {
       // Given
       const page = new ListingsPage();
-      page.ebayAnswersItems(variationItemXml(1), 1);
+      page.ebayAnswersItems(variationItemXml(1).replace('<Name>Size</Name>', ''), 1);
 
       // When
       const res = await page.get();
 
       // Then
-      expect(res.body.items[0]).not.toHaveProperty('variations');
+      expect(res.status).toBe(502);
+      expect(res.body.error.code).toBe('EBAY_API_ERROR');
     });
 
     it('should handle a single Variation like several', async () => {
@@ -605,6 +629,7 @@ describe('GET /accounts/:id/listings', () => {
         quantityAvailable: 4,
         quantitySold: 2,
         hasVariations: true,
+        variations: [variationOf('TS-0', 'S0', '7.25', 4, 2)],
       });
     });
   });

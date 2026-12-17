@@ -10,12 +10,30 @@ import { describeRoute, enumerateRoutes, type RouteEntry, urlFor } from './testR
 const API_KEY = 'test-gateway-api-key-0123456789abcdef';
 const READ_KEY = 'test-scoped-read-key-0123456789abcdef';
 const CONNECT_KEY = 'test-scoped-connect-key-0123456789ab';
+const LISTINGS_KEY = 'test-scoped-listings-key-0123456789a';
+const BOTH_KEY = 'test-scoped-both-key-0123456789abcde';
+const READ_LISTINGS_KEY = 'test-scoped-read-listings-key-012345';
 
 const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
 
 const SCOPED: ScopedApiKey[] = [
   { name: 'reader', sha256: sha256(READ_KEY), scopes: ['read'] },
-  { name: 'connector', sha256: sha256(CONNECT_KEY), scopes: ['accounts:connect'] },
+  {
+    name: 'connector',
+    sha256: sha256(CONNECT_KEY),
+    scopes: ['accounts:connect'],
+  },
+  { name: 'lister', sha256: sha256(LISTINGS_KEY), scopes: ['listings:write'] },
+  {
+    name: 'both',
+    sha256: sha256(BOTH_KEY),
+    scopes: ['accounts:connect', 'listings:write'],
+  },
+  {
+    name: 'read-lister',
+    sha256: sha256(READ_LISTINGS_KEY),
+    scopes: ['read', 'listings:write'],
+  },
 ];
 
 const HTTP: AppConfig['http'] = {
@@ -124,12 +142,18 @@ const writeCases = new ScopedKeyPage().writeRoutes.map(
 const readCases = new ScopedKeyPage().readRoutes.map(
   (route) => [describeRoute(route), route] as const,
 );
-const connectCases = writeCases.filter(([name]) =>
-  Object.values(SCOPE_ROUTES)
-    .flat()
-    .some((route) => `${route.method} ${route.path}` === name),
-);
-const otherWriteCases = writeCases.filter(([name]) => !connectCases.some(([n]) => n === name));
+const casesOf = (scope: string) =>
+  writeCases.filter(([name]) =>
+    (Object.entries(SCOPE_ROUTES).find(([key]) => key === scope)?.[1] ?? []).some(
+      (route) => `${route.method} ${route.path}` === name,
+    ),
+  );
+const connectCases = casesOf('accounts:connect');
+const listingsCases = casesOf('listings:write');
+const scopedWriteCases = [...connectCases, ...listingsCases];
+const otherWriteCases = writeCases.filter(([name]) => !scopedWriteCases.some(([n]) => n === name));
+const notConnectCases = writeCases.filter(([name]) => !connectCases.some(([n]) => n === name));
+const notListingsCases = writeCases.filter(([name]) => !listingsCases.some(([n]) => n === name));
 
 describe('scoped API keys at the app level', () => {
   describe('SCOPE_ROUTES', () => {
@@ -141,6 +165,20 @@ describe('scoped API keys at the app level', () => {
       expect(routes).toEqual([
         { method: 'POST', path: '/accounts' },
         { method: 'POST', path: '/accounts/:id/reauth' },
+      ]);
+    });
+
+    it('should declare the two PATCH listing routes, in this order, for listings:write', () => {
+      // Given / When
+      const routes = SCOPE_ROUTES['listings:write'];
+
+      // Then
+      expect(routes).toEqual([
+        { method: 'PATCH', path: '/accounts/:id/listings/:itemId' },
+        {
+          method: 'PATCH',
+          path: '/accounts/:id/listings/:itemId/variations/:sku',
+        },
       ]);
     });
 
@@ -175,7 +213,9 @@ describe('scoped API keys at the app level', () => {
         // Then
         expect(res.status).toBe(403);
         expect(res.body.error.code).toBe('API_KEY_SCOPE_MISSING');
-        expect(res.body.error.details).toEqual({ requiredScope: page.scopeOf(route) });
+        expect(res.body.error.details).toEqual({
+          requiredScope: page.scopeOf(route),
+        });
         expect(res.headers['www-authenticate']).toBeUndefined();
         expect(page.serviceCalls()).toEqual([]);
       },
@@ -216,12 +256,14 @@ describe('scoped API keys at the app level', () => {
       const declared = Object.values(SCOPE_ROUTES).flat().length;
 
       // When / Then
-      expect(connectCases).toHaveLength(declared);
+      expect(connectCases).toHaveLength(SCOPE_ROUTES['accounts:connect'].length);
+      expect(listingsCases).toHaveLength(SCOPE_ROUTES['listings:write'].length);
+      expect(scopedWriteCases).toHaveLength(declared);
       expect(otherWriteCases).not.toHaveLength(0);
     });
 
-    it.each(otherWriteCases)(
-      '%s: should answer 403 API_KEY_SCOPE_MISSING with requiredScope null',
+    it.each(notConnectCases)(
+      '%s: should answer 403 API_KEY_SCOPE_MISSING with the scope that opens it, or null',
       async (_name, route) => {
         // Given
         const page = new ScopedKeyPage();
@@ -232,7 +274,7 @@ describe('scoped API keys at the app level', () => {
         // Then
         expect(res.status).toBe(403);
         expect(res.body.error.code).toBe('API_KEY_SCOPE_MISSING');
-        expect(res.body.error.details).toEqual({ requiredScope: null });
+        expect(res.body.error.details).toEqual({ requiredScope: page.scopeOf(route) });
         expect(page.serviceCalls()).toEqual([]);
       },
     );
@@ -253,6 +295,121 @@ describe('scoped API keys at the app level', () => {
         expect(page.serviceCalls()).toEqual([]);
       },
     );
+  });
+
+  describe('key with listings:write only', () => {
+    it.each(listingsCases)('%s: should reach the route', async (_name, route) => {
+      // Given
+      const page = new ScopedKeyPage();
+
+      // When
+      const res = await page.call(route, LISTINGS_KEY);
+
+      // Then
+      expect(res.status).not.toBe(401);
+      expect(res.status).not.toBe(403);
+    });
+
+    it.each(notListingsCases)(
+      '%s: should answer 403 API_KEY_SCOPE_MISSING with the scope that opens it, or null',
+      async (_name, route) => {
+        // Given
+        const page = new ScopedKeyPage();
+
+        // When
+        const res = await page.call(route, LISTINGS_KEY);
+
+        // Then
+        expect(res.status).toBe(403);
+        expect(res.body.error.code).toBe('API_KEY_SCOPE_MISSING');
+        expect(res.body.error.details).toEqual({ requiredScope: page.scopeOf(route) });
+        expect(page.serviceCalls()).toEqual([]);
+      },
+    );
+
+    it.each(readCases)(
+      '%s: should answer 403 API_KEY_SCOPE_MISSING with requiredScope read',
+      async (_name, route) => {
+        // Given
+        const page = new ScopedKeyPage();
+
+        // When
+        const res = await page.call(route, LISTINGS_KEY);
+
+        // Then
+        expect(res.status).toBe(403);
+        expect(res.body.error.code).toBe('API_KEY_SCOPE_MISSING');
+        expect(res.body.error.details).toEqual({ requiredScope: 'read' });
+        expect(page.serviceCalls()).toEqual([]);
+      },
+    );
+
+    it.each(['/accounts/acc-1/listings/123/', '/accounts/acc-1/listings/123/variations/SKU-1/'])(
+      'PATCH %s: should not match a trailing slash',
+      async (path) => {
+        // Given
+        const page = new ScopedKeyPage();
+
+        // When
+        const res = await request(page.app)
+          .patch(path)
+          .set('Authorization', `Bearer ${LISTINGS_KEY}`)
+          .send({});
+
+        // Then
+        expect(res.status).toBe(403);
+        expect(res.body.error.code).toBe('API_KEY_SCOPE_MISSING');
+        expect(res.body.error.details).toEqual({ requiredScope: null });
+        expect(page.serviceCalls()).toEqual([]);
+      },
+    );
+  });
+
+  describe('key with accounts:connect and listings:write', () => {
+    it.each(scopedWriteCases)('%s: should reach the route', async (_name, route) => {
+      // Given
+      const page = new ScopedKeyPage();
+
+      // When
+      const res = await page.call(route, BOTH_KEY);
+
+      // Then
+      expect(res.status).not.toBe(401);
+      expect(res.status).not.toBe(403);
+    });
+
+    it.each(otherWriteCases)(
+      '%s: should answer 403 API_KEY_SCOPE_MISSING with requiredScope null',
+      async (_name, route) => {
+        // Given
+        const page = new ScopedKeyPage();
+
+        // When
+        const res = await page.call(route, BOTH_KEY);
+
+        // Then
+        expect(res.status).toBe(403);
+        expect(res.body.error.details).toEqual({ requiredScope: null });
+        expect(page.serviceCalls()).toEqual([]);
+      },
+    );
+  });
+
+  describe('key with read and listings:write', () => {
+    it('should still reach every read route', async () => {
+      // Given
+      const page = new ScopedKeyPage();
+
+      // When
+      const statuses = await Promise.all(
+        page.readRoutes.map(async (route) => (await page.call(route, READ_LISTINGS_KEY)).status),
+      );
+
+      // Then
+      for (const status of statuses) {
+        expect([401, 403]).not.toContain(status);
+      }
+    });
   });
 
   describe('main key', () => {

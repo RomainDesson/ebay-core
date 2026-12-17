@@ -222,6 +222,73 @@ const refundedOrder = (refunds: unknown[] = [ebayRefund()]) => ({
   paymentSummary: { refunds },
 });
 
+// eBay Amount converted by eBay: `value` in `currency`, the original in `convertedFrom*`.
+const convertedAmount = (
+  value: string,
+  currency: string,
+  convertedFromValue: string,
+  convertedFromCurrency: string,
+) => ({ value, currency, convertedFromValue, convertedFromCurrency });
+
+// Raw amount in GBP only (no EUR value at all), for an EUR order.
+const GBP_ONLY = { value: '5.50', currency: 'GBP' };
+
+type AmountBody = {
+  deliveryCost: unknown;
+  items: { lineTotal: unknown; deliveryCost: unknown; ebayCollectedTaxes: { amount: unknown }[] }[];
+};
+
+// Billed order with one amount replaced, and where the gateway exposes that amount.
+const AMOUNT_CASES: [
+  string,
+  (amount: unknown) => Record<string, unknown>,
+  (body: AmountBody) => unknown,
+][] = [
+  [
+    'a line total',
+    (amount) => {
+      const raw = billedOrder();
+      return { ...raw, lineItems: [{ ...raw.lineItems[0], lineItemCost: amount }] };
+    },
+    (body) => body.items[0].lineTotal,
+  ],
+  [
+    'the order delivery cost',
+    (amount) => {
+      const raw = billedOrder();
+      return { ...raw, pricingSummary: { ...raw.pricingSummary, deliveryCost: amount } };
+    },
+    (body) => body.deliveryCost,
+  ],
+  [
+    'a line delivery cost',
+    (amount) => {
+      const raw = billedOrder();
+      return {
+        ...raw,
+        lineItems: [{ ...raw.lineItems[0], deliveryCost: { shippingCost: amount } }],
+      };
+    },
+    (body) => body.items[0].deliveryCost,
+  ],
+  [
+    'a tax',
+    (amount) => {
+      const raw = billedOrder();
+      return {
+        ...raw,
+        lineItems: [
+          {
+            ...raw.lineItems[0],
+            ebayCollectAndRemitTaxes: [{ taxType: 'VAT', amount, collectionMethod: 'NET' }],
+          },
+        ],
+      };
+    },
+    (body) => body.items[0].ebayCollectedTaxes[0].amount,
+  ],
+];
+
 const httpError = (
   status: number,
   data: unknown = { errors: [{ errorId: 1, message: 'secret-ebay-message' }] },
@@ -616,6 +683,223 @@ describe('GET /accounts/:id/orders', () => {
   });
 });
 
+const SECOND_ORDER_ID = '27-12345-67891';
+const ORDERS_URL = 'https://api.sandbox.ebay.com/sell/fulfillment/v1/order';
+
+// Raw details orders as eBay sends them in one getOrders page: a shipped billed one and a NOT_STARTED one.
+const rawDetailedPage = () => [billedOrder(), { ...ebayOrderDetail(), orderId: SECOND_ORDER_ID }];
+
+const billedDetails = () => ({
+  ...orderDetails(),
+  status: 'SHIPPED',
+  deliveryCost: { amount: '4.50', currency: 'EUR' },
+  paidAt: '2026-11-01T09:20:00.000Z',
+  shippedAt: null,
+  shippingService: 'FR_ColissimoSuivi',
+  items: [
+    {
+      ...order(1).items[0],
+      deliveryCost: { amount: '4.50', currency: 'EUR' },
+      ebayCollectedTaxes: [
+        { type: 'VAT', amount: { amount: '2.10', currency: 'EUR' }, method: 'NET' },
+        { type: 'GST', amount: { amount: '1.00', currency: 'EUR' }, method: null },
+      ],
+    },
+  ],
+});
+
+describe('GET /accounts/:id/orders?include=details', () => {
+  const calledUrls = (page: OrdersPage): string[] =>
+    page.ebayRequest.get.mock.calls.map(([url]: [string]) => url);
+
+  describe('items', () => {
+    it('should return each order in the OrderDetails format from the single getOrders call', async () => {
+      // Given
+      const page = new OrdersPage();
+      page.ebayAnswersOrders(rawDetailedPage(), 2);
+
+      // When
+      const res = await page.get('?include=details');
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({
+        items: [billedDetails(), { ...orderDetails(), id: SECOND_ORDER_ID }],
+        page: 1,
+        pageSize: 25,
+        total: 2,
+      });
+    });
+
+    it('should call getOrders once with the usual params and the identity once, never getOrder nor getShippingFulfillments', async () => {
+      // Given
+      const page = new OrdersPage();
+      page.ebayAnswersOrders(rawDetailedPage(), 2);
+      const plain = new OrdersPage();
+      plain.ebayAnswersOrders(rawDetailedPage(), 2);
+      await plain.get('?status=shipped&page=2&pageSize=10');
+
+      // When
+      await page.get('?include=details&status=shipped&page=2&pageSize=10');
+
+      // Then
+      expect(calledUrls(page)).toEqual([ORDERS_URL, IDENTITY_URL]);
+      expect(page.ebayParams).toEqual(plain.ebayParams);
+    });
+
+    it('should answer a null shippedAt for a FULFILLED order', async () => {
+      // Given
+      const page = new OrdersPage();
+      page.ebayAnswersOrders([billedOrder()], 1);
+
+      // When
+      const res = await page.get('?include=details');
+
+      // Then
+      expect(res.body.items[0].status).toBe('SHIPPED');
+      expect(res.body.items[0].shippedAt).toBeNull();
+    });
+
+    it('should not call the identity for an empty page', async () => {
+      // Given
+      const page = new OrdersPage();
+      page.ebayAnswersOrders([], 0);
+
+      // When
+      const res = await page.get('?include=details');
+
+      // Then
+      expect(res.body).toEqual({ items: [], page: 1, pageSize: 25, total: 0 });
+      expect(calledUrls(page)).toEqual([ORDERS_URL]);
+    });
+
+    it('should never expose a phone, a company name nor the shipTo email', async () => {
+      // Given
+      const page = new OrdersPage();
+      page.ebayAnswersOrders(rawDetailedPage(), 2);
+
+      // When
+      const res = await page.get('?include=details');
+
+      // Then
+      for (const value of ['0605060708', '0601020304', 'Dupont SARL', 'marie.martin@example.com']) {
+        expect(res.text).not.toContain(value);
+      }
+    });
+
+    it('should leave the list without include free of detail fields', async () => {
+      // Given
+      const page = new OrdersPage();
+      page.ebayAnswersOrders(rawDetailedPage(), 2);
+
+      // When
+      const res = await page.get();
+
+      // Then
+      for (const item of res.body.items) {
+        expect(item).not.toHaveProperty('shipTo');
+        expect(item).not.toHaveProperty('refunds');
+        expect(item.buyer).toEqual({ username: 'buyer_1' });
+      }
+    });
+  });
+
+  describe('filters and pagination', () => {
+    it('should combine status, since and pagination with include=details', async () => {
+      // Given
+      const page = new OrdersPage();
+      page.ebayAnswersOrders(rawDetailedPage(), 25);
+
+      // When
+      const res = await page.get(
+        '?include=details&status=to_ship&since=2026-11-01T00:00:00Z&page=3&pageSize=10',
+      );
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ page: 3, pageSize: 10, total: 25 });
+      expect(res.body.items[0]).toHaveProperty('shipTo');
+      expect(page.ebayParams).toMatchObject({
+        filter:
+          'creationdate:[2026-11-01T00:00:00.000Z..],orderfulfillmentstatus:{NOT_STARTED|IN_PROGRESS}',
+        offset: 20,
+        limit: 10,
+      });
+    });
+  });
+
+  describe('invalid detail data', () => {
+    it.each([
+      [
+        'an unknown refund status',
+        { paymentSummary: { refunds: [ebayRefund({ refundStatus: 'SOMETHING_NEW' })] } },
+      ],
+      [
+        'a refund in another currency than the total and no value in the order currency',
+        {
+          paymentSummary: {
+            refunds: [ebayRefund({ amount: convertedAmount('5.50', 'USD', '4.00', 'GBP') })],
+          },
+        },
+      ],
+      ['an invalid paymentDate', { paymentSummary: { payments: [{ paymentDate: 'yesterday' }] } }],
+    ])(
+      'should reject the whole page with 502 EBAY_API_ERROR when an order has %s',
+      async (_label, override) => {
+        // Given
+        const page = new OrdersPage();
+        page.ebayAnswersOrders(
+          [
+            { ...ebayOrderDetail(), orderId: SECOND_ORDER_ID },
+            { ...billedOrder(), ...override },
+          ],
+          2,
+        );
+
+        // When
+        const res = await page.get('?include=details');
+
+        // Then
+        expect(res.status).toBe(502);
+        expect(res.body.error.code).toBe('EBAY_API_ERROR');
+      },
+    );
+  });
+
+  describe('seller check', () => {
+    it('should accept a sellerId that differs from the username only by case', async () => {
+      // Given
+      const page = new OrdersPage();
+      page.ebayAnswersOrders([{ ...ebayOrderDetail(), sellerId: SELLER.toUpperCase() }], 1);
+
+      // When
+      const res = await page.get('?include=details');
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.items[0]).toHaveProperty('shipTo');
+    });
+  });
+
+  describe('invalid include', () => {
+    it.each(['include=foo', 'include=', 'include=details&include=details', 'include=DETAILS'])(
+      'should answer 400 VALIDATION_ERROR for ?%s, without calling eBay',
+      async (query) => {
+        // Given
+        const page = new OrdersPage();
+
+        // When
+        const res = await page.get(`?${query}`);
+
+        // Then
+        expect(res.status).toBe(400);
+        expect(res.body.error.code).toBe('VALIDATION_ERROR');
+        expect(page.ebayRequest.get).not.toHaveBeenCalled();
+      },
+    );
+  });
+});
+
 /** Consumer-facing order detail: GET /accounts/:id/orders/:orderId. */
 class OrderDetailsPage {
   readonly ebayRequest: ReturnType<typeof setup>['ebayRequest'];
@@ -947,6 +1231,85 @@ describe('GET /accounts/:id/orders/:orderId', () => {
       ]);
       expect(res.body.refundedTotal).toEqual({ amount: '0.30', currency: 'EUR' });
     });
+
+    it('should expose a refund converted by eBay in the order currency, and count it in refundedTotal', async () => {
+      // Given
+      const page = new OrderDetailsPage();
+      page.ebayAnswers(
+        refundedOrder([ebayRefund({ amount: convertedAmount('6.20', 'GBP', '7.30', 'EUR') })]),
+      );
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.refunds[0].amount).toEqual({ amount: '7.30', currency: 'EUR' });
+      expect(res.body.refundedTotal).toEqual({ amount: '7.30', currency: 'EUR' });
+    });
+
+    it('should use the value of a refund already in the order currency whatever it was converted from', async () => {
+      // Given
+      const page = new OrderDetailsPage();
+      page.ebayAnswers(
+        refundedOrder([ebayRefund({ amount: convertedAmount('7.30', 'EUR', '6.20', 'GBP') })]),
+      );
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.refunds[0].amount).toEqual({ amount: '7.30', currency: 'EUR' });
+      expect(res.body.refundedTotal).toEqual({ amount: '7.30', currency: 'EUR' });
+    });
+
+    it('should answer 502 EBAY_API_ERROR when a refund has no value in the order currency', async () => {
+      // Given
+      const page = new OrderDetailsPage();
+      page.ebayAnswers(
+        refundedOrder([ebayRefund({ amount: convertedAmount('5.50', 'USD', '4.00', 'GBP') })]),
+      );
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(502);
+      expect(res.body.error.code).toBe('EBAY_API_ERROR');
+    });
+
+    it.each(AMOUNT_CASES)(
+      'should expose %s in the order currency from convertedFromValue',
+      async (_label, withAmount, read) => {
+        // Given
+        const page = new OrderDetailsPage();
+        page.ebayAnswers(withAmount(convertedAmount('3.90', 'GBP', '4.5', 'EUR')));
+
+        // When
+        const res = await page.get();
+
+        // Then
+        expect(res.status).toBe(200);
+        expect(read(res.body)).toEqual({ amount: '4.50', currency: 'EUR' });
+      },
+    );
+
+    it.each(AMOUNT_CASES)(
+      'should expose %s as eBay sends it when it has no value in the order currency',
+      async (_label, withAmount, read) => {
+        // Given
+        const page = new OrderDetailsPage();
+        page.ebayAnswers(withAmount(GBP_ONLY));
+
+        // When
+        const res = await page.get();
+
+        // Then
+        expect(res.status).toBe(200);
+        expect(read(res.body)).toEqual({ amount: '5.50', currency: 'GBP' });
+      },
+    );
 
     it.each([
       ['an unknown status', { refundStatus: 'SOMETHING_NEW' }],

@@ -64,7 +64,7 @@ const corsOrigins = z
   });
 
 /** Scopes a scoped API key can hold; each one but `read` declares its routes in the HTTP layer. */
-export const API_KEY_SCOPES = ['read', 'accounts:connect'] as const;
+export const API_KEY_SCOPES = ['read', 'accounts:connect', 'listings:write'] as const;
 export type ApiKeyScope = (typeof API_KEY_SCOPES)[number];
 
 /** A scoped API key: only the SHA-256 (hex) of the key is configured, never the key. */

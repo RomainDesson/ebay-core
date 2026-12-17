@@ -482,6 +482,7 @@ But : l'app de facturation connecte elle-même des comptes eBay (bouton « Conne
    GATEWAY_SCOPED_KEYS=[{"name":"facturbay","sha256":"<empreinte de l'étape 1>","scopes":["read","accounts:connect"]}]
    OAUTH_RETURN_URLS=https://<domaine de l'app de facturation>/<chemin de retour>
    ```
+   (Pour que l'app modifie aussi prix et quantité des annonces, ajouter `"listings:write"` à `scopes`, avec `"read"` : sans lui, l'app ne peut pas relire l'annonce après une erreur d'écriture, voir « Relire avant de relancer » dans [src/http/API.md](src/http/API.md).)
    `name` : minuscules, chiffres et `-`. Limite propre à la clé (facultatif) : ajouter `"rateLimitMax":<entier > 0>` dans son objet (requêtes par fenêtre `RATE_LIMIT_WINDOW_MS`, sinon `RATE_LIMIT_MAX`). Plusieurs clés : plusieurs objets dans le tableau, noms et empreintes différents. Plusieurs URL de retour : séparées par des virgules, `https://` seulement, sans `#`. Le client doit envoyer l'URL **à l'identique** (même chemin, même `/` final). Une erreur de format arrête le démarrage avec la variable en cause (jamais sa valeur).
 3. **Recréer l'instance** (un conteneur ne relit son fichier d'environnement qu'à sa création ; la version reste celle de `.env`) :
    ```bash
