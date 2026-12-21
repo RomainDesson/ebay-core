@@ -80,11 +80,11 @@ export function accountsRouter(
     }),
   );
 
-  // One listing of the seller, active or ended; another seller's listing is NOT_FOUND.
+  // One listing of the seller, active or ended, with its content: ?include=compatibilities.
   router.get(
     '/accounts/:id/listings/:itemId',
     asyncHandler(async (req, res) => {
-      res.json(await listingService.getListing(req.params.id, req.params.itemId));
+      res.json(await listingService.getListing(req.params.id, req.params.itemId, req.query));
     }),
   );
 

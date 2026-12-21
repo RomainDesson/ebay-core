@@ -6,7 +6,7 @@ Vue d'ensemble : [ARCHITECTURE.md](../../ARCHITECTURE.md). Contrat généré : [
 
 ## Rôle
 
-- Un schéma zod par réponse : `accountSummarySchema`, `accountDetailsSchema`, `sellerIdentitySchema`, `listingSchema`, `listingDetailsSchema`, `orderSchema`, `orderDetailsSchema`, et `pageSchema(item)` pour les listes paginées.
+- Un schéma zod par réponse : `accountSummarySchema`, `accountDetailsSchema`, `sellerIdentitySchema`, `listingSchema`, `listingDetailsSchema`, `listingContentSchema` (détail d'annonce), `orderSchema`, `orderDetailsSchema`, et `pageSchema(item)` pour les listes paginées.
 - Les types sont dérivés des schémas (`z.infer`) : `AccountSummary`, `Listing`, `Order`, `Page<T>`… Un champ ajouté au schéma apparaît donc dans le type et dans le contrat.
 - `npm run openapi` lit ces schémas (via [http/openapi](../http/openapi/index.ts)) et écrit `src/http/openapi.json`.
 

@@ -1697,6 +1697,302 @@ describe('createEbayGateway', () => {
       );
     });
 
+    describe('content of the detail (getListingContent)', () => {
+      const content = (extra = '') => getItemResponse({ extra });
+
+      it('should send IncludeItemSpecifics true, and no compatibility option by default', async () => {
+        // Given
+        const { gateway, request } = setupWith(content());
+
+        // When
+        await gateway.getListingContent(ACCOUNT_ID, ITEM_ID, { includeCompatibilities: false });
+
+        // Then
+        const [, body, options] = request.post.mock.calls[0];
+        expect(options.headers['X-EBAY-API-CALL-NAME']).toBe('GetItem');
+        expect(body).toMatch(/<IncludeItemSpecifics>\s*true\s*<\/IncludeItemSpecifics>/);
+        expect(body).not.toContain('IncludeItemCompatibilityList');
+      });
+
+      it('should send IncludeItemCompatibilityList true when the compatibilities are asked', async () => {
+        // Given
+        const { gateway, request } = setupWith(content());
+
+        // When
+        await gateway.getListingContent(ACCOUNT_ID, ITEM_ID, { includeCompatibilities: true });
+
+        // Then
+        const [, body] = request.post.mock.calls[0];
+        expect(body).toMatch(
+          /<IncludeItemCompatibilityList>\s*true\s*<\/IncludeItemCompatibilityList>/,
+        );
+        expect(body).toMatch(/<IncludeItemSpecifics>\s*true\s*<\/IncludeItemSpecifics>/);
+      });
+
+      it('should not send the content options on the plain getListing read', async () => {
+        // Given
+        const { gateway, request } = setupWith(content());
+
+        // When
+        await gateway.getListing(ACCOUNT_ID, ITEM_ID);
+
+        // Then
+        const [, body] = request.post.mock.calls[0];
+        expect(body).not.toContain('IncludeItemSpecifics');
+        expect(body).not.toContain('IncludeItemCompatibilityList');
+      });
+
+      it('should keep the Listing fields next to the content and omit compatibilities by default', async () => {
+        // Given
+        const { gateway } = setupWith(content());
+
+        // When
+        const found = await gateway.getListingContent(ACCOUNT_ID, ITEM_ID, {
+          includeCompatibilities: false,
+        });
+
+        // Then
+        expect(found).toMatchObject({ id: ITEM_ID, title: 'Vintage lamp', variations: [] });
+        expect(found).not.toHaveProperty('compatibilities');
+      });
+
+      describe('description', () => {
+        it.each([
+          [
+            'the five XML entities and the numeric references, once',
+            '&lt;p class=&quot;a&quot;&gt;Caf&#233; &#xE9; it&apos;s &amp;amp; &amp;nbsp;&lt;/p&gt;',
+            '<p class="a">Café é it\'s &amp; &nbsp;</p>',
+          ],
+          ['the CDATA envelope', '<![CDATA[<p>Hello</p>]]>', '<p>Hello</p>'],
+        ])('should decode %s', async (_label, raw, expected) => {
+          // Given
+          const { gateway } = setupWith(content(`<Description>${raw}</Description>`));
+
+          // When
+          const found = await gateway.getListingContent(ACCOUNT_ID, ITEM_ID, {
+            includeCompatibilities: false,
+          });
+
+          // Then
+          expect(found.description).toBe(expected);
+        });
+
+        it.each([
+          ['absent', ''],
+          ['empty', '<Description></Description>'],
+        ])('should be null when it is %s', async (_label, extra) => {
+          // Given
+          const { gateway } = setupWith(content(extra));
+
+          // When
+          const found = await gateway.getListingContent(ACCOUNT_ID, ITEM_ID, {
+            includeCompatibilities: false,
+          });
+
+          // Then
+          expect(found.description).toBeNull();
+        });
+
+        it('should be read whole when it holds over 10000 entities', async () => {
+          // Given
+          const huge = '&lt;p&gt;x&amp;y&lt;/p&gt;'.repeat(3000);
+          const { gateway } = setupWith(content(`<Description>${huge}</Description>`));
+
+          // When
+          const found = await gateway.getListingContent(ACCOUNT_ID, ITEM_ID, {
+            includeCompatibilities: false,
+          });
+
+          // Then
+          expect(found.description).toBe('<p>x&y</p>'.repeat(3000));
+        });
+      });
+
+      describe('entities', () => {
+        it('should never expand an entity declared in a DTD', async () => {
+          // Given
+          const dtd = '<!DOCTYPE GetItemResponse [<!ENTITY x "expanded-secret">]>';
+          const xml = getItemResponse({
+            title: 'Lamp &x;',
+            extra: '<Description>&x;</Description>',
+          }).replace('?><GetItemResponse', `?>${dtd}<GetItemResponse`);
+          const { gateway } = setupWith(xml);
+
+          // When
+          const found = await gateway.getListingContent(ACCOUNT_ID, ITEM_ID, {
+            includeCompatibilities: false,
+          });
+
+          // Then
+          expect(JSON.stringify(found)).not.toContain('expanded-secret');
+        });
+
+        it('should decode a field other than the description once', async () => {
+          // Given
+          const { gateway } = setupWith(getItemResponse({ title: 'Lamp &amp;amp; shade' }));
+
+          // When
+          const found = await gateway.getListingContent(ACCOUNT_ID, ITEM_ID, {
+            includeCompatibilities: false,
+          });
+
+          // Then
+          expect(found.title).toBe('Lamp &amp; shade');
+        });
+      });
+
+      describe('specifics', () => {
+        const specificsOf = async (extra: string) => {
+          const { gateway } = setupWith(content(extra));
+          return gateway.getListingContent(ACCOUNT_ID, ITEM_ID, { includeCompatibilities: false });
+        };
+
+        it('should be empty when eBay sends none', async () => {
+          // When
+          const found = await specificsOf('');
+
+          // Then
+          expect(found.specifics).toEqual([]);
+        });
+
+        it('should map a single NameValueList, given as an object', async () => {
+          // When
+          const found = await specificsOf(
+            '<ItemSpecifics><NameValueList><Name>Brand</Name><Value>Acme</Value><Source>ItemSpecific</Source></NameValueList></ItemSpecifics>',
+          );
+
+          // Then
+          expect(found.specifics).toEqual([{ name: 'Brand', values: ['Acme'] }]);
+        });
+
+        it('should map several NameValueList in order, a repeated Value giving several values', async () => {
+          // When
+          const found = await specificsOf(
+            '<ItemSpecifics><NameValueList><Name>Brand</Name><Value>Acme</Value></NameValueList><NameValueList><Name>Color</Name><Value>Red</Value><Value>Blue</Value></NameValueList></ItemSpecifics>',
+          );
+
+          // Then
+          expect(found.specifics).toEqual([
+            { name: 'Brand', values: ['Acme'] },
+            { name: 'Color', values: ['Red', 'Blue'] },
+          ]);
+        });
+
+        it('should never expose the Source', async () => {
+          // When
+          const found = await specificsOf(
+            '<ItemSpecifics><NameValueList><Name>Brand</Name><Value>Acme</Value><Source>secret-source</Source></NameValueList></ItemSpecifics>',
+          );
+
+          // Then
+          expect(JSON.stringify(found)).not.toContain('secret-source');
+        });
+
+        it('should reject a specific without Name with EBAY_API_ERROR', async () => {
+          // Given
+          const { gateway } = setupWith(
+            content(
+              '<ItemSpecifics><NameValueList><Value>Acme</Value></NameValueList></ItemSpecifics>',
+            ),
+          );
+
+          // When
+          const error = await rejectionOf(
+            gateway.getListingContent(ACCOUNT_ID, ITEM_ID, { includeCompatibilities: false }),
+          );
+
+          // Then
+          expect(error.code).toBe('EBAY_API_ERROR');
+        });
+      });
+
+      describe('compatibilities', () => {
+        const compatibilitiesOf = async (extra: string) => {
+          const { gateway } = setupWith(content(extra));
+          return gateway.getListingContent(ACCOUNT_ID, ITEM_ID, { includeCompatibilities: true });
+        };
+
+        it('should be empty when eBay sends none', async () => {
+          // When
+          const found = await compatibilitiesOf('');
+
+          // Then
+          expect(found.compatibilities).toEqual([]);
+        });
+
+        it('should map a single Compatibility, given as an object, with its notes', async () => {
+          // When
+          const found = await compatibilitiesOf(
+            '<ItemCompatibilityList><Compatibility><NameValueList><Name>Make</Name><Value>BMW</Value></NameValueList><NameValueList><Name>Year</Name><Value>2010</Value></NameValueList><CompatibilityNotes>Fits all trims</CompatibilityNotes></Compatibility></ItemCompatibilityList>',
+          );
+
+          // Then
+          expect(found.compatibilities).toEqual([
+            { attributes: { Make: 'BMW', Year: '2010' }, notes: 'Fits all trims' },
+          ]);
+        });
+
+        it('should map several Compatibility in order, joining a repeated Value with ", " and notes null when absent', async () => {
+          // When
+          const found = await compatibilitiesOf(
+            '<ItemCompatibilityList><Compatibility><NameValueList><Name>Trim</Name><Value>A</Value><Value>B</Value></NameValueList></Compatibility><Compatibility><NameValueList><Name>Trim</Name><Value>C</Value></NameValueList></Compatibility></ItemCompatibilityList>',
+          );
+
+          // Then
+          expect(found.compatibilities).toEqual([
+            { attributes: { Trim: 'A, B' }, notes: null },
+            { attributes: { Trim: 'C' }, notes: null },
+          ]);
+        });
+
+        it('should ignore the empty NameValueList that eBay puts first in a Compatibility', async () => {
+          // When
+          const found = await compatibilitiesOf(
+            '<ItemCompatibilityList><Compatibility><NameValueList/><NameValueList><Name>Make</Name><Value>BMW</Value></NameValueList><NameValueList><Name>Year</Name><Value>2010</Value></NameValueList></Compatibility></ItemCompatibilityList>',
+          );
+
+          // Then
+          expect(found.compatibilities).toEqual([
+            { attributes: { Make: 'BMW', Year: '2010' }, notes: null },
+          ]);
+        });
+
+        it('should read a list of 3000 compatibilities with escaped names, without a cap', async () => {
+          // Given
+          const entry =
+            '<Compatibility><NameValueList><Name>Make &amp; Model &amp; Trim &amp; Year</Name><Value>R&amp;D</Value></NameValueList></Compatibility>';
+          const { gateway } = setupWith(
+            content(`<ItemCompatibilityList>${entry.repeat(3000)}</ItemCompatibilityList>`),
+          );
+
+          // When
+          const found = await gateway.getListingContent(ACCOUNT_ID, ITEM_ID, {
+            includeCompatibilities: true,
+          });
+
+          // Then
+          expect(found.compatibilities).toHaveLength(3000);
+          expect(found.compatibilities?.[0]).toEqual({
+            attributes: { 'Make & Model & Trim & Year': 'R&D' },
+            notes: null,
+          });
+        });
+      });
+
+      it("should refuse another seller's listing with NOT_FOUND", async () => {
+        // Given
+        const { gateway } = setupWith(getItemResponse({ seller: 'someone_else' }));
+
+        // When
+        const error = await rejectionOf(
+          gateway.getListingContent(ACCOUNT_ID, ITEM_ID, { includeCompatibilities: false }),
+        );
+
+        // Then
+        expect(error.code).toBe('NOT_FOUND');
+      });
+    });
+
     describe('ownership', () => {
       it('should compare the seller of the listing with the identity username, ignoring case', async () => {
         // Given

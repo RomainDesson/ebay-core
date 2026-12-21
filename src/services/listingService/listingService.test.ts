@@ -35,6 +35,7 @@ const setup = () => {
       | 'listActiveListings'
       | 'listEndedListings'
       | 'getListing'
+      | 'getListingContent'
       | 'reviseListing'
       | 'reviseVariation'
       | 'endListing'
@@ -43,6 +44,7 @@ const setup = () => {
     listActiveListings: jest.fn().mockResolvedValue({ items: [LISTING], total: 1 }),
     listEndedListings: jest.fn().mockResolvedValue({ items: [ENDED_LISTING], total: 1 }),
     getListing: jest.fn().mockResolvedValue(LISTING),
+    getListingContent: jest.fn().mockResolvedValue(LISTING),
     reviseListing: jest.fn().mockResolvedValue(LISTING),
     reviseVariation: jest.fn().mockResolvedValue(LISTING),
     endListing: jest.fn().mockResolvedValue(LISTING),
