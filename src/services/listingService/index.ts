@@ -62,11 +62,7 @@ export class ListingService {
    * The listing detail, with its content; NOT_FOUND for a malformed account or item id,
    * VALIDATION_ERROR for an invalid query; no eBay call then.
    */
-  async getListing(
-    accountId: string,
-    itemId: string,
-    query: unknown = {},
-  ): Promise<ListingContent> {
+  async getListing(accountId: string, itemId: string, query: unknown): Promise<ListingContent> {
     parseAccountId(accountId);
     parseId(itemIdSchema, itemId, 'Listing not found');
     const { include } = parseWith(

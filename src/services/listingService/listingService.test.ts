@@ -298,7 +298,7 @@ describe('ListingService', () => {
         const { ebay, service } = setup();
 
         // When
-        const error = await rejectionOf(service.getListing(accountId, itemId));
+        const error = await rejectionOf(service.getListing(accountId, itemId, {}));
 
         // Then
         expect(error.code).toBe('NOT_FOUND');

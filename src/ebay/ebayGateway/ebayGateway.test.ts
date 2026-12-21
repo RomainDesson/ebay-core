@@ -1777,6 +1777,19 @@ describe('createEbayGateway', () => {
           expect(found.description).toBe(expected);
         });
 
+        it('should leave an invalid reference to NUL literal', async () => {
+          // Given
+          const { gateway } = setupWith(content('<Description>a&#0;b&#x0;c</Description>'));
+
+          // When
+          const found = await gateway.getListingContent(ACCOUNT_ID, ITEM_ID, {
+            includeCompatibilities: false,
+          });
+
+          // Then
+          expect(found.description).toBe('a&#0;b&#x0;c');
+        });
+
         it.each([
           ['absent', ''],
           ['empty', '<Description></Description>'],
@@ -1825,6 +1838,34 @@ describe('createEbayGateway', () => {
 
           // Then
           expect(JSON.stringify(found)).not.toContain('expanded-secret');
+        });
+
+        it('should keep a numeric reference literal in the Title, as the list does', async () => {
+          // Given
+          const { gateway } = setupWith(getItemResponse({ title: 'Caf&#233; &#xE9; &amp; co' }));
+
+          // When
+          const found = await gateway.getListingContent(ACCOUNT_ID, ITEM_ID, {
+            includeCompatibilities: false,
+          });
+
+          // Then
+          expect(found.title).toBe('Caf&#233; &#xE9; & co');
+        });
+
+        it('should keep a numeric reference literal in the SKU of a variation', async () => {
+          // Given
+          const variations =
+            '<Variations><Variation><SKU>A&#233;&amp;B</SKU><StartPrice currencyID="EUR">9.00</StartPrice><Quantity>2</Quantity><SellingStatus><QuantitySold>0</QuantitySold></SellingStatus></Variation></Variations>';
+          const { gateway } = setupWith(getItemResponse({ extra: variations }));
+
+          // When
+          const found = await gateway.getListingContent(ACCOUNT_ID, ITEM_ID, {
+            includeCompatibilities: false,
+          });
+
+          // Then
+          expect(found.variations.map((variation) => variation.sku)).toEqual(['A&#233;&B']);
         });
 
         it('should decode a field other than the description once', async () => {
