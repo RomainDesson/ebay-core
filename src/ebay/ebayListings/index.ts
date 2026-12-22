@@ -414,8 +414,12 @@ export async function fetchEndedListings(
   return { items: items.map(toEnded), total };
 }
 
-/** GetItem options of the detail only: the specifics always, the compatibilities on demand. */
-type ItemContentRequest = { IncludeItemSpecifics?: true; IncludeItemCompatibilityList?: true };
+/** GetItem options of the detail only: the description and specifics always, the compatibilities on demand. */
+type ItemContentRequest = {
+  DetailLevel?: 'ItemReturnDescription';
+  IncludeItemSpecifics?: true;
+  IncludeItemCompatibilityList?: true;
+};
 
 /** The raw item of the seller named `sellerUsername` and its listing (Trading GetItem). */
 const fetchItem = async (
@@ -469,6 +473,8 @@ export async function fetchListingContent(
   { includeCompatibilities }: ListingContentOptions,
 ): Promise<ListingContent> {
   const { item, listing } = await fetchItem(client, itemId, sellerUsername, {
+    // eBay only sends Item.Description at this level.
+    DetailLevel: 'ItemReturnDescription',
     IncludeItemSpecifics: true,
     ...(includeCompatibilities ? { IncludeItemCompatibilityList: true } : {}),
   });
