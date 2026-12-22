@@ -98,9 +98,10 @@ interface EbayOrderDetails extends EbayOrder {
   }[];
 }
 
+// eBay accepts only these two combinations (else 400, errorId 30800): partly shipped orders are in both.
 const FULFILLMENT_FILTERS: Record<NonNullable<OrderQuery['status']>, string> = {
   to_ship: 'orderfulfillmentstatus:{NOT_STARTED|IN_PROGRESS}',
-  shipped: 'orderfulfillmentstatus:{FULFILLED}',
+  shipped: 'orderfulfillmentstatus:{FULFILLED|IN_PROGRESS}',
 };
 
 const FULFILLMENT_STATUSES: Partial<Record<string, Order['status']>> = {

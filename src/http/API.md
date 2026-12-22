@@ -732,11 +732,13 @@ Une commande d'un autre vendeur répond `404 NOT_FOUND`, comme une commande inco
 
 Paginé. Filtres facultatifs :
 
-| Paramètre | Valeurs                                                         | Défaut            |
-| --------- | --------------------------------------------------------------- | ----------------- |
-| `status`  | `to_ship` (à expédier, y compris partiellement) ou `shipped`    | toutes            |
-| `since`   | date ISO 8601, pas dans le futur                                | 90 derniers jours |
-| `include` | `details` : chaque commande au format du détail (voir plus bas) | format `Order`    |
+| Paramètre | Valeurs                                                                                      | Défaut            |
+| --------- | -------------------------------------------------------------------------------------------- | ----------------- |
+| `status`  | `to_ship` (pas ou partiellement expédiées) ou `shipped` (expédiées, y compris partiellement) | toutes            |
+| `since`   | date ISO 8601, pas dans le futur                                                             | 90 derniers jours |
+| `include` | `details` : chaque commande au format du détail (voir plus bas)                              | format `Order`    |
+
+Une commande partiellement expédiée apparaît dans `to_ship` et dans `shipped` : eBay n'accepte pas d'autre filtre.
 
 ```bash
 curl -s "$GW/accounts/$ACCOUNT/orders?status=to_ship&since=2026-11-01T00:00:00Z" -H "$AUTH"
