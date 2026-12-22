@@ -1740,7 +1740,26 @@ describe('createEbayGateway', () => {
         const [, body] = request.post.mock.calls[0];
         expect(body).not.toContain('IncludeItemSpecifics');
         expect(body).not.toContain('IncludeItemCompatibilityList');
+        expect(body).not.toContain('DetailLevel');
       });
+
+      it.each([
+        ['without the compatibilities', false],
+        ['with the compatibilities', true],
+      ])(
+        'should send DetailLevel ItemReturnDescription %s',
+        async (_label, includeCompatibilities) => {
+          // Given
+          const { gateway, request } = setupWith(content());
+
+          // When
+          await gateway.getListingContent(ACCOUNT_ID, ITEM_ID, { includeCompatibilities });
+
+          // Then
+          const [, body] = request.post.mock.calls[0];
+          expect(body).toMatch(/<DetailLevel>\s*ItemReturnDescription\s*<\/DetailLevel>/);
+        },
+      );
 
       it('should keep the Listing fields next to the content and omit compatibilities by default', async () => {
         // Given
@@ -1804,6 +1823,38 @@ describe('createEbayGateway', () => {
 
           // Then
           expect(found.description).toBeNull();
+        });
+
+        it('should never take the ReturnPolicy description for the listing one', async () => {
+          // Given
+          const { gateway } = setupWith(
+            content('<ReturnPolicy><Description>return-policy-text</Description></ReturnPolicy>'),
+          );
+
+          // When
+          const found = await gateway.getListingContent(ACCOUNT_ID, ITEM_ID, {
+            includeCompatibilities: false,
+          });
+
+          // Then
+          expect(found.description).toBeNull();
+        });
+
+        it('should read the Item description when the ReturnPolicy has one too', async () => {
+          // Given
+          const { gateway } = setupWith(
+            content(
+              '<ReturnPolicy><Description>return-policy-text</Description></ReturnPolicy><Description>item-text</Description>',
+            ),
+          );
+
+          // When
+          const found = await gateway.getListingContent(ACCOUNT_ID, ITEM_ID, {
+            includeCompatibilities: false,
+          });
+
+          // Then
+          expect(found.description).toBe('item-text');
         });
 
         it('should be read whole when it holds over 10000 entities', async () => {
