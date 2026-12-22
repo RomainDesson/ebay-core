@@ -6,6 +6,8 @@ export {
   createEbayGateway,
   type EbayGateway,
   type Listing,
+  type ListingContent,
+  type ListingContentOptions,
   type ListingDetails,
   type ListingVariation,
   type Order,

@@ -1,4 +1,4 @@
-import type { EbayGateway, ListingDetails } from '../../ebay';
+import type { EbayGateway, ListingContent, ListingDetails } from '../../ebay';
 import { parseAccountId, parseId, parseWith } from '../../validation';
 import type { IdempotencyGuard } from '../idempotency';
 import type { Page } from '../pagination';
@@ -6,6 +6,7 @@ import {
   END_REASONS,
   ENDED_SINCE_DEFAULT_MS,
   endListingSchema,
+  getListingQuerySchema,
   itemIdSchema,
   listListingsQuerySchema,
   MAX_PRICE,
@@ -22,6 +23,7 @@ export interface ListingServiceDependencies {
     | 'listActiveListings'
     | 'listEndedListings'
     | 'getListing'
+    | 'getListingContent'
     | 'reviseListing'
     | 'reviseVariation'
     | 'endListing'
@@ -56,11 +58,21 @@ export class ListingService {
     return { items, page, pageSize, total };
   }
 
-  /** NOT_FOUND for a malformed account or item id, without calling eBay. */
-  async getListing(accountId: string, itemId: string): Promise<ListingDetails> {
+  /**
+   * The listing detail, with its content; NOT_FOUND for a malformed account or item id,
+   * VALIDATION_ERROR for an invalid query; no eBay call then.
+   */
+  async getListing(accountId: string, itemId: string, query: unknown): Promise<ListingContent> {
     parseAccountId(accountId);
     parseId(itemIdSchema, itemId, 'Listing not found');
-    return this.deps.ebay.getListing(accountId, itemId);
+    const { include } = parseWith(
+      getListingQuerySchema,
+      query,
+      'Invalid query: include must be "compatibilities", and nothing else',
+    );
+    return this.deps.ebay.getListingContent(accountId, itemId, {
+      includeCompatibilities: include === 'compatibilities',
+    });
   }
 
   /**

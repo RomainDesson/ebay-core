@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "ebay-core",
-    "version": "1.10.0",
+    "version": "1.11.0",
     "description": "Gateway for eBay seller accounts. Errors: { \"error\": { \"code\", \"message\", \"details\"? } }."
   },
   "security": [
@@ -3350,7 +3350,7 @@
     "/accounts/{id}/listings/{itemId}": {
       "get": {
         "operationId": "getListing",
-        "summary": "One listing of the seller, active or ended; another seller's is NOT_FOUND",
+        "summary": "One listing of the seller, active or ended, with its description and specifics; another seller's is NOT_FOUND",
         "parameters": [
           {
             "name": "id",
@@ -3371,6 +3371,18 @@
             "schema": {
               "type": "string",
               "pattern": "^\\d+$"
+            }
+          },
+          {
+            "name": "include",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "compatibilities"
+              ],
+              "description": "compatibilities: the vehicles (or devices) the part fits; absent: not read"
             }
           }
         ],
@@ -3499,6 +3511,66 @@
                         ],
                         "additionalProperties": false
                       }
+                    },
+                    "description": {
+                      "description": "HTML written by the seller, untrusted (non fiable): sanitize before display; null when none",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "specifics": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "values": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "values"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "description": "Item specifics, in eBay order; the manufacturer part number is one of them"
+                    },
+                    "compatibilities": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "attributes": {
+                            "type": "object",
+                            "propertyNames": {
+                              "type": "string"
+                            },
+                            "additionalProperties": {
+                              "type": "string"
+                            },
+                            "description": "e.g. { \"Make\": \"BMW\", \"Year\": \"2010\" }; several values joined by \", \""
+                          },
+                          "notes": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "attributes",
+                          "notes"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "description": "Only with include=compatibilities; empty when the listing has none"
                     }
                   },
                   "required": [
@@ -3512,7 +3584,50 @@
                     "imageUrl",
                     "status",
                     "hasVariations",
-                    "variations"
+                    "variations",
+                    "description",
+                    "specifics"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Error: VALIDATION_ERROR",
+            "x-error-codes": [
+              "VALIDATION_ERROR"
+            ],
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "VALIDATION_ERROR"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "description": "Depends on the code, e.g. validation issues"
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "error"
                   ],
                   "additionalProperties": false
                 }

@@ -1,8 +1,9 @@
-import type { Listing, ListingDetails, ListingVariation } from '../../contract';
+import type { Listing, ListingContent, ListingDetails, ListingVariation } from '../../contract';
 import { AppError } from '../../errors';
 import { decimalAmount, type EbayApiClient, invalidResponse, required } from '../ebayApi';
 import { isEbayCallError, isTradingQuotaError, tradingErrorCode } from '../ebayErrors';
 import { listingUrl } from '../tradingSites';
+import { decodeXmlStrings, decodeXmlText } from '../xmlText';
 
 export interface ListingPagination {
   page: number;
@@ -27,9 +28,11 @@ const asArray = <T>(value: OneOrMany<T> | undefined): T[] =>
 
 type TradingPrice = { value?: string; currencyID?: string };
 
+type TradingNameValue = { Name?: string; Value?: OneOrMany<string> };
+
 interface TradingVariation {
   SKU?: string;
-  VariationSpecifics?: { NameValueList?: OneOrMany<{ Name?: string; Value?: OneOrMany<string> }> };
+  VariationSpecifics?: { NameValueList?: OneOrMany<TradingNameValue> };
   StartPrice?: TradingPrice;
   Quantity?: string;
   SellingStatus?: { QuantitySold?: string };
@@ -50,6 +53,16 @@ interface TradingItem {
   };
   PictureDetails?: { GalleryURL?: string };
   Variations?: { Variation?: OneOrMany<TradingVariation> };
+  /** Raw escaped HTML (stop node), read by the detail only. */
+  Description?: string;
+  ItemSpecifics?: { NameValueList?: OneOrMany<TradingNameValue> };
+  ItemCompatibilityList?: {
+    // eBay may send an empty <NameValueList/>, parsed as a string.
+    Compatibility?: OneOrMany<{
+      NameValueList?: OneOrMany<TradingNameValue | string>;
+      CompatibilityNotes?: string;
+    }>;
+  };
 }
 
 interface GetMyeBaySellingResponse {
@@ -70,10 +83,16 @@ interface GetItemResponse {
 }
 
 // Strings only: the default parser turns "12.50" into 12.5.
-// Description (escaped HTML, never read) is left raw: expanding its entities would exceed the
-// parser's limit of 10,000 per document on a page of ReturnAll items.
+// Description (escaped HTML) is left raw: expanding its entities would exceed the parser's limit
+// of 10,000 per document; the detail decodes it itself (decodeXmlText).
 const STRING_VALUES = {
   parseOptions: { parseTagValue: false, parseAttributeValue: false, stopNodes: ['*.Description'] },
+};
+
+// GetItem: entities are decoded by the gateway (decodeXmlStrings), not by the parser, whose
+// limit of 10,000 per document a long compatibility list exceeds.
+const ITEM_VALUES = {
+  parseOptions: { ...STRING_VALUES.parseOptions, processEntities: { enabled: false } },
 };
 
 /** GetItem: the item does not exist (or cannot be accessed). */
@@ -162,15 +181,21 @@ const variationStockOf = (variation: TradingVariation, id: string): Stock =>
   );
 
 /** Same rules as the listing: two-decimal price, available = quantity - sold. */
+/** Name → value; several values (repeated <Value>) are joined, in eBay order. */
+const attributesOf = (
+  list: OneOrMany<TradingNameValue> | undefined,
+  what: string,
+): Record<string, string> =>
+  Object.fromEntries(
+    asArray(list).map((specific) => [
+      required(specific.Name, what),
+      required(asArray(specific.Value).join(', '), `${what} value`),
+    ]),
+  );
+
 const toVariation = (variation: TradingVariation, id: string): ListingVariation => ({
   sku: variation.SKU ?? null,
-  attributes: Object.fromEntries(
-    asArray(variation.VariationSpecifics?.NameValueList).map((specific) => [
-      required(specific.Name, 'variation attribute'),
-      // Several values (repeated <Value>) are joined, in eBay order: attributes stay strings.
-      required(asArray(specific.Value).join(', '), 'variation attribute value'),
-    ]),
-  ),
+  attributes: attributesOf(variation.VariationSpecifics?.NameValueList, 'variation attribute'),
   price: priceOf(variation.StartPrice),
   ...variationStockOf(variation, id),
 });
@@ -389,22 +414,21 @@ export async function fetchEndedListings(
   return { items: items.map(toEnded), total };
 }
 
-/**
- * One listing of the seller named `sellerUsername` (Trading GetItem). Trading identifies the
- * seller by username, not by the immutable user id: another seller's listing is NOT_FOUND.
- */
-export async function fetchListing(
+/** GetItem options of the detail only: the specifics always, the compatibilities on demand. */
+type ItemContentRequest = { IncludeItemSpecifics?: true; IncludeItemCompatibilityList?: true };
+
+/** The raw item of the seller named `sellerUsername` and its listing (Trading GetItem). */
+const fetchItem = async (
   client: EbayApiClient,
   itemId: string,
   sellerUsername: () => Promise<string>,
-): Promise<ListingDetails> {
+  content: ItemContentRequest,
+): Promise<{ item: TradingItem; listing: ListingDetails }> => {
   const data = await callTrading(client, async (): Promise<GetItemResponse> => {
     try {
-      // ebay-api types numbers, but STRING_VALUES keeps every value a string.
-      return (await client.trading.GetItem(
-        { ItemID: itemId },
-        STRING_VALUES,
-      )) as unknown as GetItemResponse;
+      // ebay-api types numbers, but ITEM_VALUES keeps every value a string.
+      const raw = await client.trading.GetItem({ ItemID: itemId, ...content }, ITEM_VALUES);
+      return decodeXmlStrings(raw, 'Description') as unknown as GetItemResponse;
     } catch (error) {
       // An exhausted quota wins: the item may well exist.
       if (!isTradingQuotaError(error) && tradingErrorCode(error) === ITEM_NOT_FOUND_CODE) {
@@ -420,7 +444,57 @@ export async function fetchListing(
   }
   const status = LISTING_STATUSES.get(item.SellingStatus?.ListingStatus);
   if (!status) throw invalidResponse('listing status unknown');
-  return toListing(client, item, status);
+  return { item, listing: toListing(client, item, status) };
+};
+
+/**
+ * One listing of the seller named `sellerUsername` (Trading GetItem). Trading identifies the
+ * seller by username, not by the immutable user id: another seller's listing is NOT_FOUND.
+ */
+export async function fetchListing(
+  client: EbayApiClient,
+  itemId: string,
+  sellerUsername: () => Promise<string>,
+): Promise<ListingDetails> {
+  return (await fetchItem(client, itemId, sellerUsername, {})).listing;
+}
+
+export type ListingContentOptions = { includeCompatibilities: boolean };
+
+/** Same as fetchListing, plus the decoded description, the specifics and, on demand, the compatibilities. */
+export async function fetchListingContent(
+  client: EbayApiClient,
+  itemId: string,
+  sellerUsername: () => Promise<string>,
+  { includeCompatibilities }: ListingContentOptions,
+): Promise<ListingContent> {
+  const { item, listing } = await fetchItem(client, itemId, sellerUsername, {
+    IncludeItemSpecifics: true,
+    ...(includeCompatibilities ? { IncludeItemCompatibilityList: true } : {}),
+  });
+  return {
+    ...listing,
+    description: decodeXmlText(item.Description),
+    specifics: asArray(item.ItemSpecifics?.NameValueList).map((specific) => ({
+      name: required(specific.Name, 'item specific'),
+      values: asArray(specific.Value),
+    })),
+    ...(includeCompatibilities
+      ? {
+          compatibilities: asArray(item.ItemCompatibilityList?.Compatibility).map(
+            (compatibility) => ({
+              attributes: attributesOf(
+                asArray(compatibility.NameValueList).filter(
+                  (entry): entry is TradingNameValue => typeof entry === 'object',
+                ),
+                'compatibility attribute',
+              ),
+              notes: compatibility.CompatibilityNotes || null,
+            }),
+          ),
+        }
+      : {}),
+  };
 }
 
 /** A listing change: at least one field; only the fields given are sent to eBay. */

@@ -51,6 +51,12 @@ Ce que l'outil ne voit pas (sens d'un champ, nouvelle règle métier sur une mê
 - **Limite de débit par clé à périmètres** : une entrée de `GATEWAY_SCOPED_KEYS` accepte un `rateLimitMax` facultatif (entier > 0, requêtes par fenêtre `RATE_LIMIT_WINDOW_MS`). Absent : `RATE_LIMIT_MAX`, comme avant. La clé principale et la clé en lecture seule ne changent pas. La version de l'API ne monte pas : ni route, ni corps, ni réponse ne changent (toujours `429 RATE_LIMITED` au-delà de la limite). Réglage : [OPERATIONS.md](OPERATIONS.md).
 - **Périmètre `listings:write` pour les clés à périmètres** : une entrée de `GATEWAY_SCOPED_KEYS` peut recevoir `listings:write`. Il n'ouvre que `PATCH /accounts/{id}/listings/{itemId}` et `PATCH /accounts/{id}/listings/{itemId}/variations/{sku}` (prix et quantité). Fin d'annonce, expédition et routes de comptes restent fermées à ce périmètre (`403 API_KEY_SCOPE_MISSING`). La version de l'API ne monte pas : ni route, ni corps, ni réponse ne changent. À donner avec `read`, pour relire l'annonce après une erreur d'écriture. Réglage : [OPERATIONS.md](OPERATIONS.md) ; routes : [API.md](src/http/API.md).
 
+## 1.11.0
+
+Ajouts, non cassants.
+
+- **Contenu du détail d'annonce** : `GET /accounts/{id}/listings/{itemId}` ajoute `description` (HTML du vendeur, décodé par la gateway, `null` sans description ; **non fiable, à nettoyer avant affichage**) et `specifics` (caractéristiques `{ name, values }`, référence fabricant comprise). Avec `include=compatibilities`, il ajoute aussi `compatibilities` (`{ attributes, notes }`, liste entière). Une autre valeur de `include`, un `include` vide ou un paramètre inconnu → `400 VALIDATION_ERROR`. La liste et les réponses des écritures ne changent pas. Règles : [API.md, « Annonces »](src/http/API.md#annonces).
+
 ## 1.10.0
 
 Ajout, non cassant.
