@@ -1,13 +1,16 @@
 import type {
+  Feedback,
   ListingContent,
   ListingDetails,
   Order,
   OrderDetails,
+  OrderListDetails,
   SellerIdentity,
 } from '../../contract';
 import { AppError } from '../../errors';
 import { type EbayApiClient, type EbayUser, fetchEbayUser, invalidResponse } from '../ebayApi';
 import type { EbayClientFactory } from '../ebayClient';
+import { type FeedbackQuery, fetchFeedback } from '../ebayFeedback';
 import {
   type EndedListingQuery,
   type EndReason,
@@ -33,14 +36,17 @@ import {
 import { FULFILLMENT_SCOPE, INVENTORY_READ_SCOPE, INVENTORY_SCOPE } from '../scopes';
 
 export type {
+  Feedback,
   Listing,
   ListingContent,
   ListingDetails,
   ListingVariation,
   Order,
   OrderDetails,
+  OrderListDetails,
   SellerIdentity,
 } from '../../contract';
+export type { FeedbackQuery } from '../ebayFeedback';
 export type { ListingContentOptions } from '../ebayListings';
 export type { OrderQuery, Shipment } from '../ebayOrders';
 
@@ -93,13 +99,13 @@ export interface EbayGateway {
    */
   endListing(accountId: string, itemId: string, reason: EndReason): Promise<ListingDetails>;
   /**
-   * Orders of the account's seller, one page (OrderDetails with include=details, shippedAt null);
+   * Orders of the account's seller, one page (detail format with include=details, shippedAt null, no shipments);
    * EBAY_AUTH_REQUIRED without sell.fulfillment.
    */
   listOrders(
     accountId: string,
     query: OrderQuery,
-  ): Promise<{ items: Order[] | OrderDetails[]; total: number }>;
+  ): Promise<{ items: Order[] | OrderListDetails[]; total: number }>;
   /** An order of the account's seller, with its shipping address; NOT_FOUND when unknown. */
   getOrder(accountId: string, orderId: string): Promise<OrderDetails>;
   /** The same order without its address: the format of shipOrder's response. */
@@ -115,6 +121,11 @@ export interface EbayGateway {
     shipment: Shipment,
     onWritten?: () => void,
   ): Promise<Order>;
+  /** Feedback received by the account's seller, newest first, with the order id of each line; no scope needed. */
+  listFeedback(
+    accountId: string,
+    query: FeedbackQuery,
+  ): Promise<{ items: Feedback[]; total: number }>;
 }
 
 export interface EbayGatewayDependencies {
@@ -286,6 +297,10 @@ export function createEbayGateway({ clients }: EbayGatewayDependencies): EbayGat
       );
       onWritten?.();
       return readAfterWrite(() => getOrderSummary(accountId, orderId));
+    },
+
+    async listFeedback(accountId, query) {
+      return clients.withAccount(accountId, (client) => fetchFeedback(client, query));
     },
   };
 }

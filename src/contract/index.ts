@@ -221,6 +221,13 @@ const refundSchema = z.object({
 
 export type Refund = z.infer<typeof refundSchema>;
 
+/** A shipping fulfillment of the order, as eBay reports it (getShippingFulfillments). */
+const orderShipmentSchema = z.object({
+  carrier: z.string().nullable().describe('eBay shippingCarrierCode'),
+  trackingNumber: z.string().nullable().describe('null when the shipment has no tracking number'),
+  shippedAt: z.string().nullable().describe('ISO 8601, UTC'),
+});
+
 /**
  * One order with its shipping address and billing data: only the detail exposes the buyer's
  * name, email and addresses.
@@ -235,6 +242,9 @@ export const orderDetailsSchema = orderSchema.extend({
   paidAt: z.string().nullable().describe('ISO 8601, UTC; null while unpaid'),
   shippedAt: z.string().nullable().describe('ISO 8601, UTC, latest shipment; null if not shipped'),
   shippingService: z.string().nullable().describe('eBay shippingServiceCode'),
+  shipments: z
+    .array(orderShipmentSchema)
+    .describe("One entry per eBay fulfillment, in eBay's order; empty if not shipped"),
   refunds: z.array(refundSchema).describe('Refunds of the whole order; empty when none'),
   refundedTotal: amountSchema.describe(
     'Sum of the REFUNDED refunds, computed by the gateway; 0.00 in the order currency when none',
@@ -242,6 +252,9 @@ export const orderDetailsSchema = orderSchema.extend({
 });
 
 export type OrderDetails = z.infer<typeof orderDetailsSchema>;
+
+/** The detail format of the list (include=details): no shipments, one call per order otherwise. */
+export type OrderListDetails = Omit<OrderDetails, 'shipments'>;
 
 const WITH_DETAILS = 'Only with include=details';
 
@@ -269,3 +282,30 @@ export const orderListItemSchema = orderSchema
     shippedAt: z.null().describe(`${WITH_DETAILS}; always null in the list`).optional(),
   })
   .describe(`Order; ${WITH_DETAILS}, the fields of the order detail too`);
+
+/** Feedback received by the seller: whitelisted fields, never the buyer's score nor eBay's summary. */
+export const feedbackSchema = z.object({
+  id: z.string().describe('eBay FeedbackID'),
+  type: z.enum(['positive', 'neutral', 'negative']),
+  createdAt: z.string().describe('ISO 8601, UTC'),
+  author: z.object({ username: z.string().describe('eBay username of the buyer') }),
+  comment: z
+    .string()
+    .describe(
+      'Text written by the buyer, third-party content, untrusted (non fiable): escape before display',
+    ),
+  listing: z.object({
+    itemId: z.string(),
+    title: z
+      .string()
+      .nullable()
+      .describe('null for feedback older than 90 days: eBay no longer sends it'),
+  }),
+  lineItemId: z.string().describe('eBay TransactionID of the order line'),
+  orderId: z
+    .string()
+    .nullable()
+    .describe('eBay order id (12-34567-89012); null when eBay gives none in this format'),
+});
+
+export type Feedback = z.infer<typeof feedbackSchema>;

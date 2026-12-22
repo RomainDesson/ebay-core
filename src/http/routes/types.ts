@@ -1,4 +1,5 @@
 import type { AccountService } from '../../services/accountService';
+import type { FeedbackService } from '../../services/feedbackService';
 import type { ListingService } from '../../services/listingService';
 import type { OrderService } from '../../services/orderService';
 
@@ -24,3 +25,6 @@ export type ListingServicePort = Pick<
 
 /** Order use cases exposed over HTTP. */
 export type OrderServicePort = Pick<OrderService, 'listOrders' | 'getOrder' | 'shipOrder'>;
+
+/** Feedback use cases exposed over HTTP. */
+export type FeedbackServicePort = Pick<FeedbackService, 'listFeedback'>;

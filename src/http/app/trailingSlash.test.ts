@@ -2,7 +2,12 @@ import request from 'supertest';
 import type { AppConfig } from '../../config/env';
 import { toLogSafe } from '../../errors';
 import { makeTestLogger } from '../../logging/testLogger';
-import type { AccountServicePort, ListingServicePort, OrderServicePort } from '../routes/types';
+import type {
+  AccountServicePort,
+  FeedbackServicePort,
+  ListingServicePort,
+  OrderServicePort,
+} from '../routes/types';
 import { createApp, PUBLIC_ROUTES } from '.';
 import { describeRoute, enumerateRoutes, type RouteEntry, urlFor } from './testRoutes';
 
@@ -42,14 +47,24 @@ const makeOrderService = (): jest.Mocked<OrderServicePort> => ({
   shipOrder: jest.fn(),
 });
 
+const makeFeedbackService = (): jest.Mocked<FeedbackServicePort> => ({
+  listFeedback: jest.fn(),
+});
+
 /** The app with mocked service ports, called on every write route with a trailing slash. */
 class TrailingSlashPage {
-  readonly services = [makeAccountService(), makeListingService(), makeOrderService()];
+  readonly services = [
+    makeAccountService(),
+    makeListingService(),
+    makeOrderService(),
+    makeFeedbackService(),
+  ];
   readonly app = createApp({
     services: {
       accountService: this.services[0] as AccountServicePort,
       listingService: this.services[1] as ListingServicePort,
       orderService: this.services[2] as OrderServicePort,
+      feedbackService: this.services[3] as FeedbackServicePort,
     },
     http: HTTP,
     logSerializer: toLogSafe,

@@ -151,6 +151,7 @@ Seule exception : le callback OAuth répond par une page HTML (ouverte dans le n
 | `EBAY_REQUEST_REJECTED`       | 422  | eBay refuse la requête (règle métier). `details.ebayErrorCode` : code numérique eBay                                                        | Ne pas relancer tel quel. Le code eBay dit pourquoi                                              |
 | `IDEMPOTENCY_KEY_REUSED`      | 422  | `Idempotency-Key` déjà utilisée sur ce compte pour une autre route ou un autre corps. Rien n'a été écrit                                    | Une clé neuve par écriture voulue. Ne pas relancer tel quel                                      |
 | `LISTING_SEARCH_TOO_LARGE`    | 422  | Recherche d'annonces (`q`) au-delà de la borne de la gateway. `details.limit` : nombre maximal d'annonces lues                              | Ne pas relancer tel quel. Pour les terminées : un `endedSince` plus récent, ou lister sans `q`   |
+| `FEEDBACK_SEARCH_TOO_LARGE`   | 422  | Évaluations avec `since` au-delà de la borne de la gateway. `details.limit` : nombre maximal d'évaluations lues                             | Ne pas relancer tel quel. Un `since` plus récent, ou lister sans `since`                         |
 | `RATE_LIMITED`                | 429  | Limite de débit de la gateway atteinte                                                                                                      | Attendre `Retry-After`, puis relancer                                                            |
 | `EBAY_RATE_LIMIT`             | 429  | Quota d'appels eBay épuisé                                                                                                                  | Attendre (plusieurs minutes, souvent jusqu'au lendemain pour le quota journalier), puis relancer |
 | `EBAY_AUTH_EXPIRED`           | 502  | eBay refuse le token même après un rafraîchissement forcé                                                                                   | Lecture : relancer plus tard. Écriture : voir [ci-dessous](#ebay_auth_expired-sur-une-écriture)  |
@@ -361,6 +362,7 @@ ACCOUNT=3f6c2a1e-8b4d-4c7a-9e2f-1a2b3c4d5e6f
 | `GET /accounts/:id/orders`                             | Commandes                                | —             |
 | `GET /accounts/:id/orders/:orderId`                    | Détail d'une commande, avec adresse      | —             |
 | `POST /accounts/:id/orders/:orderId/shipping`          | Envoyer le numéro de suivi               | Oui           |
+| `GET /accounts/:id/feedback`                           | Évaluations reçues                       | —             |
 
 Formats d'id (un id mal formé répond `404 NOT_FOUND` sans appel eBay) :
 
@@ -767,7 +769,7 @@ curl -s "$GW/accounts/$ACCOUNT/orders?status=to_ship&since=2026-11-01T00:00:00Z"
 }
 ```
 
-**Avec `include=details`** (API 1.9.0) : chaque commande est au format du détail (`GET /accounts/:id/orders/:orderId`), mêmes champs et mêmes règles, lue dans le même appel eBay que la page. Pour un client de facturation, une page de 100 commandes coûte ainsi 2 appels eBay au lieu d'environ 300 (3 par détail). Seule différence : `shippedAt` vaut toujours `null` dans la liste. eBay ne donne la date d'expédition que par un appel par commande (`getShippingFulfillments`) : lire le détail de la commande si cette date est nécessaire. Une seule commande invalide (ex. remboursement sans valeur dans la devise de `total`) rejette toute la page en `502 EBAY_API_ERROR`. Toute autre valeur de `include` (vide, répétée, en majuscules) → `400 VALIDATION_ERROR`, sans appel eBay.
+**Avec `include=details`** (API 1.9.0) : chaque commande est au format du détail (`GET /accounts/:id/orders/:orderId`), mêmes champs et mêmes règles, lue dans le même appel eBay que la page. Pour un client de facturation, une page de 100 commandes coûte ainsi 2 appels eBay au lieu d'environ 300 (3 par détail). Seules différences : `shippedAt` vaut toujours `null` dans la liste, et `shipments` en est absent. eBay ne donne la date d'expédition que par un appel par commande (`getShippingFulfillments`) : lire le détail de la commande si cette date est nécessaire. Une seule commande invalide (ex. remboursement sans valeur dans la devise de `total`) rejette toute la page en `502 EBAY_API_ERROR`. Toute autre valeur de `include` (vide, répétée, en majuscules) → `400 VALIDATION_ERROR`, sans appel eBay.
 
 ```bash
 curl -s "$GW/accounts/$ACCOUNT/orders?include=details&pageSize=100" -H "$AUTH"
@@ -777,20 +779,21 @@ curl -s "$GW/accounts/$ACCOUNT/orders?include=details&pageSize=100" -H "$AUTH"
 
 Même format, plus l'adresse de livraison et les champs utiles à une facture. Avec la liste en `include=details`, seule route qui expose le nom, l'e-mail et les adresses de l'acheteur ; jamais son téléphone. ebay-core ne stocke rien.
 
-| Champ                        | Type                                  | Sens                                                                                                                                                                                                               |
-| ---------------------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `shipTo`                     | objet ou `null`                       | Adresse de livraison                                                                                                                                                                                               |
-| `buyer.email`                | chaîne ou `null`                      | Adresse **relais** fournie par eBay, pas la vraie. eBay ne l'envoie plus 14 jours après la commande                                                                                                                |
-| `buyer.fullName`             | chaîne ou `null`                      | Nom de l'acheteur                                                                                                                                                                                                  |
-| `buyer.address`              | objet ou `null`                       | Adresse d'inscription eBay de l'acheteur (pas celle de son moyen de paiement), mêmes champs que `shipTo` sans `fullName`. Son `countryCode` est le pays de l'acheteur ; le pays de livraison est celui de `shipTo` |
-| `deliveryCost`               | `{ amount, currency }` ou `null`      | Frais de port de la commande, avant remise                                                                                                                                                                         |
-| `paidAt`                     | date ISO UTC ou `null`                | Date du paiement ; `null` tant que la commande n'est pas payée                                                                                                                                                     |
-| `shippedAt`                  | date ISO UTC ou `null`                | Date de la dernière expédition ; `null` si rien n'est expédié                                                                                                                                                      |
-| `shippingService`            | chaîne ou `null`                      | Service d'expédition choisi (`shippingServiceCode` d'eBay)                                                                                                                                                         |
-| `items[].deliveryCost`       | `{ amount, currency }` ou `null`      | Frais de port de la ligne                                                                                                                                                                                          |
-| `items[].ebayCollectedTaxes` | tableau de `{ type, amount, method }` | Taxes collectées et reversées par eBay (ex. `VAT`, méthode `NET`) ; `[]` sans taxe                                                                                                                                 |
-| `refunds`                    | tableau de `{ amount, date, status }` | Remboursements eBay de la commande (`date` ISO UTC ; `status` : `PENDING`, `REFUNDED`, `FAILED`) ; `[]` sans remboursement                                                                                         |
-| `refundedTotal`              | `{ amount, currency }`                | Somme des remboursements `REFUNDED` seulement, calculée par la gateway ; `"0.00"` sans remboursement. Montant d'un avoir                                                                                           |
+| Champ                        | Type                                                | Sens                                                                                                                                                                                                               |
+| ---------------------------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `shipTo`                     | objet ou `null`                                     | Adresse de livraison                                                                                                                                                                                               |
+| `buyer.email`                | chaîne ou `null`                                    | Adresse **relais** fournie par eBay, pas la vraie. eBay ne l'envoie plus 14 jours après la commande                                                                                                                |
+| `buyer.fullName`             | chaîne ou `null`                                    | Nom de l'acheteur                                                                                                                                                                                                  |
+| `buyer.address`              | objet ou `null`                                     | Adresse d'inscription eBay de l'acheteur (pas celle de son moyen de paiement), mêmes champs que `shipTo` sans `fullName`. Son `countryCode` est le pays de l'acheteur ; le pays de livraison est celui de `shipTo` |
+| `deliveryCost`               | `{ amount, currency }` ou `null`                    | Frais de port de la commande, avant remise                                                                                                                                                                         |
+| `paidAt`                     | date ISO UTC ou `null`                              | Date du paiement ; `null` tant que la commande n'est pas payée                                                                                                                                                     |
+| `shippedAt`                  | date ISO UTC ou `null`                              | Date de la dernière expédition ; `null` si rien n'est expédié                                                                                                                                                      |
+| `shippingService`            | chaîne ou `null`                                    | Service d'expédition choisi (`shippingServiceCode` d'eBay)                                                                                                                                                         |
+| `shipments`                  | tableau de `{ carrier, trackingNumber, shippedAt }` | Envois de la commande (API 1.12.0), un par envoi eBay, dans l'ordre d'eBay : `carrier` (`shippingCarrierCode` d'eBay), `trackingNumber` (`null` sans numéro), `shippedAt` (ISO UTC) ; `[]` si rien n'est expédié   |
+| `items[].deliveryCost`       | `{ amount, currency }` ou `null`                    | Frais de port de la ligne                                                                                                                                                                                          |
+| `items[].ebayCollectedTaxes` | tableau de `{ type, amount, method }`               | Taxes collectées et reversées par eBay (ex. `VAT`, méthode `NET`) ; `[]` sans taxe                                                                                                                                 |
+| `refunds`                    | tableau de `{ amount, date, status }`               | Remboursements eBay de la commande (`date` ISO UTC ; `status` : `PENDING`, `REFUNDED`, `FAILED`) ; `[]` sans remboursement                                                                                         |
+| `refundedTotal`              | `{ amount, currency }`                              | Somme des remboursements `REFUNDED` seulement, calculée par la gateway ; `"0.00"` sans remboursement. Montant d'un avoir                                                                                           |
 
 ```bash
 curl -s $GW/accounts/$ACCOUNT/orders/12-34567-89012 -H "$AUTH"
@@ -831,6 +834,7 @@ curl -s $GW/accounts/$ACCOUNT/orders/12-34567-89012 -H "$AUTH"
   "paidAt": "2026-11-30T09:16:00.000Z",
   "shippedAt": null,
   "shippingService": "FR_ColiposteColissimo",
+  "shipments": [],
   "refunds": [
     {
       "amount": { "amount": "10.00", "currency": "EUR" },
@@ -878,3 +882,56 @@ Réponse : la commande relue, sans `shipTo`, normalement en `"status": "SHIPPED"
 Erreurs propres : `409 ORDER_NOT_SHIPPABLE` (déjà expédiée ou annulée), `422 EBAY_REQUEST_REJECTED` ou `409 EBAY_CONFLICT` (refus d'eBay, ex. code transporteur inconnu).
 
 **Non idempotent : jamais de relance sans relecture**, sauf avec un en-tête `Idempotency-Key` (voir [Clé d'idempotence](#clé-didempotence-idempotency-key)). Voir [Envoi du suivi de commande](#envoi-du-suivi-de-commande).
+
+### Évaluations
+
+#### `GET /accounts/:id/feedback` — évaluations reçues
+
+Évaluations laissées par les acheteurs au vendeur du compte, de la plus récente à la plus ancienne (API 1.12.0). Aucun scope à demander : tout compte connecté y a accès.
+
+Paginé. Filtres facultatifs, tout autre paramètre → `400 VALIDATION_ERROR`, sans appel eBay :
+
+| Paramètre | Valeurs                                               | Défaut |
+| --------- | ----------------------------------------------------- | ------ |
+| `type`    | `positive`, `neutral` ou `negative`                   | toutes |
+| `since`   | date ISO 8601, pas dans le futur : évaluations depuis | toutes |
+
+```bash
+curl -s "$GW/accounts/$ACCOUNT/feedback?type=negative&since=2026-11-01T00:00:00Z" -H "$AUTH"
+```
+
+```json
+{
+  "items": [
+    {
+      "id": "1234567890",
+      "type": "negative",
+      "createdAt": "2026-11-30T09:15:00.000Z",
+      "author": { "username": "acheteur_exemple" },
+      "comment": "Colis arrivé abîmé",
+      "listing": { "itemId": "123456789012", "title": "T-shirt coton bio" },
+      "lineItemId": "2345678901",
+      "orderId": "12-34567-89012"
+    }
+  ],
+  "page": 1,
+  "pageSize": 25,
+  "total": 1
+}
+```
+
+| Champ        | Sens                                                                                                                                                            |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`         | Id de l'évaluation chez eBay                                                                                                                                    |
+| `type`       | `positive`, `neutral` ou `negative`. Une évaluation d'un autre type (ex. retirée) n'est pas rendue                                                              |
+| `createdAt`  | Date ISO UTC                                                                                                                                                    |
+| `author`     | Pseudo de l'acheteur                                                                                                                                            |
+| `comment`    | Texte écrit par l'acheteur : **contenu de tiers, non fiable**, à échapper avant affichage                                                                       |
+| `listing`    | Annonce évaluée : `itemId`, `title` (`null` au-delà de 90 jours : eBay ne l'envoie plus)                                                                        |
+| `lineItemId` | Id de la ligne de commande chez eBay (`TransactionID`)                                                                                                          |
+| `orderId`    | N° de commande (`12-34567-89012`), ou `null` : commande introuvable chez eBay (toujours au-delà de 90 jours), ancien format d'id, ou recherche refusée par eBay |
+
+- Sans `since`, une page de la gateway est une page d'eBay, `total` est celui d'eBay.
+- Avec `since`, la gateway lit eBay par 200 et s'arrête à la première évaluation plus ancienne. Au-delà de 2 000 évaluations lues, `422 FEEDBACK_SEARCH_TOO_LARGE` (`details.limit` : la borne).
+- `orderId` coûte un appel eBay de plus par tranche de 20 évaluations de la page. Une page vide n'en fait aucun.
+- `orderId` peut valoir `null` : ne pas en déduire que la commande n'existe pas. Si eBay refuse la recherche des commandes, la page est rendue quand même, avec `orderId: null` pour les évaluations concernées. Un quota eBay épuisé reste `429 EBAY_RATE_LIMIT`.
