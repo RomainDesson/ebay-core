@@ -3,6 +3,7 @@ import {
   type Amount,
   type Order,
   type OrderDetails,
+  type OrderListDetails,
   orderDetailsSchema,
   orderSchema,
   type Refund,
@@ -235,14 +236,14 @@ const fetchOrdersPage = async (
 /**
  * Orders of the seller named `sellerUsername` (Sell Fulfillment getOrders), one page. Without
  * `since`, eBay only returns the orders of the last 90 days. With include=details, each order is
- * an OrderDetails from the same call (eBay sends the same Order object as getOrder), shippedAt
- * null: it would cost one getShippingFulfillments per order.
+ * in the detail format from the same call (eBay sends the same Order object as getOrder), shippedAt
+ * null and no shipments: they would cost one getShippingFulfillments per order.
  */
 export async function fetchOrders(
   client: EbayApiClient,
   query: OrderQuery,
   sellerUsername: () => Promise<string>,
-): Promise<{ items: Order[] | OrderDetails[]; total: number }> {
+): Promise<{ items: Order[] | OrderListDetails[]; total: number }> {
   const { orders, total } = await fetchOrdersPage(client, query, sellerUsername);
   const items =
     query.include === 'details'
@@ -336,22 +337,30 @@ const refundedTotalOf = (refunds: Refund[], currency: string): OrderDetails['ref
 };
 
 /**
- * Date of the latest shipment (Fulfillment getShippingFulfillments): getOrder has none. Skipped
- * for an order not shipped at all.
+ * Shipments of the order (Fulfillment getShippingFulfillments, one per fulfillment, in eBay's
+ * order) and the date of the latest one: getOrder has none. Skipped for an order not shipped.
  */
-const shippedAtOf = async (
+const shipmentsOf = async (
   client: EbayApiClient,
   order: EbayOrderDetails,
   orderId: string,
-): Promise<string | null> => {
-  if (order.orderFulfillmentStatus === 'NOT_STARTED') return null;
-  const data: { fulfillments?: { shippedDate?: string }[] } =
-    await client.sell.fulfillment.getShippingFulfillments(orderId);
-  const dates = (data.fulfillments ?? [])
-    .filter((fulfillment) => fulfillment.shippedDate !== undefined)
-    .map((fulfillment) => dateOf(fulfillment.shippedDate, 'shipped date'));
+): Promise<Pick<OrderDetails, 'shipments' | 'shippedAt'>> => {
+  if (order.orderFulfillmentStatus === 'NOT_STARTED') return { shipments: [], shippedAt: null };
+  const data: {
+    fulfillments?: {
+      shippingCarrierCode?: string;
+      shipmentTrackingNumber?: string;
+      shippedDate?: string;
+    }[];
+  } = await client.sell.fulfillment.getShippingFulfillments(orderId);
+  const shipments = (data.fulfillments ?? []).map((fulfillment) => ({
+    carrier: fulfillment.shippingCarrierCode ?? null,
+    trackingNumber: fulfillment.shipmentTrackingNumber ?? null,
+    shippedAt: optionalDateOf(fulfillment.shippedDate, 'shipped date'),
+  }));
+  const dates = shipments.flatMap(({ shippedAt }) => (shippedAt === null ? [] : [shippedAt]));
   // ISO 8601 UTC strings of the same format sort as dates.
-  return dates.sort().at(-1) ?? null;
+  return { shipments, shippedAt: dates.sort().at(-1) ?? null };
 };
 
 /**
@@ -365,11 +374,12 @@ export async function fetchOrder(
   sellerUsername: () => Promise<string>,
 ): Promise<OrderDetails> {
   const data = await readOrder(client, orderId, sellerUsername);
-  return toOrderDetails(data, await shippedAtOf(client, data, orderId));
+  const { shipments, shippedAt } = await shipmentsOf(client, data, orderId);
+  return { ...toOrderDetails(data, shippedAt), shipments };
 }
 
 /** One mapping for the detail and the list with details; `shippedAt` is read apart. */
-const toOrderDetails = (data: EbayOrderDetails, shippedAt: string | null): OrderDetails => {
+const toOrderDetails = (data: EbayOrderDetails, shippedAt: string | null): OrderListDetails => {
   const order = toOrder(data);
   const { currency } = order.total;
   const refunds = refundsOf(data, currency);

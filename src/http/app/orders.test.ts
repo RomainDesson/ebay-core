@@ -944,7 +944,7 @@ describe('GET /accounts/:id/orders/:orderId', () => {
 
       // Then
       expect(res.status).toBe(200);
-      expect(res.body).toEqual(orderDetails());
+      expect(res.body).toEqual({ ...orderDetails(), shipments: [] });
       expect(page.ebayRequest.get.mock.calls[0][0]).toBe(
         `https://api.sandbox.ebay.com/sell/fulfillment/v1/order/${ORDER_ID}`,
       );
@@ -1088,6 +1088,11 @@ describe('GET /accounts/:id/orders/:orderId', () => {
       expect(res.status).toBe(200);
       expect(res.body).toEqual({
         ...orderDetails(),
+        shipments: [
+          { carrier: null, trackingNumber: null, shippedAt: '2026-11-03T08:00:00.000Z' },
+          { carrier: null, trackingNumber: null, shippedAt: '2026-11-04T09:30:00.000Z' },
+          { carrier: null, trackingNumber: null, shippedAt: null },
+        ],
         status: 'SHIPPED',
         deliveryCost: { amount: '4.50', currency: 'EUR' },
         paidAt: '2026-11-01T09:20:00.000Z',
@@ -1415,6 +1420,102 @@ describe('GET /accounts/:id/orders/:orderId', () => {
     });
   });
 
+  describe('shipments', () => {
+    it('should list each fulfillment with its carrier, tracking number and date, in eBay order', async () => {
+      // Given
+      const page = new OrderDetailsPage();
+      page.ebayAnswers(billedOrder(), [
+        {
+          fulfillmentId: 'F1',
+          shippingCarrierCode: 'Colissimo',
+          shipmentTrackingNumber: '6A12345',
+          shippedDate: '2026-11-03T08:00:00.000Z',
+        },
+        {
+          fulfillmentId: 'F2',
+          shippingCarrierCode: 'DHL',
+          shipmentTrackingNumber: '99887',
+          shippedDate: '2026-11-04T09:30:00.000Z',
+        },
+      ]);
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.shipments).toEqual([
+        { carrier: 'Colissimo', trackingNumber: '6A12345', shippedAt: '2026-11-03T08:00:00.000Z' },
+        { carrier: 'DHL', trackingNumber: '99887', shippedAt: '2026-11-04T09:30:00.000Z' },
+      ]);
+      expect(res.body.shippedAt).toBe('2026-11-04T09:30:00.000Z');
+    });
+
+    it('should answer a null trackingNumber for a shipment without a number', async () => {
+      // Given
+      const page = new OrderDetailsPage();
+      page.ebayAnswers(billedOrder(), [
+        {
+          fulfillmentId: 'F1',
+          shippingCarrierCode: 'DHL',
+          shippedDate: '2026-11-03T08:00:00.000Z',
+        },
+      ]);
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.body.shipments).toEqual([
+        { carrier: 'DHL', trackingNumber: null, shippedAt: '2026-11-03T08:00:00.000Z' },
+      ]);
+    });
+
+    it.each([
+      ['no fulfillment', []],
+      ['no fulfillments array', null],
+    ])('should answer an empty list when eBay sends %s', async (_label, fulfillments) => {
+      // Given
+      const page = new OrderDetailsPage();
+      page.ebayAnswers(billedOrder(), fulfillments);
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.shipments).toEqual([]);
+    });
+
+    it('should answer an empty list without calling getShippingFulfillments when the order is NOT_STARTED', async () => {
+      // Given
+      const page = new OrderDetailsPage();
+      page.ebayAnswers(ebayOrderDetail());
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.body.shipments).toEqual([]);
+      expect(page.calledUrls).not.toContain(SHIPPING_URL);
+    });
+
+    it('should answer 502 EBAY_API_ERROR when a shipment date is invalid', async () => {
+      // Given
+      const page = new OrderDetailsPage();
+      page.ebayAnswers(billedOrder(), [
+        { fulfillmentId: 'F1', shippingCarrierCode: 'DHL', shippedDate: 'yesterday' },
+      ]);
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(502);
+      expect(res.body.error.code).toBe('EBAY_API_ERROR');
+    });
+  });
+
   describe('invalid billing data', () => {
     const lineWith = (override: Record<string, unknown>) => ({
       lineItems: [{ ...billedOrder().lineItems[0], ...override }],
@@ -1499,7 +1600,7 @@ describe('GET /accounts/:id/orders/:orderId', () => {
 
       // Then
       expect(res.status).toBe(200);
-      expect(res.body).toEqual(orderDetails());
+      expect(res.body).toEqual({ ...orderDetails(), shipments: [] });
     });
 
     it.each([

@@ -1,4 +1,4 @@
-import type { EbayGateway, Order, OrderDetails } from '../../ebay';
+import type { EbayGateway, Order, OrderDetails, OrderListDetails } from '../../ebay';
 import { parseAccountId, parseId, parseWith } from '../../validation';
 import type { IdempotencyGuard } from '../idempotency';
 import type { Page } from '../pagination';
@@ -18,7 +18,7 @@ export class OrderService {
    * include=details, each in the detail format. NOT_FOUND for a malformed id, VALIDATION_ERROR
    * for an invalid query; no eBay call then.
    */
-  async listOrders(accountId: string, query: unknown): Promise<Page<Order | OrderDetails>> {
+  async listOrders(accountId: string, query: unknown): Promise<Page<Order | OrderListDetails>> {
     parseAccountId(accountId);
     const { page, pageSize, ...filters } = parseWith(
       listOrdersQuerySchema,
