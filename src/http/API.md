@@ -920,17 +920,18 @@ curl -s "$GW/accounts/$ACCOUNT/feedback?type=negative&since=2026-11-01T00:00:00Z
 }
 ```
 
-| Champ        | Sens                                                                                               |
-| ------------ | -------------------------------------------------------------------------------------------------- |
-| `id`         | Id de l'évaluation chez eBay                                                                       |
-| `type`       | `positive`, `neutral` ou `negative`. Une évaluation d'un autre type (ex. retirée) n'est pas rendue |
-| `createdAt`  | Date ISO UTC                                                                                       |
-| `author`     | Pseudo de l'acheteur                                                                               |
-| `comment`    | Texte écrit par l'acheteur : **contenu de tiers, non fiable**, à échapper avant affichage          |
-| `listing`    | Annonce évaluée : `itemId`, `title`                                                                |
-| `lineItemId` | Id de la ligne de commande chez eBay (`TransactionID`)                                             |
-| `orderId`    | N° de commande (`12-34567-89012`), ou `null` si eBay ne le donne pas dans ce format                |
+| Champ        | Sens                                                                                                                                                 |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`         | Id de l'évaluation chez eBay                                                                                                                         |
+| `type`       | `positive`, `neutral` ou `negative`. Une évaluation d'un autre type (ex. retirée) n'est pas rendue                                                   |
+| `createdAt`  | Date ISO UTC                                                                                                                                         |
+| `author`     | Pseudo de l'acheteur                                                                                                                                 |
+| `comment`    | Texte écrit par l'acheteur : **contenu de tiers, non fiable**, à échapper avant affichage                                                            |
+| `listing`    | Annonce évaluée : `itemId`, `title` (`null` au-delà de 90 jours : eBay ne l'envoie plus) |
+| `lineItemId` | Id de la ligne de commande chez eBay (`TransactionID`)                                                                                               |
+| `orderId`    | N° de commande (`12-34567-89012`), ou `null` : commande introuvable chez eBay (toujours au-delà de 90 jours), ancien format d'id, ou recherche refusée par eBay |
 
 - Sans `since`, une page de la gateway est une page d'eBay, `total` est celui d'eBay.
 - Avec `since`, la gateway lit eBay par 200 et s'arrête à la première évaluation plus ancienne. Au-delà de 2 000 évaluations lues, `422 FEEDBACK_SEARCH_TOO_LARGE` (`details.limit` : la borne).
 - `orderId` coûte un appel eBay de plus par tranche de 20 évaluations de la page. Une page vide n'en fait aucun.
+- `orderId` peut valoir `null` : ne pas en déduire que la commande n'existe pas. Si eBay refuse la recherche des commandes, la page est rendue quand même, avec `orderId: null` pour les évaluations concernées. Un quota eBay épuisé reste `429 EBAY_RATE_LIMIT`.

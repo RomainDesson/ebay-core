@@ -1,6 +1,7 @@
 import type { Feedback } from '../../contract';
 import { AppError } from '../../errors';
 import { type EbayApiClient, invalidResponse, required } from '../ebayApi';
+import { fromEbayError } from '../ebayErrors';
 import { asArray, callTrading, count } from '../ebayListings';
 import { decodeXmlText } from '../xmlText';
 
@@ -64,6 +65,11 @@ const SINCE_MAX_PAGES = 10;
 /** GetOrders takes at most 20 ids in OrderIDArray. */
 const ORDER_IDS_PER_CALL = 20;
 const ORDER_ID = /^\d{2}-\d{5}-\d{5}$/;
+// Only the ids: no address nor e-mail is read from eBay.
+const ORDER_ID_SELECTORS = [
+  'OrderArray.Order.OrderID',
+  'OrderArray.Order.TransactionArray.Transaction.OrderLineItemID',
+];
 
 /** A feedback without its order id yet, and its eBay line (ItemID-TransactionID). */
 type Entry = { feedback: Omit<Feedback, 'orderId'>; line: string };
@@ -87,7 +93,11 @@ const toEntry = (raw: TradingFeedback): Entry | null => {
       createdAt: dateOf(raw.CommentTime),
       author: { username: required(raw.CommentingUser, 'feedback author') },
       comment: required(decodeXmlText(raw.CommentText), 'feedback comment'),
-      listing: { itemId, title: required(raw.ItemTitle, 'feedback item title') },
+      listing: {
+        itemId,
+        // eBay drops the title of feedback older than 90 days.
+        title: raw.ItemTitle || null,
+      },
       lineItemId,
     },
     line: `${itemId}-${lineItemId}`,
@@ -151,11 +161,19 @@ const fetchOrderIds = async (
     lines.slice(index * ORDER_IDS_PER_CALL, (index + 1) * ORDER_IDS_PER_CALL),
   );
   const answers = await Promise.all(
-    batches.map(
-      (batch) =>
-        callTrading(client, () =>
-          client.trading.GetOrders({ OrderIDArray: { OrderID: batch } }, STRING_VALUES),
-        ) as Promise<GetOrdersResponse>,
+    batches.map((batch) =>
+      callTrading(client, async () => {
+        try {
+          return (await client.trading.GetOrders(
+            { OrderIDArray: { OrderID: batch }, OutputSelector: ORDER_ID_SELECTORS },
+            STRING_VALUES,
+          )) as GetOrdersResponse;
+        } catch (error) {
+          // A refused lookup leaves these order ids null; quota, token and outages still go up.
+          if (fromEbayError(error).code === 'EBAY_REQUEST_REJECTED') return {};
+          throw error;
+        }
+      }),
     ),
   );
   return new Map(

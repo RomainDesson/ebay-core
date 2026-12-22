@@ -874,6 +874,8 @@ describe('OpenAPI document', () => {
       );
       expect(get(props(entry).type, 'enum')).toEqual(['positive', 'neutral', 'negative']);
       expect(String(get(props(entry).comment, 'description'))).toMatch(/non fiable/);
+      expect(JSON.stringify(get(props(entry).listing, 'properties', 'title'))).toContain('null');
+      expect(get(entry, 'required')).toContain('comment');
     });
 
     it('should list FEEDBACK_SEARCH_TOO_LARGE under 422 and the eBay codes', () => {

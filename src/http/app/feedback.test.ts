@@ -275,6 +275,19 @@ describe('GET /accounts/:id/feedback', () => {
       expect(res.body).toEqual({ items: [expected(1)], page: 1, pageSize: 25, total: 1 });
     });
 
+    it('should answer a null listing title, without failing, when eBay sends no ItemTitle', async () => {
+      // Given
+      const page = new FeedbackPage();
+      page.ebayHolds(1, (n) => entryXml(n, { omit: 'ItemTitle' }));
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.items[0].listing).toEqual({ itemId: itemIdOf(1), title: null });
+    });
+
     it('should decode the comment once', async () => {
       // Given
       const page = new FeedbackPage();
@@ -424,6 +437,94 @@ describe('GET /accounts/:id/feedback', () => {
       // Then
       expect(res.status).toBe(200);
       expect(res.body.items).toEqual([expected(1), expected(2, null), expected(3)]);
+    });
+
+    it('should ask eBay for the order and line item ids only, with an OutputSelector', async () => {
+      // Given
+      const page = new FeedbackPage();
+      page.ebayHolds(2);
+
+      // When
+      await page.get();
+
+      // Then
+      const [call] = page.callsOf('GetOrders');
+      for (const selector of [
+        'OrderArray.Order.OrderID',
+        'OrderArray.Order.TransactionArray.Transaction.OrderLineItemID',
+      ]) {
+        expect(call.body).toMatch(
+          new RegExp(`<OutputSelector>\\s*${selector.replaceAll('.', '\\.')}\\s*</OutputSelector>`),
+        );
+      }
+    });
+
+    it('should answer the page with null order ids when GetOrders fails', async () => {
+      // Given
+      const page = new FeedbackPage();
+      page.ebayHolds(3);
+      const answer = page.ebayRequest.post.getMockImplementation();
+      page.ebayRequest.post.mockImplementation(async (url, body, options) =>
+        options?.headers?.['X-EBAY-API-CALL-NAME'] === 'GetOrders'
+          ? { data: tradingFailure('10007', 'GetOrdersResponse') }
+          : answer?.(url, body, options),
+      );
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.items).toEqual([expected(1, null), expected(2, null), expected(3, null)]);
+      expect(res.text).not.toContain('secret-ebay-message');
+    });
+
+    it('should keep the orders eBay finds when it answers a Warning for an unknown line', async () => {
+      // Given
+      const page = new FeedbackPage();
+      page.ebayHolds(3);
+      const answer = page.ebayRequest.post.getMockImplementation();
+      page.ebayRequest.post.mockImplementation(async (url, body, options) => {
+        if (options?.headers?.['X-EBAY-API-CALL-NAME'] !== 'GetOrders') {
+          return answer?.(url, body, options);
+        }
+        const found = ordersResponse(
+          [1, 3].map((n) => ({
+            lineItemId: lineItemIdOf(n),
+            orderId: orderIdOf(n),
+          })),
+        ).replace(
+          '<Ack>Success</Ack>',
+          '<Ack>Warning</Ack><Errors><ShortMessage>secret-ebay-message</ShortMessage><ErrorCode>2191641</ErrorCode><SeverityCode>Warning</SeverityCode></Errors>',
+        );
+        return { data: found };
+      });
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.items).toEqual([expected(1), expected(2, null), expected(3)]);
+    });
+
+    it('should answer 429 EBAY_RATE_LIMIT when the Trading quota is exhausted on GetOrders', async () => {
+      // Given
+      const page = new FeedbackPage();
+      page.ebayHolds(2);
+      const answer = page.ebayRequest.post.getMockImplementation();
+      page.ebayRequest.post.mockImplementation(async (url, body, options) =>
+        options?.headers?.['X-EBAY-API-CALL-NAME'] === 'GetOrders'
+          ? { data: tradingFailure('518', 'GetOrdersResponse') }
+          : answer?.(url, body, options),
+      );
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(429);
+      expect(res.body.error.code).toBe('EBAY_RATE_LIMIT');
     });
 
     it('should answer a null orderId when eBay gives the old order format', async () => {

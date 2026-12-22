@@ -8493,7 +8493,11 @@
                                 "type": "string"
                               },
                               "title": {
-                                "type": "string"
+                                "description": "null for feedback older than 90 days: eBay no longer sends it",
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
                               }
                             },
                             "required": [

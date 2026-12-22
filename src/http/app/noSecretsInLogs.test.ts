@@ -11,6 +11,7 @@ import {
 import { createLogSerializer } from '../../errors';
 import { makeTestLogger } from '../../logging/testLogger';
 import { AccountService } from '../../services/accountService';
+import { FeedbackService } from '../../services/feedbackService';
 import { ListingService } from '../../services/listingService';
 import { createOAuthStateSigner } from '../../services/oauthState';
 import { OrderService } from '../../services/orderService';
@@ -159,9 +160,7 @@ const makeApp = async (accessTokenExpiresAt: Date | null) => {
       accountService,
       listingService: new ListingService({ ebay, idempotency: createTestIdempotencyGuard() }),
       orderService: new OrderService({ ebay, idempotency: createTestIdempotencyGuard() }),
-      feedbackService: {
-        listFeedback: jest.fn().mockResolvedValue({ items: [], page: 1, pageSize: 25, total: 0 }),
-      },
+      feedbackService: new FeedbackService({ ebay }),
     },
     http: {
       apiKey: API_KEY,

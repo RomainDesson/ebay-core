@@ -294,7 +294,13 @@ export const feedbackSchema = z.object({
     .describe(
       'Text written by the buyer, third-party content, untrusted (non fiable): escape before display',
     ),
-  listing: z.object({ itemId: z.string(), title: z.string() }),
+  listing: z.object({
+    itemId: z.string(),
+    title: z
+      .string()
+      .nullable()
+      .describe('null for feedback older than 90 days: eBay no longer sends it'),
+  }),
   lineItemId: z.string().describe('eBay TransactionID of the order line'),
   orderId: z
     .string()
