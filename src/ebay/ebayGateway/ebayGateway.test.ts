@@ -2279,7 +2279,7 @@ describe('createEbayGateway', () => {
         [
           'both',
           { status: 'shipped', since: '2026-11-01T00:00:00Z' },
-          'creationdate:[2026-11-01T00:00:00.000Z..],orderfulfillmentstatus:{FULFILLED}',
+          'creationdate:[2026-11-01T00:00:00.000Z..],orderfulfillmentstatus:{FULFILLED|IN_PROGRESS}',
         ],
       ] as const)('should send the eBay filter for %s', async (_label, query, filter) => {
         // Given

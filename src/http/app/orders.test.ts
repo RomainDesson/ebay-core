@@ -571,7 +571,7 @@ describe('GET /accounts/:id/orders', () => {
   describe('filters and pagination', () => {
     it.each([
       ['status=to_ship', 'orderfulfillmentstatus:{NOT_STARTED|IN_PROGRESS}'],
-      ['status=shipped', 'orderfulfillmentstatus:{FULFILLED}'],
+      ['status=shipped', 'orderfulfillmentstatus:{FULFILLED|IN_PROGRESS}'],
       ['since=2026-11-01T00:00:00Z', 'creationdate:[2026-11-01T00:00:00.000Z..]'],
     ])('should send the eBay filter for ?%s', async (query, filter) => {
       // Given
@@ -584,6 +584,26 @@ describe('GET /accounts/:id/orders', () => {
       // Then
       expect(page.ebayParams.filter).toBe(filter);
     });
+
+    it.each(['to_ship', 'shipped'])(
+      'should send an orderfulfillmentstatus filter eBay accepts for ?status=%s',
+      async (status) => {
+        // Given
+        // eBay getOrders accepts only these two orderfulfillmentstatus combinations (else 400, errorId 30800).
+        const accepted = [
+          'orderfulfillmentstatus:{NOT_STARTED|IN_PROGRESS}',
+          'orderfulfillmentstatus:{FULFILLED|IN_PROGRESS}',
+        ];
+        const page = new OrdersPage();
+        page.ebayAnswers(0);
+
+        // When
+        await page.get(`?status=${status}`);
+
+        // Then
+        expect(accepted).toContain(page.ebayParams.filter);
+      },
+    );
 
     it('should send offset 20 and limit 10 for page 3 of size 10', async () => {
       // Given
