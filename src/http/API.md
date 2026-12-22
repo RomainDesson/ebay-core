@@ -920,15 +920,15 @@ curl -s "$GW/accounts/$ACCOUNT/feedback?type=negative&since=2026-11-01T00:00:00Z
 }
 ```
 
-| Champ        | Sens                                                                                                                                                 |
-| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `id`         | Id de l'évaluation chez eBay                                                                                                                         |
-| `type`       | `positive`, `neutral` ou `negative`. Une évaluation d'un autre type (ex. retirée) n'est pas rendue                                                   |
-| `createdAt`  | Date ISO UTC                                                                                                                                         |
-| `author`     | Pseudo de l'acheteur                                                                                                                                 |
-| `comment`    | Texte écrit par l'acheteur : **contenu de tiers, non fiable**, à échapper avant affichage                                                            |
-| `listing`    | Annonce évaluée : `itemId`, `title` (`null` au-delà de 90 jours : eBay ne l'envoie plus) |
-| `lineItemId` | Id de la ligne de commande chez eBay (`TransactionID`)                                                                                               |
+| Champ        | Sens                                                                                                                                                            |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`         | Id de l'évaluation chez eBay                                                                                                                                    |
+| `type`       | `positive`, `neutral` ou `negative`. Une évaluation d'un autre type (ex. retirée) n'est pas rendue                                                              |
+| `createdAt`  | Date ISO UTC                                                                                                                                                    |
+| `author`     | Pseudo de l'acheteur                                                                                                                                            |
+| `comment`    | Texte écrit par l'acheteur : **contenu de tiers, non fiable**, à échapper avant affichage                                                                       |
+| `listing`    | Annonce évaluée : `itemId`, `title` (`null` au-delà de 90 jours : eBay ne l'envoie plus)                                                                        |
+| `lineItemId` | Id de la ligne de commande chez eBay (`TransactionID`)                                                                                                          |
 | `orderId`    | N° de commande (`12-34567-89012`), ou `null` : commande introuvable chez eBay (toujours au-delà de 90 jours), ancien format d'id, ou recherche refusée par eBay |
 
 - Sans `since`, une page de la gateway est une page d'eBay, `total` est celui d'eBay.
