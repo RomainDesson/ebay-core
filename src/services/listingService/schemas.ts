@@ -40,6 +40,14 @@ export const listListingsQuerySchema = paginationSchema
     message: 'endedSince requires status=ended',
   });
 
+/** The listing detail: `include=compatibilities` adds the compatibility list; nothing else. */
+export const getListingQuerySchema = z.strictObject({
+  include: z
+    .enum(['compatibilities'])
+    .describe('compatibilities: the vehicles (or devices) the part fits; absent: not read')
+    .optional(),
+});
+
 /** eBay item ids are digits only; anything else is NOT_FOUND without calling eBay. */
 export const itemIdSchema = z.string().regex(/^\d+$/);
 

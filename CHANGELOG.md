@@ -57,6 +57,18 @@ Ajout, non cassant.
 
 - **Suivi dans le détail de commande** : `GET /accounts/{id}/orders/{orderId}` a désormais `shipments`, un tableau de `{ carrier, trackingNumber, shippedAt }` (transporteur, numéro de suivi, date ISO UTC ; chacun `null` quand eBay ne le donne pas), un par envoi, dans l'ordre d'eBay. `[]` si rien n'est expédié. Lu dans le même appel eBay que `shippedAt`, qui ne change pas. La liste (même en `include=details`) et la réponse de `POST /accounts/{id}/orders/{orderId}/shipping` ne changent pas. Règles : [API.md, « Commandes »](src/http/API.md#commandes).
 
+## 1.11.1
+
+Correctif, contrat inchangé hors version.
+
+- **Description du détail d'annonce** : `GET /accounts/{id}/listings/{itemId}` rendait toujours `description: null`. eBay n'envoie la description qu'avec `DetailLevel=ItemReturnDescription`, désormais demandé par la gateway.
+
+## 1.11.0
+
+Ajouts, non cassants.
+
+- **Contenu du détail d'annonce** : `GET /accounts/{id}/listings/{itemId}` ajoute `description` (HTML du vendeur, décodé par la gateway, `null` sans description ; **non fiable, à nettoyer avant affichage**) et `specifics` (caractéristiques `{ name, values }`, référence fabricant comprise). Avec `include=compatibilities`, il ajoute aussi `compatibilities` (`{ attributes, notes }`, liste entière). Une autre valeur de `include`, un `include` vide ou un paramètre inconnu → `400 VALIDATION_ERROR`. La liste et les réponses des écritures ne changent pas. Règles : [API.md, « Annonces »](src/http/API.md#annonces).
+
 ## 1.10.0
 
 Ajout, non cassant.

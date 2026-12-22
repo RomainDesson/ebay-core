@@ -2,6 +2,7 @@ import { z } from 'zod';
 import {
   accountDetailsSchema,
   accountSummarySchema,
+  listingContentSchema,
   listingDetailsSchema,
   orderDetailsSchema,
   orderListItemSchema,
@@ -14,6 +15,7 @@ import { labelSchema, returnUrlSchema } from '../../services/accountService/sche
 import { idempotencyKeySchema } from '../../services/idempotency/schemas';
 import {
   endListingSchema,
+  getListingQuerySchema,
   itemIdSchema,
   listListingsQuerySchema,
   skuSchema,
@@ -184,9 +186,11 @@ const ROUTES: RouteSpec[] = [
     method: 'get',
     path: '/accounts/{id}/listings/{itemId}',
     operationId: 'getListing',
-    summary: "One listing of the seller, active or ended; another seller's is NOT_FOUND",
-    response: listingDetailsSchema,
-    errors: TRADING_READ,
+    summary:
+      "One listing of the seller, active or ended, with its description and specifics; another seller's is NOT_FOUND",
+    query: getListingQuerySchema,
+    response: listingContentSchema,
+    errors: ['VALIDATION_ERROR', ...TRADING_READ],
   },
   {
     method: 'patch',

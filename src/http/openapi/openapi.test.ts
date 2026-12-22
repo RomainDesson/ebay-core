@@ -158,6 +158,28 @@ describe('OpenAPI document', () => {
       expect((get(info, 'title') as string).length).toBeGreaterThan(0);
     });
 
+    it('should declare description, specifics and optional compatibilities on the listing detail only, description marked untrusted', () => {
+      // Given / When
+      const detail = okSchema('GET /accounts/{id}/listings/{itemId}');
+      const list = get(okSchema('GET /accounts/{id}/listings'), 'properties', 'items', 'items');
+
+      // Then
+      expect(get(detail, 'required')).toEqual(expect.arrayContaining(['description', 'specifics']));
+      expect(get(detail, 'required')).not.toContain('compatibilities');
+      expect(get(detail, 'properties', 'compatibilities')).toBeDefined();
+      expect(String(get(detail, 'properties', 'description', 'description'))).toMatch(/non fiable/);
+      expect(get(list, 'properties', 'description')).toBeUndefined();
+      expect(get(list, 'properties', 'specifics')).toBeUndefined();
+    });
+
+    it('should declare the include query on the listing detail', () => {
+      // Given / When
+      const names = parametersOf('GET /accounts/{id}/listings/{itemId}').map((param) => param.name);
+
+      // Then
+      expect(names).toContain('include');
+    });
+
     it('should declare reconnectRequired as a required boolean on the account summary and details', () => {
       // Given / When
       const summary = okSchema('GET /accounts/{id}');

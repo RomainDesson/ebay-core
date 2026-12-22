@@ -608,10 +608,21 @@ curl -s "$GW/accounts/$ACCOUNT/listings?status=ended&q=TSHIRT-M-BLEU" -H "$AUTH"
 
 #### `GET /accounts/:id/listings/:itemId` — détail d'une annonce
 
-Annonce active ou terminée.
+Annonce active ou terminée. En plus des champs d'une annonce (API 1.11.0) :
+
+| Champ             | Type                          | Sens                                                                                                                                                      |
+| ----------------- | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `description`     | chaîne ou `null`              | Description HTML écrite par le vendeur, décodée par la gateway. `null` sans description. **HTML non fiable : à nettoyer avant affichage** (risque de XSS) |
+| `specifics`       | tableau de `{ name, values }` | Caractéristiques, dans l'ordre d'eBay (ex. `{ "name": "Marque", "values": ["Acme"] }`). La référence fabricant (MPN) en fait partie                       |
+| `compatibilities` | tableau, facultatif           | Avec `include=compatibilities` seulement : véhicules (ou appareils) compatibles, `{ attributes, notes }` ; `[]` si l'annonce n'en a pas                   |
+
+Paramètre facultatif `include=compatibilities` : ajoute `compatibilities` (liste lue en entier, sans borne). Toute autre valeur, un `include` vide ou un autre paramètre → `400 VALIDATION_ERROR`, sans appel eBay. Dans `compatibilities[].attributes`, plusieurs valeurs d'un même nom sont jointes par `, ` ; `notes` vaut `null` sans note du vendeur.
+
+Seul le détail a ces champs : ni la liste, ni les réponses des écritures (`PATCH`, fin d'annonce).
 
 ```bash
 curl -s $GW/accounts/$ACCOUNT/listings/123456789012 -H "$AUTH"
+curl -s "$GW/accounts/$ACCOUNT/listings/123456789012?include=compatibilities" -H "$AUTH"
 ```
 
 ```json
@@ -641,6 +652,11 @@ curl -s $GW/accounts/$ACCOUNT/listings/123456789012 -H "$AUTH"
       "quantityAvailable": 3,
       "quantitySold": 2
     }
+  ],
+  "description": "<p>T-shirt 100 % coton bio.</p>",
+  "specifics": [
+    { "name": "Marque", "values": ["Acme"] },
+    { "name": "Couleur", "values": ["Bleu", "Blanc"] }
   ]
 }
 ```
