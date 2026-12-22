@@ -1,4 +1,10 @@
-import type { ListingDetails, Order, OrderDetails, SellerIdentity } from '../../contract';
+import type {
+  ListingContent,
+  ListingDetails,
+  Order,
+  OrderDetails,
+  SellerIdentity,
+} from '../../contract';
 import { AppError } from '../../errors';
 import { type EbayApiClient, type EbayUser, fetchEbayUser, invalidResponse } from '../ebayApi';
 import type { EbayClientFactory } from '../ebayClient';
@@ -9,6 +15,8 @@ import {
   fetchActiveListings,
   fetchEndedListings,
   fetchListing,
+  fetchListingContent,
+  type ListingContentOptions,
   type ListingQuery,
   type ListingRevision,
   reviseInventoryStatus,
@@ -26,12 +34,14 @@ import { FULFILLMENT_SCOPE, INVENTORY_READ_SCOPE, INVENTORY_SCOPE } from '../sco
 
 export type {
   Listing,
+  ListingContent,
   ListingDetails,
   ListingVariation,
   Order,
   OrderDetails,
   SellerIdentity,
 } from '../../contract';
+export type { ListingContentOptions } from '../ebayListings';
 export type { OrderQuery, Shipment } from '../ebayOrders';
 
 /** eBay operations per account, returning gateway types (never raw eBay JSON). */
@@ -49,6 +59,12 @@ export interface EbayGateway {
   ): Promise<{ items: ListingDetails[]; total: number }>;
   /** A listing of the account's seller, with its variations; NOT_FOUND when unknown or another seller's. */
   getListing(accountId: string, itemId: string): Promise<ListingDetails>;
+  /** The listing detail: getListing plus description, specifics and, on demand, compatibilities. */
+  getListingContent(
+    accountId: string,
+    itemId: string,
+    options: ListingContentOptions,
+  ): Promise<ListingContent>;
   /**
    * Changes a listing of the account's seller, then reads it again. Ownership is checked first
    * (NOT_FOUND), an ended listing is LISTING_ENDED; the write itself is never replayed.
@@ -194,6 +210,14 @@ export function createEbayGateway({ clients }: EbayGatewayDependencies): EbayGat
     },
 
     getListing,
+
+    async getListingContent(accountId, itemId, options) {
+      return clients.withAccount(
+        accountId,
+        (client) => fetchListingContent(client, itemId, sellerUsernameOf(client), options),
+        { requiredScopes: [INVENTORY_READ_SCOPE] },
+      );
+    },
 
     async reviseListing(accountId, itemId, revision, onWritten) {
       const listing = await changeableListing(accountId, itemId);

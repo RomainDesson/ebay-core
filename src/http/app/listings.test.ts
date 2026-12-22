@@ -277,8 +277,8 @@ class ListingsPage {
     });
   }
 
-  getItem(itemId = ITEM_ID, id = ACCOUNT_ID) {
-    return request(this.app).get(`/accounts/${id}/listings/${itemId}`).set(AUTH);
+  getItem(itemId = ITEM_ID, id = ACCOUNT_ID, query = '') {
+    return request(this.app).get(`/accounts/${id}/listings/${itemId}${query}`).set(AUTH);
   }
 
   /** Trading calls made so far, with the body sent, for one call name. */
@@ -894,8 +894,11 @@ describe('GET /accounts/:id/listings/:itemId', () => {
         hasVariations: false,
         sku: null,
         variations: [],
+        description: null,
+        specifics: [],
       });
       expect(res.body).not.toHaveProperty('quantity');
+      expect(res.body).not.toHaveProperty('compatibilities');
     });
 
     it('should return an ended listing with the status ENDED', async () => {
@@ -1106,6 +1109,166 @@ describe('GET /accounts/:id/listings/:itemId', () => {
 
       // Then
       expect(res.body.variations).toEqual([]);
+    });
+  });
+
+  describe('description, specifics and compatibilities', () => {
+    const CONTENT_XML =
+      '<Description>&lt;p&gt;Caf&#233; &amp;amp; co&lt;/p&gt;</Description><ItemSpecifics><NameValueList><Name>Brand</Name><Value>Acme</Value><Source>ItemSpecific</Source></NameValueList><NameValueList><Name>Color</Name><Value>Red</Value><Value>Blue</Value></NameValueList></ItemSpecifics>';
+    const COMPAT_XML =
+      '<ItemCompatibilityList><Compatibility><NameValueList><Name>Make</Name><Value>BMW</Value></NameValueList><NameValueList><Name>Trim</Name><Value>A</Value><Value>B</Value></NameValueList><CompatibilityNotes>Fits all</CompatibilityNotes></Compatibility></ItemCompatibilityList>';
+    const withExtra = (extra: string) => getItemResponse().replace('<Seller>', `${extra}<Seller>`);
+
+    it('should answer the decoded description and the specifics, without compatibilities', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersItem(withExtra(CONTENT_XML + COMPAT_XML));
+
+      // When
+      const res = await page.getItem();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.description).toBe('<p>Café &amp; co</p>');
+      expect(res.body.specifics).toEqual([
+        { name: 'Brand', values: ['Acme'] },
+        { name: 'Color', values: ['Red', 'Blue'] },
+      ]);
+      expect(res.body).not.toHaveProperty('compatibilities');
+      expect(JSON.stringify(res.body)).not.toContain('ItemSpecific');
+    });
+
+    it('should ask eBay for the specifics but not for the compatibilities by default', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersItem(getItemResponse());
+
+      // When
+      await page.getItem();
+
+      // Then
+      const [body] = page.tradingBodies('GetItem');
+      expect(body).toMatch(/<IncludeItemSpecifics>\s*true\s*<\/IncludeItemSpecifics>/);
+      expect(body).not.toContain('IncludeItemCompatibilityList');
+    });
+
+    it('should answer the compatibilities with include=compatibilities and ask eBay for them', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersItem(withExtra(COMPAT_XML));
+
+      // When
+      const res = await page.getItem(ITEM_ID, ACCOUNT_ID, '?include=compatibilities');
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.compatibilities).toEqual([
+        { attributes: { Make: 'BMW', Trim: 'A, B' }, notes: 'Fits all' },
+      ]);
+      expect(page.tradingBodies('GetItem')[0]).toMatch(
+        /<IncludeItemCompatibilityList>\s*true\s*<\/IncludeItemCompatibilityList>/,
+      );
+    });
+
+    it('should answer an empty compatibilities list with include=compatibilities when eBay has none', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersItem(getItemResponse());
+
+      // When
+      const res = await page.getItem(ITEM_ID, ACCOUNT_ID, '?include=compatibilities');
+
+      // Then
+      expect(res.body.compatibilities).toEqual([]);
+    });
+
+    it('should read 3000 compatibilities with escaped names, without a cap', async () => {
+      // Given
+      const page = new ListingsPage();
+      const entry =
+        '<Compatibility><NameValueList><Name>Make &amp; Model &amp; Trim &amp; Year</Name><Value>R&amp;D</Value></NameValueList></Compatibility>';
+      page.ebayAnswersItem(
+        withExtra(`<ItemCompatibilityList>${entry.repeat(3000)}</ItemCompatibilityList>`),
+      );
+
+      // When
+      const res = await page.getItem(ITEM_ID, ACCOUNT_ID, '?include=compatibilities');
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.compatibilities).toHaveLength(3000);
+      expect(res.body.compatibilities[0].attributes).toEqual({
+        'Make & Model & Trim & Year': 'R&D',
+      });
+    });
+
+    it.each(['?include=details', '?include=', '?include=compatibilities,other', '?extra=1'])(
+      'should answer 400 VALIDATION_ERROR, without calling eBay, for the query %s',
+      async (query) => {
+        // Given
+        const page = new ListingsPage();
+        page.ebayAnswersItem(getItemResponse());
+
+        // When
+        const res = await page.getItem(ITEM_ID, ACCOUNT_ID, query);
+
+        // Then
+        expect(res.status).toBe(400);
+        expect(res.body.error.code).toBe('VALIDATION_ERROR');
+        expect(page.ebayRequest.post).not.toHaveBeenCalled();
+      },
+    );
+
+    it('should answer 502 EBAY_API_ERROR when a specific has no name', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersItem(
+        withExtra(
+          '<ItemSpecifics><NameValueList><Value>Acme</Value></NameValueList></ItemSpecifics>',
+        ),
+      );
+
+      // When
+      const res = await page.getItem();
+
+      // Then
+      expect(res.status).toBe(502);
+      expect(res.body.error.code).toBe('EBAY_API_ERROR');
+    });
+
+    it('should leave the write answers without the new fields and their GetItem without the options', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersRevision({
+        reads: [getItemResponse().replace('<Seller>', `${CONTENT_XML}${COMPAT_XML}<Seller>`)],
+      });
+
+      // When
+      const res = await page.patchItem({ price: '15.00' });
+
+      // Then
+      expect(res.status).toBe(200);
+      for (const field of ['description', 'specifics', 'compatibilities']) {
+        expect(res.body).not.toHaveProperty(field);
+      }
+      for (const body of page.tradingBodies('GetItem')) {
+        expect(body).not.toContain('IncludeItemSpecifics');
+        expect(body).not.toContain('IncludeItemCompatibilityList');
+      }
+    });
+
+    it('should not add the new fields to the list items', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswers(1);
+
+      // When
+      const res = await page.get();
+
+      // Then
+      for (const field of ['description', 'specifics', 'compatibilities']) {
+        expect(res.body.items[0]).not.toHaveProperty(field);
+      }
     });
   });
 

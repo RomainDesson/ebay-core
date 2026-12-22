@@ -104,6 +104,39 @@ export const listingDetailsSchema = listingSchema.extend({
 
 export type ListingDetails = z.infer<typeof listingDetailsSchema>;
 
+/** One item specific of a listing, e.g. { "name": "Brand", "values": ["Acme"] }. */
+const listingSpecificSchema = z.object({
+  name: z.string(),
+  values: z.array(z.string()),
+});
+
+/** One vehicle (or device) the part fits, as listed by the seller. */
+const listingCompatibilitySchema = z.object({
+  attributes: z
+    .record(z.string(), z.string())
+    .describe('e.g. { "Make": "BMW", "Year": "2010" }; several values joined by ", "'),
+  notes: z.string().nullable(),
+});
+
+/** The listing detail: the listing with its description, specifics and, on demand, compatibilities. */
+export const listingContentSchema = listingDetailsSchema.extend({
+  description: z
+    .string()
+    .nullable()
+    .describe(
+      'HTML written by the seller, untrusted (non fiable): sanitize before display; null when none',
+    ),
+  specifics: z
+    .array(listingSpecificSchema)
+    .describe('Item specifics, in eBay order; the manufacturer part number is one of them'),
+  compatibilities: z
+    .array(listingCompatibilitySchema)
+    .describe('Only with include=compatibilities; empty when the listing has none')
+    .optional(),
+});
+
+export type ListingContent = z.infer<typeof listingContentSchema>;
+
 /** An order in the list: buyer username only, no name nor address. */
 export const orderSchema = z.object({
   id: z.string(),
