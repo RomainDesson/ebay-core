@@ -15,6 +15,7 @@ import { FULFILLMENT_SCOPE, INVENTORY_READ_SCOPE, INVENTORY_SCOPE } from '../../
 import { AppError, createLogSerializer, toLogSafe } from '../../errors';
 import { makeTestLogger } from '../../logging/testLogger';
 import { AccountService } from '../../services/accountService';
+import { FeedbackService } from '../../services/feedbackService';
 import { ListingService } from '../../services/listingService';
 import { createOAuthStateSigner } from '../../services/oauthState';
 import { OrderService } from '../../services/orderService';
@@ -192,6 +193,38 @@ const TRADING_ITEM_XML = `<?xml version="1.0" encoding="UTF-8"?>
 const tradingWriteXml = (call: string) => `<?xml version="1.0" encoding="UTF-8"?>
 <${call}Response xmlns="urn:ebay:apis:eBLBaseComponents"><Ack>Success</Ack><Build>${ACCESS_TOKEN}</Build></${call}Response>`;
 
+/** Trading GetFeedback answer: markers in every field the gateway does not expose. */
+const TRADING_FEEDBACK_XML = `<?xml version="1.0" encoding="UTF-8"?>
+<GetFeedbackResponse xmlns="urn:ebay:apis:eBLBaseComponents">
+  <Ack>Success</Ack>
+  <FeedbackDetailArray>
+    <FeedbackDetail>
+      <FeedbackID>fb-1</FeedbackID><CommentingUser>buyer_one</CommentingUser>
+      <CommentingUserScore>${ACCESS_TOKEN}</CommentingUserScore>
+      <CommentText>Great seller</CommentText><CommentTime>2026-06-01T12:00:00.000Z</CommentTime>
+      <CommentType>Positive</CommentType><ItemID>110553212345</ItemID><ItemTitle>Vintage lamp</ItemTitle>
+      <ItemPrice currencyID="EUR">${REFRESH_TOKEN}</ItemPrice><TransactionID>5500001</TransactionID>
+      <FeedbackResponse>${CERT_ID}</FeedbackResponse><FeedbackRatingStar>${ACCESS_TOKEN}</FeedbackRatingStar>
+    </FeedbackDetail>
+  </FeedbackDetailArray>
+  <FeedbackSummary>${REFRESH_TOKEN}</FeedbackSummary><FeedbackScore>${CERT_ID}</FeedbackScore>
+  <PaginationResult><TotalNumberOfEntries>1</TotalNumberOfEntries></PaginationResult>
+</GetFeedbackResponse>`;
+
+/** Trading GetOrders answer: markers in the buyer, address and price fields the gateway does not read. */
+const TRADING_ORDERS_XML = `<?xml version="1.0" encoding="UTF-8"?>
+<GetOrdersResponse xmlns="urn:ebay:apis:eBLBaseComponents">
+  <Ack>Success</Ack>
+  <OrderArray><Order>
+    <OrderID>27-12345-67890</OrderID><BuyerCheckoutMessage>${ACCESS_TOKEN}</BuyerCheckoutMessage>
+    <ShippingAddress><Name>${REFRESH_TOKEN}</Name><Street1>${CERT_ID}</Street1></ShippingAddress>
+    <TransactionArray><Transaction>
+      <OrderLineItemID>110553212345-5500001</OrderLineItemID><TransactionID>5500001</TransactionID>
+      <Buyer><Email>${ACCESS_TOKEN}</Email></Buyer><TransactionPrice currencyID="EUR">${REFRESH_TOKEN}</TransactionPrice>
+    </Transaction></TransactionArray>
+  </Order></OrderArray>
+</GetOrdersResponse>`;
+
 const SHIPPING_FULFILLMENT_URL = '/shipping_fulfillment';
 
 const tradingAnswer = (
@@ -217,6 +250,8 @@ const tradingData = (url: string, call: unknown) => {
     return tradingWriteXml(call);
   }
   if (call === 'GetSellerList') return TRADING_ENDED_LISTINGS_XML;
+  if (call === 'GetFeedback') return TRADING_FEEDBACK_XML;
+  if (call === 'GetOrders') return TRADING_ORDERS_XML;
   if (call === 'GetItem') return variationListing ? TRADING_VARIATION_ITEM_XML : TRADING_ITEM_XML;
   return TRADING_LISTINGS_XML;
 };
@@ -376,6 +411,7 @@ const makeStack = (failure: Failure = 'none', ordersAnswer: typeof EBAY_ORDERS =
       accountService,
       listingService: new ListingService({ ebay, idempotency: createTestIdempotencyGuard() }),
       orderService: new OrderService({ ebay, idempotency: createTestIdempotencyGuard() }),
+      feedbackService: new FeedbackService({ ebay }),
     },
     http: HTTP,
     logSerializer: createLogSerializer([redactEbayError]),
@@ -616,6 +652,22 @@ describe('no secret in any response of any route', () => {
     expect(res.body.items).toHaveLength(1);
     expect(res.body.items[0].shipTo.fullName).toBe('Marie Martin');
     expect(res.body.items[0].buyer.email).toBe('jean.dupont@example.com');
+    assertNoLeak(res);
+  });
+
+  it('should answer GET /accounts/:id/feedback with a real 200, the matched order and no marker', async () => {
+    // Given
+    const { app } = makeStack();
+
+    // When
+    const res = await request(app)
+      .get(`/accounts/${UUID}/feedback`)
+      .set('Authorization', `Bearer ${API_KEY}`);
+
+    // Then
+    expect(res.status).toBe(200);
+    expect(res.body.items).toHaveLength(1);
+    expect(res.body.items[0].orderId).toBe('27-12345-67890');
     assertNoLeak(res);
   });
 

@@ -8,13 +8,19 @@ import { createCors, createRateLimiters, helmet } from '../middleware/security';
 import { accountsRouter } from '../routes/accounts';
 import { authRouter } from '../routes/auth';
 import { healthRouter } from '../routes/health';
-import type { AccountServicePort, ListingServicePort, OrderServicePort } from '../routes/types';
+import type {
+  AccountServicePort,
+  FeedbackServicePort,
+  ListingServicePort,
+  OrderServicePort,
+} from '../routes/types';
 
 export interface AppDependencies {
   services: {
     accountService: AccountServicePort;
     listingService: ListingServicePort;
     orderService: OrderServicePort;
+    feedbackService: FeedbackServicePort;
   };
   http: HttpConfig;
   logger: HttpLogger;
@@ -53,7 +59,7 @@ const JSON_BODY_LIMIT = '100kb';
 
 /** Builds the Express app without listening, so it can be tested with supertest. */
 export function createApp({ services, http, logger, logSerializer }: AppDependencies): Express {
-  const { accountService, listingService, orderService } = services;
+  const { accountService, listingService, orderService, feedbackService } = services;
   const app = express();
 
   app.disable('x-powered-by');
@@ -82,7 +88,7 @@ export function createApp({ services, http, logger, logSerializer }: AppDependen
   app.use(express.json({ limit: JSON_BODY_LIMIT }));
 
   app.use(authRouter(accountService));
-  app.use(accountsRouter(accountService, listingService, orderService));
+  app.use(accountsRouter(accountService, listingService, orderService, feedbackService));
 
   app.use(notFoundHandler);
   app.use(createErrorHandler(logger, logSerializer));

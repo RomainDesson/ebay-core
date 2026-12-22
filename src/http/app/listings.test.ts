@@ -225,6 +225,7 @@ const setup = (account: Account | null = connectedAccount(), config = EBAY_CONFI
       }),
       listingService: new ListingService({ ebay, idempotency }),
       orderService: { listOrders: jest.fn(), getOrder: jest.fn(), shipOrder: jest.fn() },
+      feedbackService: { listFeedback: jest.fn() },
     },
     http: HTTP,
     logSerializer: toLogSafe,

@@ -10,7 +10,7 @@ Vue d'ensemble : [ARCHITECTURE.md](../../ARCHITECTURE.md) (refresh, verrou et OA
 - **`EbayGateway`** ([ebayGateway](ebayGateway/index.ts)) : les opérations utilisées par les services (identité, annonces, commandes). Rend des types maison, jamais le JSON eBay.
 - **`EbayOAuthClient`** ([ebayOAuth](ebayOAuth/index.ts)) : URL de consentement, échange du code, identité du vendeur au moment de la connexion.
 - **Traduction des erreurs** ([ebayErrors](ebayErrors/index.ts)) : `fromEbayError` (seule traduction eBay → `AppError`), `redactEbayError` (expurgeur de logs).
-- **Mapping** : [ebayListings](ebayListings/index.ts) (Trading API) et [ebayOrders](ebayOrders/index.ts) (Sell Fulfillment).
+- **Mapping** : [ebayListings](ebayListings/index.ts) (Trading API), [ebayOrders](ebayOrders/index.ts) (Sell Fulfillment) et [ebayFeedback](ebayFeedback/index.ts) (évaluations reçues, Trading `GetFeedback` et `GetOrders`).
 
 ## Imports
 

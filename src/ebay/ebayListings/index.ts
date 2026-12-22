@@ -23,7 +23,7 @@ export interface EndedListingQuery extends ListingQuery {
 /** The XML parser gives one element as an object, several as an array. */
 type OneOrMany<T> = T | T[];
 
-const asArray = <T>(value: OneOrMany<T> | undefined): T[] =>
+export const asArray = <T>(value: OneOrMany<T> | undefined): T[] =>
   value === undefined ? [] : Array.isArray(value) ? value : [value];
 
 type TradingPrice = { value?: string; currencyID?: string };
@@ -102,7 +102,8 @@ const LISTING_CLOSED_CODE = '1047';
 
 const listingNotFound = () => new AppError('NOT_FOUND', 'Listing not found');
 
-const callTrading = async <T>(client: EbayApiClient, call: () => Promise<T>): Promise<T> => {
+/** Runs a Trading call: raw eBay errors go up, an unreadable answer is EBAY_API_ERROR. */
+export const callTrading = async <T>(client: EbayApiClient, call: () => Promise<T>): Promise<T> => {
   if (client.config.siteId === undefined) {
     throw new AppError(
       'INTERNAL_ERROR',
@@ -122,7 +123,7 @@ const callTrading = async <T>(client: EbayApiClient, call: () => Promise<T>): Pr
 };
 
 /** `what` names the listing (and the variation): the item id tells which listing eBay sent wrong. */
-const count = (value: string | undefined, what: string): number => {
+export const count = (value: string | undefined, what: string): number => {
   if (value === undefined || !/^\d+$/.test(value)) throw invalidResponse(`${what} invalid`);
   return Number(value);
 };

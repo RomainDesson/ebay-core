@@ -60,7 +60,7 @@ const isFilledString = (value: unknown): value is string =>
   typeof value === 'string' && value !== '';
 
 /** A mandatory eBay field: a non-empty string, else the whole answer is EBAY_API_ERROR. */
-export const required = (value: string | undefined, what: string): string => {
+export const required = (value: string | null | undefined, what: string): string => {
   if (!isFilledString(value)) throw invalidResponse(`no ${what}`);
   return value;
 };

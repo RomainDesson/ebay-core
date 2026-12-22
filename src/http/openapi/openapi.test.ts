@@ -39,6 +39,7 @@ const buildStack = () =>
         'endListing',
       ),
       orderService: fns('listOrders', 'getOrder', 'shipOrder'),
+      feedbackService: fns('listFeedback'),
     } as unknown as Parameters<typeof createApp>[0]['services'],
     http: httpConfig('key'),
     logger: makeTestLogger().logger,
@@ -838,6 +839,54 @@ describe('OpenAPI document', () => {
         'id',
       ]);
       expect(Object.keys(props(okSchema('GET /health')))).toEqual(['status']);
+    });
+  });
+  describe('feedback', () => {
+    const FEEDBACK = 'GET /accounts/{id}/feedback';
+
+    it('should filter the feedback by type and date, and paginate', () => {
+      // Given
+      const since = parameter(FEEDBACK, 'since');
+
+      // When / Then
+      expect(get(parameter(FEEDBACK, 'type'), 'schema', 'enum')).toEqual([
+        'positive',
+        'neutral',
+        'negative',
+      ]);
+      expect(get(since, 'schema', 'format')).toBe('date-time');
+      expect(JSON.stringify(since)).toContain('future');
+      expect(parameter(FEEDBACK, 'page').in).toBe('query');
+      expect(get(parameter(FEEDBACK, 'pageSize'), 'schema')).toMatchObject({ maximum: 100 });
+    });
+
+    it('should wrap the feedback in a page of whitelisted entries, the comment marked untrusted', () => {
+      // Given
+      const schema = okSchema(FEEDBACK);
+      const entry = get(props(schema).items, 'items');
+
+      // When / Then
+      expect(Object.keys(props(schema))).toEqual(
+        expect.arrayContaining(['items', 'page', 'pageSize', 'total']),
+      );
+      expect(Object.keys(props(entry)).sort()).toEqual(
+        ['author', 'comment', 'createdAt', 'id', 'lineItemId', 'listing', 'orderId', 'type'].sort(),
+      );
+      expect(get(props(entry).type, 'enum')).toEqual(['positive', 'neutral', 'negative']);
+      expect(String(get(props(entry).comment, 'description'))).toMatch(/non fiable/);
+      expect(JSON.stringify(get(props(entry).listing, 'properties', 'title'))).toContain('null');
+      expect(get(entry, 'required')).toContain('comment');
+    });
+
+    it('should list FEEDBACK_SEARCH_TOO_LARGE under 422 and the eBay codes', () => {
+      // Given
+      const [, response] = responsesOf(find(FEEDBACK)).find(([status]) => status === '422') ?? [];
+
+      // When / Then
+      expect(get(response, 'x-error-codes')).toContain('FEEDBACK_SEARCH_TOO_LARGE');
+      expect(errorCodes(find(FEEDBACK))).toEqual(
+        expect.arrayContaining(['EBAY_AUTH_REQUIRED', 'EBAY_API_ERROR', 'EBAY_RATE_LIMIT']),
+      );
     });
   });
 });

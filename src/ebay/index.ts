@@ -5,6 +5,8 @@ export { redactEbayError } from './ebayErrors';
 export {
   createEbayGateway,
   type EbayGateway,
+  type Feedback,
+  type FeedbackQuery,
   type Listing,
   type ListingContent,
   type ListingContentOptions,

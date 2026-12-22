@@ -2,7 +2,12 @@ import request from 'supertest';
 import type { AppConfig } from '../../config/env';
 import { toLogSafe } from '../../errors';
 import { makeTestLogger } from '../../logging/testLogger';
-import type { AccountServicePort, ListingServicePort, OrderServicePort } from '../routes/types';
+import type {
+  AccountServicePort,
+  FeedbackServicePort,
+  ListingServicePort,
+  OrderServicePort,
+} from '../routes/types';
 import { createApp } from '.';
 
 const ORIGIN = 'https://app.example.com';
@@ -34,6 +39,10 @@ const makeOrderService = (): jest.Mocked<OrderServicePort> => ({
   shipOrder: jest.fn(),
 });
 
+const makeFeedbackService = (): jest.Mocked<FeedbackServicePort> => ({
+  listFeedback: jest.fn(),
+});
+
 const makeApp = (accountService: AccountServicePort) => {
   const http: AppConfig['http'] = {
     apiKey: API_KEY,
@@ -47,6 +56,7 @@ const makeApp = (accountService: AccountServicePort) => {
       accountService,
       listingService: makeListingService(),
       orderService: makeOrderService(),
+      feedbackService: makeFeedbackService(),
     },
     http,
     logSerializer: toLogSafe,

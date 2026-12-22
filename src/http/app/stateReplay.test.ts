@@ -121,6 +121,7 @@ describe('OAuth state replay', () => {
           endListing: jest.fn(),
         },
         orderService: { listOrders: jest.fn(), getOrder: jest.fn(), shipOrder: jest.fn() },
+        feedbackService: { listFeedback: jest.fn() },
       },
       http: {
         apiKey: 'test-gateway-api-key-0123456789abcdef',

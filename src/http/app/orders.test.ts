@@ -367,6 +367,7 @@ const setup = (account: Account | null) => {
       }),
       listingService: new ListingService({ ebay, idempotency }),
       orderService: new OrderService({ ebay, idempotency }),
+      feedbackService: { listFeedback: jest.fn() },
     },
     http: HTTP,
     logSerializer: toLogSafe,
