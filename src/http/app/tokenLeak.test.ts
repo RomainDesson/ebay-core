@@ -100,6 +100,7 @@ describe('token leak through Prisma errors (OAuth callback)', () => {
           endListing: jest.fn(),
         },
         orderService: { listOrders: jest.fn(), getOrder: jest.fn(), shipOrder: jest.fn() },
+        feedbackService: { listFeedback: jest.fn() },
       },
       http: {
         apiKey: API_KEY,

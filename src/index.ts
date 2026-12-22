@@ -10,6 +10,7 @@ import { createLogSerializer } from './errors';
 import { createApp } from './http/app';
 import { createLogger } from './logging';
 import { AccountService } from './services/accountService';
+import { FeedbackService } from './services/feedbackService';
 import { IdempotencyGuard } from './services/idempotency';
 import { ListingService } from './services/listingService';
 import { createOAuthStateSigner } from './services/oauthState';
@@ -48,8 +49,9 @@ async function main(): Promise<void> {
   const idempotency = new IdempotencyGuard({ store: new PrismaIdempotencyStore(prisma) });
   const listingService = new ListingService({ ebay, idempotency });
   const orderService = new OrderService({ ebay, idempotency });
+  const feedbackService = new FeedbackService({ ebay });
   const app = createApp({
-    services: { accountService, listingService, orderService },
+    services: { accountService, listingService, orderService, feedbackService },
     http: config.http,
     logger,
     logSerializer: logSafe,

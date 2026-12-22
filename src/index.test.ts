@@ -24,6 +24,10 @@ jest.mock('./services/orderService', () => ({
   ...jest.requireActual('./services/orderService'),
   OrderService: jest.fn(),
 }));
+jest.mock('./services/feedbackService', () => ({
+  ...jest.requireActual('./services/feedbackService'),
+  FeedbackService: jest.fn(),
+}));
 jest.mock('./store/prismaClient', () => ({ createPrismaClient: jest.fn() }));
 jest.mock('./crypto/tokenCipher', () => ({ createTokenCipher: jest.fn() }));
 jest.mock('./store/prismaTokenStore', () => ({ PrismaTokenStore: jest.fn() }));
@@ -74,6 +78,7 @@ interface Mocks {
   AccountService: jest.Mock;
   ListingService: jest.Mock;
   OrderService: jest.Mock;
+  FeedbackService: jest.Mock;
   createPrismaClient: jest.Mock;
   createTokenCipher: jest.Mock;
   PrismaTokenStore: jest.Mock;
@@ -114,6 +119,9 @@ const startServer = (setup: (mocks: Mocks) => void): Mocks => {
     };
     const { OrderService } = require('./services/orderService') as {
       OrderService: jest.Mock;
+    };
+    const { FeedbackService } = require('./services/feedbackService') as {
+      FeedbackService: jest.Mock;
     };
     const { createPrismaClient } = require('./store/prismaClient') as {
       createPrismaClient: jest.Mock;
@@ -161,6 +169,7 @@ const startServer = (setup: (mocks: Mocks) => void): Mocks => {
       AccountService,
       ListingService,
       OrderService,
+      FeedbackService,
       createPrismaClient,
       createTokenCipher,
       PrismaTokenStore,
@@ -344,8 +353,16 @@ describe('src/index (server bootstrap)', () => {
     });
 
     it('should create the app with the service, the http config and a log serializer', async () => {
-      const { createApp, AccountService, ListingService, OrderService, listen, logger, ...mocks } =
-        startServer(validSetup);
+      const {
+        createApp,
+        AccountService,
+        ListingService,
+        OrderService,
+        FeedbackService,
+        listen,
+        logger,
+        ...mocks
+      } = startServer(validSetup);
       await flush();
 
       expect(createApp).toHaveBeenCalledWith({
@@ -353,6 +370,7 @@ describe('src/index (server bootstrap)', () => {
           accountService: AccountService.mock.instances[0],
           listingService: ListingService.mock.instances[0],
           orderService: OrderService.mock.instances[0],
+          feedbackService: FeedbackService.mock.instances[0],
         },
         http: config.http,
         logSerializer: expect.any(Function),

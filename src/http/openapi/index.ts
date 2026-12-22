@@ -2,6 +2,7 @@ import { z } from 'zod';
 import {
   accountDetailsSchema,
   accountSummarySchema,
+  feedbackSchema,
   listingContentSchema,
   listingDetailsSchema,
   orderDetailsSchema,
@@ -12,6 +13,7 @@ import {
 } from '../../contract';
 import type { ErrorCode } from '../../errors';
 import { labelSchema, returnUrlSchema } from '../../services/accountService/schemas';
+import { listFeedbackQuerySchema } from '../../services/feedbackService/schemas';
 import { idempotencyKeySchema } from '../../services/idempotency/schemas';
 import {
   endListingSchema,
@@ -247,6 +249,15 @@ const ROUTES: RouteSpec[] = [
     body: shipOrderSchema,
     response: orderSchema,
     errors: [...EBAY_WRITE, 'ORDER_NOT_SHIPPABLE'],
+  },
+  {
+    method: 'get',
+    path: '/accounts/{id}/feedback',
+    operationId: 'listFeedback',
+    summary: 'One page of the feedback received by the seller, newest first',
+    query: listFeedbackQuerySchema,
+    response: pageSchema(feedbackSchema),
+    errors: ['VALIDATION_ERROR', 'FEEDBACK_SEARCH_TOO_LARGE', ...TRADING_READ],
   },
 ];
 

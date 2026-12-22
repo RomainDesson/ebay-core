@@ -2,7 +2,12 @@ import request from 'supertest';
 import type { AppConfig } from '../../config/env';
 import { AppError, toLogSafe } from '../../errors';
 import { makeTestLogger } from '../../logging/testLogger';
-import type { AccountServicePort, ListingServicePort, OrderServicePort } from '../routes/types';
+import type {
+  AccountServicePort,
+  FeedbackServicePort,
+  ListingServicePort,
+  OrderServicePort,
+} from '../routes/types';
 import { createApp, PUBLIC_ROUTES } from '.';
 
 type HttpConfig = AppConfig['http'];
@@ -76,6 +81,10 @@ const makeOrderService = (): jest.Mocked<OrderServicePort> => ({
   shipOrder: jest.fn(),
 });
 
+const makeFeedbackService = (): jest.Mocked<FeedbackServicePort> => ({
+  listFeedback: jest.fn(),
+});
+
 const makeApp = (
   http: HttpConfig = HTTP,
   accountService: AccountServicePort = makeAccountService(),
@@ -83,7 +92,12 @@ const makeApp = (
   orderService: OrderServicePort = makeOrderService(),
 ) =>
   createApp({
-    services: { accountService, listingService, orderService },
+    services: {
+      accountService,
+      listingService,
+      orderService,
+      feedbackService: makeFeedbackService(),
+    },
     http,
     logSerializer: toLogSafe,
     logger: makeTestLogger().logger,
@@ -641,6 +655,7 @@ describe('createApp', () => {
           accountService,
           listingService: makeListingService(),
           orderService: makeOrderService(),
+          feedbackService: makeFeedbackService(),
         },
         http: HTTP,
         logSerializer: toLogSafe,
@@ -824,6 +839,7 @@ describe('createApp', () => {
           accountService: makeAccountService(),
           listingService: makeListingService(),
           orderService: makeOrderService(),
+          feedbackService: makeFeedbackService(),
         },
         http: { ...HTTP, apiKey: 'z'.repeat(32) },
         logSerializer: toLogSafe,
@@ -1059,6 +1075,7 @@ describe('createApp', () => {
           accountService,
           listingService: makeListingService(),
           orderService: makeOrderService(),
+          feedbackService: makeFeedbackService(),
         },
         http: HTTP,
         logSerializer: toLogSafe,
@@ -1173,6 +1190,7 @@ describe('createApp', () => {
           accountService,
           listingService: makeListingService(),
           orderService: makeOrderService(),
+          feedbackService: makeFeedbackService(),
         },
         http: HTTP,
         logSerializer,
@@ -1203,6 +1221,7 @@ describe('createApp', () => {
             accountService: makeAccountService(),
             listingService: makeListingService(),
             orderService: makeOrderService(),
+            feedbackService: makeFeedbackService(),
           },
           http: HTTP,
         });

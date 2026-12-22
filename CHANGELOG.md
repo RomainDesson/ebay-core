@@ -56,6 +56,7 @@ Ce que l'outil ne voit pas (sens d'un champ, nouvelle règle métier sur une mê
 Ajout, non cassant.
 
 - **Suivi dans le détail de commande** : `GET /accounts/{id}/orders/{orderId}` a désormais `shipments`, un tableau de `{ carrier, trackingNumber, shippedAt }` (transporteur, numéro de suivi, date ISO UTC ; chacun `null` quand eBay ne le donne pas), un par envoi, dans l'ordre d'eBay. `[]` si rien n'est expédié. Lu dans le même appel eBay que `shippedAt`, qui ne change pas. La liste (même en `include=details`) et la réponse de `POST /accounts/{id}/orders/{orderId}/shipping` ne changent pas. Règles : [API.md, « Commandes »](src/http/API.md#commandes).
+- **Évaluations reçues** : nouvelle route `GET /accounts/{id}/feedback`, paginée, filtres facultatifs `type` (`positive`, `neutral`, `negative`) et `since` (date ISO 8601, pas dans le futur). Chaque entrée : `id`, `type`, `createdAt`, `author.username`, `comment` (contenu de tiers, non fiable), `listing { itemId, title }`, `lineItemId` et `orderId` (ou `null`). Aucun scope à demander. Nouveau code `422 FEEDBACK_SEARCH_TOO_LARGE` sur cette route, avec `since` au-delà de 2 000 évaluations lues (`details.limit`). Règles : [API.md, « Évaluations »](src/http/API.md#évaluations).
 
 ## 1.11.1
 

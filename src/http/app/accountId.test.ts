@@ -70,6 +70,9 @@ class AccountsPage {
         }),
         listingService: new ListingService({ ebay, idempotency: createTestIdempotencyGuard() }),
         orderService: new OrderService({ ebay, idempotency: createTestIdempotencyGuard() }),
+        feedbackService: {
+          listFeedback: jest.fn().mockResolvedValue({ items: [], page: 1, pageSize: 25, total: 0 }),
+        },
       },
       http: HTTP,
       logSerializer: toLogSafe,

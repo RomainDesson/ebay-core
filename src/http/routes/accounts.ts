@@ -1,6 +1,11 @@
 import { type Request, Router } from 'express';
 import { asyncHandler } from '../asyncHandler';
-import type { AccountServicePort, ListingServicePort, OrderServicePort } from './types';
+import type {
+  AccountServicePort,
+  FeedbackServicePort,
+  ListingServicePort,
+  OrderServicePort,
+} from './types';
 
 /** The Idempotency-Key header, as sent (validated by the service); undefined when absent. */
 const idempotencyKeyOf = (req: Request): string | undefined => req.get('Idempotency-Key');
@@ -9,6 +14,7 @@ export function accountsRouter(
   accountService: AccountServicePort,
   listingService: ListingServicePort,
   orderService: OrderServicePort,
+  feedbackService: FeedbackServicePort,
 ): Router {
   const router = Router();
   // Writes match their exact path: a trailing slash finds no route (NOT_FOUND). Reads stay lenient.
@@ -122,6 +128,14 @@ export function accountsRouter(
     '/accounts/:id/orders',
     asyncHandler(async (req, res) => {
       res.json(await orderService.listOrders(req.params.id, req.query));
+    }),
+  );
+
+  // Feedback received by the seller, one page: ?type=&since=&page=&pageSize= (validated by the service).
+  router.get(
+    '/accounts/:id/feedback',
+    asyncHandler(async (req, res) => {
+      res.json(await feedbackService.listFeedback(req.params.id, req.query));
     }),
   );
 

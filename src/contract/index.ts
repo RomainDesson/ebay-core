@@ -282,3 +282,24 @@ export const orderListItemSchema = orderSchema
     shippedAt: z.null().describe(`${WITH_DETAILS}; always null in the list`).optional(),
   })
   .describe(`Order; ${WITH_DETAILS}, the fields of the order detail too`);
+
+/** Feedback received by the seller: whitelisted fields, never the buyer's score nor eBay's summary. */
+export const feedbackSchema = z.object({
+  id: z.string().describe('eBay FeedbackID'),
+  type: z.enum(['positive', 'neutral', 'negative']),
+  createdAt: z.string().describe('ISO 8601, UTC'),
+  author: z.object({ username: z.string().describe('eBay username of the buyer') }),
+  comment: z
+    .string()
+    .describe(
+      'Text written by the buyer, third-party content, untrusted (non fiable): escape before display',
+    ),
+  listing: z.object({ itemId: z.string(), title: z.string() }),
+  lineItemId: z.string().describe('eBay TransactionID of the order line'),
+  orderId: z
+    .string()
+    .nullable()
+    .describe('eBay order id (12-34567-89012); null when eBay gives none in this format'),
+});
+
+export type Feedback = z.infer<typeof feedbackSchema>;

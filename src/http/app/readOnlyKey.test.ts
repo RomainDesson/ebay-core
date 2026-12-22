@@ -2,7 +2,12 @@ import request from 'supertest';
 import type { AppConfig } from '../../config/env';
 import { toLogSafe } from '../../errors';
 import { makeTestLogger } from '../../logging/testLogger';
-import type { AccountServicePort, ListingServicePort, OrderServicePort } from '../routes/types';
+import type {
+  AccountServicePort,
+  FeedbackServicePort,
+  ListingServicePort,
+  OrderServicePort,
+} from '../routes/types';
 import { createApp, PUBLIC_ROUTES } from '.';
 import { describeRoute, enumerateRoutes, type RouteEntry, urlFor } from './testRoutes';
 
@@ -44,11 +49,16 @@ const makeOrderService = (): jest.Mocked<OrderServicePort> => ({
   shipOrder: jest.fn(),
 });
 
+const makeFeedbackService = (): jest.Mocked<FeedbackServicePort> => ({
+  listFeedback: jest.fn(),
+});
+
 /** The app with mocked service ports, called with the main key or the read-only key. */
 class ReadOnlyKeyPage {
   readonly accountService = makeAccountService();
   readonly listingService = makeListingService();
   readonly orderService = makeOrderService();
+  readonly feedbackService = makeFeedbackService();
   readonly app: ReturnType<typeof createApp>;
 
   constructor(http: AppConfig['http'] = HTTP) {
@@ -57,6 +67,7 @@ class ReadOnlyKeyPage {
         accountService: this.accountService,
         listingService: this.listingService,
         orderService: this.orderService,
+        feedbackService: this.feedbackService,
       },
       http,
       logSerializer: toLogSafe,
@@ -92,7 +103,7 @@ class ReadOnlyKeyPage {
   }
 
   serviceCalls(): unknown[] {
-    return [this.accountService, this.listingService, this.orderService]
+    return [this.accountService, this.listingService, this.orderService, this.feedbackService]
       .flatMap((service) => Object.values(service))
       .flatMap((method) => (jest.isMockFunction(method) ? method.mock.calls : []));
   }

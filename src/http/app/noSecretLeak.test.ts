@@ -376,6 +376,9 @@ const makeStack = (failure: Failure = 'none', ordersAnswer: typeof EBAY_ORDERS =
       accountService,
       listingService: new ListingService({ ebay, idempotency: createTestIdempotencyGuard() }),
       orderService: new OrderService({ ebay, idempotency: createTestIdempotencyGuard() }),
+      feedbackService: {
+        listFeedback: jest.fn().mockResolvedValue({ items: [], page: 1, pageSize: 25, total: 0 }),
+      },
     },
     http: HTTP,
     logSerializer: createLogSerializer([redactEbayError]),
