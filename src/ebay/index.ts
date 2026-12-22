@@ -10,6 +10,7 @@ export {
   type ListingVariation,
   type Order,
   type OrderDetails,
+  type OrderListDetails,
   type OrderQuery,
   type SellerIdentity,
   type Shipment,

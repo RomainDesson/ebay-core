@@ -153,7 +153,7 @@ describe('OpenAPI document', () => {
 
       // Then
       expect(doc.openapi).toBe('3.1.0');
-      expect(get(info, 'version')).toBe('1.10.0');
+      expect(get(info, 'version')).toBe('1.12.0');
       expect(typeof get(info, 'title')).toBe('string');
       expect((get(info, 'title') as string).length).toBeGreaterThan(0);
     });
@@ -713,6 +713,28 @@ describe('OpenAPI document', () => {
           'items',
         ]),
       );
+    });
+
+    it('should require shipments on the order detail, with nullable carrier, tracking number and date, and leave it out of the list items', () => {
+      // Given
+      const detail = okSchema('GET /accounts/{id}/orders/{orderId}');
+      const listItem = get(props(okSchema(ORDERS)).items, 'items');
+
+      // When
+      const shipment = get(props(detail), 'shipments', 'items');
+
+      // Then
+      expect(get(detail, 'required')).toContain('shipments');
+      expect(get(props(detail), 'shipments', 'type')).toBe('array');
+      expect(get(shipment, 'required')).toEqual(
+        expect.arrayContaining(['carrier', 'trackingNumber', 'shippedAt']),
+      );
+      expect(Object.keys(props(shipment)).sort()).toEqual([
+        'carrier',
+        'shippedAt',
+        'trackingNumber',
+      ]);
+      expect(props(listItem)).not.toHaveProperty('shipments');
     });
 
     it('should keep the buyer username required and the other buyer and line detail fields optional on the list items', () => {

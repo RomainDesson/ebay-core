@@ -188,6 +188,13 @@ const refundSchema = z.object({
 
 export type Refund = z.infer<typeof refundSchema>;
 
+/** A shipping fulfillment of the order, as eBay reports it (getShippingFulfillments). */
+const orderShipmentSchema = z.object({
+  carrier: z.string().nullable().describe('eBay shippingCarrierCode'),
+  trackingNumber: z.string().nullable().describe('null when the shipment has no tracking number'),
+  shippedAt: z.string().nullable().describe('ISO 8601, UTC'),
+});
+
 /**
  * One order with its shipping address and billing data: only the detail exposes the buyer's
  * name, email and addresses.
@@ -202,6 +209,9 @@ export const orderDetailsSchema = orderSchema.extend({
   paidAt: z.string().nullable().describe('ISO 8601, UTC; null while unpaid'),
   shippedAt: z.string().nullable().describe('ISO 8601, UTC, latest shipment; null if not shipped'),
   shippingService: z.string().nullable().describe('eBay shippingServiceCode'),
+  shipments: z
+    .array(orderShipmentSchema)
+    .describe("One entry per eBay fulfillment, in eBay's order; empty if not shipped"),
   refunds: z.array(refundSchema).describe('Refunds of the whole order; empty when none'),
   refundedTotal: amountSchema.describe(
     'Sum of the REFUNDED refunds, computed by the gateway; 0.00 in the order currency when none',
@@ -209,6 +219,9 @@ export const orderDetailsSchema = orderSchema.extend({
 });
 
 export type OrderDetails = z.infer<typeof orderDetailsSchema>;
+
+/** The detail format of the list (include=details): no shipments, one call per order otherwise. */
+export type OrderListDetails = Omit<OrderDetails, 'shipments'>;
 
 const WITH_DETAILS = 'Only with include=details';
 
