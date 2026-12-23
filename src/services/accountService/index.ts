@@ -45,6 +45,9 @@ const accountNotFound = () => new AppError('NOT_FOUND', 'Account not found');
 /** Where the callback sends the browser back, from the verified state only. */
 export type CallbackReturnTarget = { accountId: string; returnUrl: string };
 
+const lacksScope = (account: Account, requiredScopes: readonly string[]): boolean =>
+  requiredScopes.some((scope) => !account.scopes.includes(scope));
+
 const toSummary = (account: Account, requiredScopes: readonly string[]): AccountSummary => ({
   id: account.id,
   label: account.label,
@@ -53,9 +56,7 @@ const toSummary = (account: Account, requiredScopes: readonly string[]): Account
   marketplaceId: account.marketplaceId,
   createdAt: account.createdAt,
   // The scopes themselves stay private: only whether one is missing.
-  reconnectRequired:
-    account.status === 'CONNECTED' &&
-    requiredScopes.some((scope) => !account.scopes.includes(scope)),
+  reconnectRequired: account.status === 'CONNECTED' && lacksScope(account, requiredScopes),
 });
 
 /** Seller account use cases: creation and connection through eBay OAuth. */
@@ -106,7 +107,7 @@ export class AccountService {
     if (error === 'access_denied') {
       throw new AppError(
         'EBAY_AUTH_REQUIRED',
-        'eBay authorization was denied: the account is still pending',
+        'eBay authorization was denied: the account is unchanged',
       );
     }
     if (error !== undefined) {
@@ -122,7 +123,12 @@ export class AccountService {
     const ebayUserId = await oauthClient.fetchUserId(tokens.accessToken);
     let connected: Account | null;
     try {
-      connected = await accountStore.connect(accountId, { tokens, ebayUserId, scopes });
+      connected = await accountStore.connect(accountId, {
+        tokens,
+        ebayUserId,
+        scopes,
+        requiredScopes: oauthClient.scopes,
+      });
     } catch (connectError) {
       if (connectError instanceof AccountNotConnectableError) {
         throw new AppError('ACCOUNT_ALREADY_CONNECTED', 'Account is already connected');
@@ -186,7 +192,7 @@ export class AccountService {
 
   /**
    * New authorization URL (state signed for this account), e.g. for a NEEDS_REAUTH account. A
-   * CONNECTED account lacking a scope moves to NEEDS_REAUTH first (same seller then required).
+   * CONNECTED account lacking a scope keeps working meanwhile: nothing is written here.
    * NOT_FOUND for an unknown or malformed id, ACCOUNT_ALREADY_CONNECTED for a connected account
    * with every scope.
    */
@@ -196,10 +202,7 @@ export class AccountService {
     const validReturnUrl = this.parseReturnUrl(returnUrl);
     const account = await accountStore.get(id);
     if (!account) throw accountNotFound();
-    if (
-      account.status === 'CONNECTED' &&
-      !(await accountStore.requestReauth(account.id, oauthClient.scopes))
-    ) {
+    if (account.status === 'CONNECTED' && !lacksScope(account, oauthClient.scopes)) {
       throw new AppError('ACCOUNT_ALREADY_CONNECTED', 'Account is already connected');
     }
     return { authUrl: this.authorizationUrl(account.id, validReturnUrl) };

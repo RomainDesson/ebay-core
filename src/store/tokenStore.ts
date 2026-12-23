@@ -26,9 +26,13 @@ export class UnreadableTokenError extends Error {
   readonly code = 'TOKEN_UNREADABLE';
   readonly accountId: string;
 
-  constructor(accountId: string) {
+  /** Version of the token row that was read: the marker of the status write that follows. */
+  readonly tokenUpdatedAt: Date;
+
+  constructor(accountId: string, tokenUpdatedAt: Date) {
     super(`Stored tokens of account ${accountId} are unreadable`);
     this.name = 'UnreadableTokenError';
     this.accountId = accountId;
+    this.tokenUpdatedAt = tokenUpdatedAt;
   }
 }

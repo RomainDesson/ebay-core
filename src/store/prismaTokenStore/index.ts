@@ -53,17 +53,25 @@ export class PrismaTokenStore implements TokenStore {
     return {
       accessToken: row.accessToken,
       accessTokenExpiresAt: row.accessTokenExpiresAt,
-      refreshToken: this.decryptRefreshToken(row.refreshTokenEncrypted, accountId),
+      refreshToken: this.decryptRefreshToken(row),
       refreshTokenExpiresAt: row.refreshTokenExpiresAt,
     };
   }
 
-  private decryptRefreshToken(payload: string, accountId: string): string {
+  private decryptRefreshToken({
+    accountId,
+    refreshTokenEncrypted,
+    updatedAt,
+  }: {
+    accountId: string;
+    refreshTokenEncrypted: string;
+    updatedAt: Date;
+  }): string {
     try {
-      return this.cipher.decrypt(payload, accountId);
+      return this.cipher.decrypt(refreshTokenEncrypted, accountId);
     } catch {
       // The cipher only throws TokenDecryptionError (altered payload, other key or account).
-      throw new UnreadableTokenError(accountId);
+      throw new UnreadableTokenError(accountId, updatedAt);
     }
   }
 }
