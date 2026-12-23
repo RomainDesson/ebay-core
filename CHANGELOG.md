@@ -59,6 +59,12 @@ Reconnexion sans coupure, non cassant : aucune forme ne change.
 - **Suivre la fin du parcours** : le statut de ce compte est `CONNECTED` avant comme après. Regarder `reconnectRequired`, qui repasse à `false`.
 - Même vendeur exigé (`EBAY_ACCOUNT_MISMATCH` sinon). Un compte qui a tous ses scopes répond toujours `ACCOUNT_ALREADY_CONNECTED`, lien déjà utilisé compris. Rien ne change pour un compte `PENDING` ou `NEEDS_REAUTH`. Règles : [API.md, « Scopes »](src/http/API.md#scopes).
 
+## 1.12.2
+
+Correctif, contrat inchangé hors version.
+
+- **Photo principale des annonces** : `imageUrl` valait toujours `null` dans le détail d'une annonce, dans la liste `status=ended` et dans les réponses des écritures, même avec des photos. Il donne désormais la première photo de l'annonce ; `null` seulement sans photo. La liste des annonces actives ne change pas.
+
 ## 1.12.1
 
 Correctif.
