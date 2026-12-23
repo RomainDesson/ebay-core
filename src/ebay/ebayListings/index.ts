@@ -51,7 +51,7 @@ interface TradingItem {
     QuantitySold?: string;
     ListingStatus?: string;
   };
-  PictureDetails?: { GalleryURL?: string };
+  PictureDetails?: { GalleryURL?: string; PictureURL?: OneOrMany<string> };
   Variations?: { Variation?: OneOrMany<TradingVariation> };
   /** Raw escaped HTML (stop node), read by the detail only. */
   Description?: string;
@@ -137,10 +137,11 @@ const LISTING_STATUSES: ReadonlyMap<string | undefined, Listing['status']> = new
 /** eBay's placeholder for a listing without photo (e.g. pics.ebaystatic.com/aw/pics/stockimage1.jpg). */
 const STOCK_IMAGE = /^https:\/\/[^/]*ebaystatic\.com\/.*\/stockimage\d*\.\w+$/;
 
-const imageOf = (item: TradingItem): string | null => {
-  const url = item.PictureDetails?.GalleryURL;
-  return url === undefined || STOCK_IMAGE.test(url) ? null : url;
-};
+/** GetItem and GetSellerList send no GalleryURL: the first PictureURL is the main photo. */
+const imageOf = ({ PictureDetails: pictures }: TradingItem): string | null =>
+  [...asArray(pictures?.GalleryURL), ...asArray(pictures?.PictureURL)].find(
+    (url) => !STOCK_IMAGE.test(url),
+  ) ?? null;
 
 const priceOf = (price: TradingPrice | undefined): Listing['price'] => ({
   amount: decimalAmount(price?.value, 'price'),
