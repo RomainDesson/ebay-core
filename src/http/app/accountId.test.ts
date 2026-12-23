@@ -42,7 +42,6 @@ class AccountsPage {
       markNeedsReauth: jest.fn(),
       rename: jest.fn(),
       delete: jest.fn(),
-      requestReauth: jest.fn(),
     } as unknown as jest.Mocked<AccountStore>;
     this.tokenStore = { get: jest.fn(), replace: jest.fn() } as jest.Mocked<TokenStore>;
     const ebay = createEbayGateway({

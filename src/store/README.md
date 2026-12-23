@@ -30,7 +30,7 @@ Vérifié par `architecture.test.ts` : « should not import src/services nor src
 | [tokenStore.ts](tokenStore.ts)                                     | Interface `TokenStore`, `AccountTokens`, `UnreadableTokenError`                                |
 | [accountStore.ts](accountStore.ts)                                 | Interface `AccountStore`, `Account`, erreurs de `connect`                                      |
 | [prismaTokenStore/index.ts](prismaTokenStore/index.ts)             | Tokens : lecture et déchiffrement, `replace` conditionnel                                      |
-| [prismaAccountStore/index.ts](prismaAccountStore/index.ts)         | Comptes : `connect`, `requestReauth`, `markNeedsReauth` conditionnels                          |
+| [prismaAccountStore/index.ts](prismaAccountStore/index.ts)         | Comptes : `connect`, `markNeedsReauth` conditionnels                                           |
 | [idempotencyStore.ts](idempotencyStore.ts)                         | Interface `IdempotencyStore`, `IdempotencyRecord`, `IdempotencyReservation`                    |
 | [prismaIdempotencyStore/index.ts](prismaIdempotencyStore/index.ts) | Clés d'idempotence : réservation par insert, `complete` et `release` filtrés sur `IN_PROGRESS` |
 | [prismaErrors/index.ts](prismaErrors/index.ts)                     | `StoreError`, `redactPrismaLog`                                                                |
@@ -38,9 +38,10 @@ Vérifié par `architecture.test.ts` : « should not import src/services nor src
 
 ## Pièges
 
-- **Aucune écriture inconditionnelle sur l'état d'un compte.** `replace`, `markNeedsReauth`, `requestReauth` et `connect` mettent leur condition dans le `where` de la même écriture (`updateMany` ou `update`), jamais lire puis écrire. Elles rendent `false` (ou une erreur typée) si rien n'a été écrit.
+- **Aucune écriture inconditionnelle sur l'état d'un compte.** `replace`, `markNeedsReauth` et `connect` mettent leur condition dans le `where` de la même écriture (`updateMany` ou `update`), jamais lire puis écrire. Elles rendent `false` (ou une erreur typée) si rien n'a été écrit.
   - Marqueur du refresh : l'access token stocké en clair, qui change à chaque refresh et à chaque connexion.
-  - `connect` : `PENDING`, ou `NEEDS_REAUTH` avec le même `ebayUserId` (ou aucun). Tokens, `ebayUserId`, scopes et `CONNECTED` en une seule écriture (mise à jour avec `upsert` imbriqué, une transaction Prisma). Les lectures qui suivent un refus ne servent qu'à choisir l'erreur.
+  - `markNeedsReauth` verrouille d'abord la ligne `Account` (`SELECT … FOR UPDATE`), puis écrit dans une instruction séparée de la même transaction. Sans ce verrou, une écriture qui attend la fin d'un `connect` verrait encore l'ancienne ligne `Token`. Marqueur de tokens illisibles : `updatedAt` de la ligne `Token` (`UnreadableTokenError.tokenUpdatedAt`).
+  - `connect` : `PENDING`, ou `NEEDS_REAUTH` avec le même `ebayUserId` (ou aucun), ou `CONNECTED` avec le même `ebayUserId` et un scope de `requiredScopes` en moins (jamais écrits, ils ne servent qu'au filtre). Tokens, `ebayUserId`, scopes et `CONNECTED` en une seule écriture (mise à jour avec `upsert` imbriqué, une transaction Prisma). Les lectures qui suivent un refus ne servent qu'à choisir l'erreur.
 - **Clés d'idempotence** : la réservation est l'insert sur la clé primaire (`accountId` + clé), jamais lire puis écrire ; P2002 → la ligne existante est lue seulement pour choisir l'erreur, P2003 → compte inconnu. Chaque réservation supprime d'abord les clés expirées (pas de tâche de fond). La table ne garde jamais la réponse ; elle part avec le compte (cascade).
 - **`TokenStore` ne change jamais un statut** : tout changement de statut passe par `AccountStore`.
 - **Jamais d'erreur Prisma brute** : tout sort en `StoreError` (nom de l'opération + nom et code Prisma). Le message Prisma recopie les arguments de l'appel : il n'est jamais gardé.

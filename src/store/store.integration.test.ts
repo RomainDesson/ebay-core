@@ -5,7 +5,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createTokenCipher } from '../crypto/tokenCipher';
-import { EBAY_SCOPES } from '../ebay/scopes';
+import { EBAY_SCOPES, INVENTORY_SCOPE } from '../ebay/scopes';
 import type { PrismaClient } from '../generated/prisma/client';
 import {
   type Account,
@@ -98,6 +98,23 @@ class GatewayProcess {
     return response.status;
   }
 
+  /** Asks for a new eBay authorization URL. */
+  async reauthorize(accountId: string): Promise<{ status: number; authUrl: string }> {
+    const response = await fetch(`${this.baseUrl}/accounts/${accountId}/reauth`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${this.apiKey}` },
+    });
+    const { authUrl } = (await response.json()) as { authUrl: string };
+    return { status: response.status, authUrl };
+  }
+
+  /** The browser coming back from eBay after the seller refused. */
+  async refuseOnEbay(authUrl: string): Promise<void> {
+    const state = new URL(authUrl).searchParams.get('state') ?? '';
+    const query = new URLSearchParams({ error: 'access_denied', state });
+    await fetch(`${this.baseUrl}/auth/ebay/callback?${query}`);
+  }
+
   /** Authorization headers the fake eBay received, one per call. */
   eBayCalls(): string[] {
     return readFileSync(this.fakeEbayLog, 'utf8').split('\n').filter(Boolean);
@@ -158,6 +175,7 @@ class Stores {
       tokens: tokensOf(label),
       ebayUserId,
       scopes,
+      requiredScopes: SCOPES,
     });
     return account;
   }
@@ -215,6 +233,7 @@ describe('store on Postgres', () => {
         tokens: tokensOf('one'),
         ebayUserId: 'seller-1',
         scopes: ['granted.scope'],
+        requiredScopes: SCOPES,
       });
 
       // Then
@@ -237,6 +256,7 @@ describe('store on Postgres', () => {
         tokens: tokensOf('new'),
         ebayUserId: 'seller-1',
         scopes: SCOPES,
+        requiredScopes: SCOPES,
       });
 
       // Then
@@ -253,6 +273,7 @@ describe('store on Postgres', () => {
         tokens: tokensOf('intruder'),
         ebayUserId: 'seller-2',
         scopes: SCOPES,
+        requiredScopes: SCOPES,
       });
 
       // Then
@@ -272,6 +293,7 @@ describe('store on Postgres', () => {
         tokens: tokensOf('replay'),
         ebayUserId: 'seller-1',
         scopes: SCOPES,
+        requiredScopes: SCOPES,
       });
 
       // Then
@@ -289,12 +311,94 @@ describe('store on Postgres', () => {
         tokens: tokensOf('late'),
         ebayUserId: 'seller-1',
         scopes: SCOPES,
+        requiredScopes: SCOPES,
       });
 
       // Then
       expect(connected).toBeNull();
       expect(await stores.tokens.get(account.id)).toBeNull();
     });
+  });
+
+  describe('reconnection of a CONNECTED account lacking a scope', () => {
+    const REQUIRED = [...SCOPES, 'scope.new'];
+    const reconnection = (name: string, ebayUserId: string) => ({
+      tokens: tokensOf(name),
+      ebayUserId,
+      scopes: REQUIRED,
+      requiredScopes: REQUIRED,
+    });
+
+    it('should write the new tokens and scopes for the same seller, still CONNECTED', async () => {
+      // Given
+      const account = await stores.createConnected('one', 'seller-1');
+
+      // When
+      const connected = await stores.accounts.connect(account.id, reconnection('new', 'seller-1'));
+
+      // Then
+      expect(connected).toEqual(expect.objectContaining({ status: 'CONNECTED', scopes: REQUIRED }));
+      expect(await stores.tokens.get(account.id)).toEqual(tokensOf('new'));
+    });
+
+    it('should refuse another seller and write nothing', async () => {
+      // Given
+      const account = await stores.createConnected('one', 'seller-1');
+
+      // When
+      const attempt = stores.accounts.connect(account.id, reconnection('intruder', 'seller-2'));
+
+      // Then
+      await expect(attempt).rejects.toBeInstanceOf(EbayAccountMismatchError);
+      expect(await stores.tokens.get(account.id)).toEqual(tokensOf('one'));
+      expect(await stores.accounts.get(account.id)).toEqual(
+        expect.objectContaining({ status: 'CONNECTED', ebayUserId: 'seller-1', scopes: SCOPES }),
+      );
+    });
+
+    it('should keep the reconnected tokens when a refresh started before ends after', async () => {
+      // Given
+      const account = await stores.createConnected('one', 'seller-1');
+      await stores.accounts.connect(account.id, reconnection('new', 'seller-1'));
+
+      // When
+      const written = await stores.tokens.replace(account.id, 'access-one', tokensOf('late'));
+      const marked = await stores.accounts.markNeedsReauth(account.id, 'access-one');
+
+      // Then
+      expect(written).toBe(false);
+      expect(marked).toBe(false);
+      expect(await stores.tokens.get(account.id)).toEqual(tokensOf('new'));
+      expect(await stores.statusOf(account.id)).toBe('CONNECTED');
+    });
+  });
+
+  describe('reauthorization through the gateway', () => {
+    it('should keep serving a CONNECTED account lacking a scope, during and after a refusal on eBay', async () => {
+      // Given
+      const granted = EBAY_SCOPES.filter((scope) => scope !== INVENTORY_SCOPE);
+      const account = await stores.createConnected('one', 'seller-1', granted);
+      const gateway = await GatewayProcess.start(key);
+
+      try {
+        // When
+        const { status, authUrl } = await gateway.reauthorize(account.id);
+        const ordersDuring = await gateway.listOrders(account.id);
+        await gateway.refuseOnEbay(authUrl);
+        const ordersAfter = await gateway.listOrders(account.id);
+
+        // Then
+        expect(status).toBe(200);
+        expect(ordersDuring).toBe(200);
+        expect(ordersAfter).toBe(200);
+        expect(await stores.accounts.get(account.id)).toEqual(
+          expect.objectContaining({ status: 'CONNECTED', scopes: granted }),
+        );
+        expect(await stores.tokens.get(account.id)).toEqual(tokensOf('one'));
+      } finally {
+        await gateway.stop();
+      }
+    }, 60000);
   });
 
   describe('unique ebayUserId', () => {
@@ -308,6 +412,7 @@ describe('store on Postgres', () => {
         tokens: tokensOf('two'),
         ebayUserId: 'seller-1',
         scopes: SCOPES,
+        requiredScopes: SCOPES,
       });
 
       // Then
@@ -412,24 +517,120 @@ describe('store on Postgres', () => {
       expect(marked).toBe(true);
       expect(await stores.statusOf(account.id)).toBe('NEEDS_REAUTH');
     });
+  });
 
-    it('should request reauth only when a required scope is missing', async () => {
+  describe('a reconnection against a refresh giving up', () => {
+    const REQUIRED = [...SCOPES, 'scope.new'];
+
+    /** Resolves once `count` sessions of this database wait on a lock. */
+    const lockWaiters = async (count: number) => {
+      const deadline = Date.now() + 10_000;
+      for (;;) {
+        const [{ waiting }] = await stores.prisma.$queryRaw<{ waiting: number }[]>`
+          SELECT count(*)::int AS waiting FROM pg_stat_activity
+          WHERE datname = current_database() AND wait_event_type = 'Lock'`;
+        if (waiting >= count) return;
+        if (Date.now() > deadline) {
+          throw new Error(`Expected ${count} sessions waiting on a lock, saw ${waiting}`);
+        }
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    };
+
+    /**
+     * Marks the account while a reconnection is not committed yet: a third session holds the token
+     * row, so `connect` stops after its account update, and the mark queues behind it.
+     */
+    const markDuringReconnection = async (accountId: string, observed: string | Date) => {
+      const blocker = createPrismaClient(databaseUrl as string);
+      let release = () => {};
+      const released = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let locked = () => {};
+      const isLocked = new Promise<void>((resolve) => {
+        locked = resolve;
+      });
+      const holding = blocker.$transaction(
+        async (tx) => {
+          await tx.$queryRaw`SELECT 1 FROM "Token" WHERE "accountId" = ${accountId}::uuid FOR UPDATE`;
+          locked();
+          await released;
+        },
+        { timeout: 30_000 },
+      );
+      try {
+        await Promise.race([isLocked, holding]);
+        const connecting = stores.accounts.connect(accountId, {
+          tokens: tokensOf('new'),
+          ebayUserId: 'seller-1',
+          scopes: REQUIRED,
+          requiredScopes: REQUIRED,
+        });
+        await lockWaiters(1);
+        const marking = stores.accounts.markNeedsReauth(accountId, observed);
+        await lockWaiters(2);
+        release();
+        const [, marked] = await Promise.all([connecting, marking]);
+        return marked;
+      } finally {
+        release();
+        await holding;
+        await blocker.$disconnect();
+      }
+    };
+
+    /** The version of the token row, as reported by a read that cannot decrypt it. */
+    const unreadableVersion = async (accountId: string): Promise<Date> => {
+      const rekeyed = new Stores(randomBytes(32));
+      try {
+        const error: unknown = await rekeyed.tokens.get(accountId).catch((reason) => reason);
+        expect(error).toBeInstanceOf(UnreadableTokenError);
+        return (error as UnreadableTokenError).tokenUpdatedAt;
+      } finally {
+        await rekeyed.prisma.$disconnect();
+      }
+    };
+
+    it('should keep the account CONNECTED when the old refresh answers invalid_grant before the commit', async () => {
       // Given
-      const missing = await stores.createConnected('one', 'seller-1');
-      const complete = await stores.createConnected('two', 'seller-2');
+      const account = await stores.createConnected('one', 'seller-1');
 
       // When
-      const requestedMissing = await stores.accounts.requestReauth(missing.id, [
-        'scope.a',
-        'scope.new',
-      ]);
-      const requestedComplete = await stores.accounts.requestReauth(complete.id, ['scope.a']);
+      const marked = await markDuringReconnection(account.id, 'access-one');
 
       // Then
-      expect(requestedMissing).toBe(true);
-      expect(requestedComplete).toBe(false);
-      expect(await stores.statusOf(missing.id)).toBe('NEEDS_REAUTH');
-      expect(await stores.statusOf(complete.id)).toBe('CONNECTED');
+      expect(marked).toBe(false);
+      expect(await stores.statusOf(account.id)).toBe('CONNECTED');
+      expect(await stores.tokens.get(account.id)).toEqual(tokensOf('new'));
+    }, 30_000);
+
+    it('should keep the account CONNECTED when the unreadable tokens are replaced before the commit', async () => {
+      // Given
+      const account = await stores.createConnected('one', 'seller-1');
+      const version = await unreadableVersion(account.id);
+
+      // When
+      const marked = await markDuringReconnection(account.id, version);
+
+      // Then
+      expect(marked).toBe(false);
+      expect(await stores.statusOf(account.id)).toBe('CONNECTED');
+      expect(await stores.tokens.get(account.id)).toEqual(tokensOf('new'));
+    }, 30_000);
+
+    it('should still mark NEEDS_REAUTH when the unreadable tokens did not change', async () => {
+      // Given
+      const account = await stores.createConnected('one', 'seller-1');
+      const version = await unreadableVersion(account.id);
+
+      // When
+      const marked = await stores.accounts.markNeedsReauth(account.id, version);
+
+      // Then
+      expect(version).toBeInstanceOf(Date);
+      expect(marked).toBe(true);
+      expect(await stores.statusOf(account.id)).toBe('NEEDS_REAUTH');
     });
   });
 
