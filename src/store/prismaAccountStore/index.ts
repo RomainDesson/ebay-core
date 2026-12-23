@@ -35,22 +35,31 @@ const toAccount = (row: AccountRow): Account => ({
 
 export class PrismaAccountStore implements AccountStore {
   constructor(
-    private readonly prisma: Pick<PrismaClient, 'account'>,
+    private readonly prisma: Pick<PrismaClient, 'account' | '$transaction'>,
     private readonly cipher: TokenCipher,
   ) {}
 
-  /** Status and token filters are part of the update: a reconnection or a delete wins. */
-  async markNeedsReauth(accountId: string, observedAccessToken?: string): Promise<boolean> {
+  /**
+   * Status and token filters are part of the update: a reconnection or a delete wins. The account
+   * row is locked first, in its own statement: an update that waited for a reconnection would
+   * otherwise still see the old token row (READ COMMITTED).
+   */
+  async markNeedsReauth(accountId: string, observed?: string | Date): Promise<boolean> {
     try {
-      const { count } = await this.prisma.account.updateMany({
-        where: {
-          id: accountId,
-          status: 'CONNECTED',
-          ...(observedAccessToken !== undefined && {
-            token: { is: { accessToken: observedAccessToken } },
-          }),
-        },
-        data: { status: 'NEEDS_REAUTH' },
+      const { count } = await this.prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT 1 FROM "Account" WHERE "id" = ${accountId}::uuid FOR UPDATE`;
+        return tx.account.updateMany({
+          where: {
+            id: accountId,
+            status: 'CONNECTED',
+            ...(observed !== undefined && {
+              token: {
+                is: observed instanceof Date ? { updatedAt: observed } : { accessToken: observed },
+              },
+            }),
+          },
+          data: { status: 'NEEDS_REAUTH' },
+        });
       });
       return count > 0;
     } catch (error) {
@@ -134,9 +143,9 @@ export class PrismaAccountStore implements AccountStore {
 
   /**
    * One update with a nested token upsert: Prisma runs nested writes in a single transaction. The
-   * status, seller and scope filters are part of that update, so a replayed state can never overwrite
-   * a connected account with every scope, nor another seller an account (no read-then-write race). The reads
-   * after a refused write only pick the error.
+   * status, seller and scope filters are part of that update, so a replayed state can never
+   * overwrite a connected account with every scope, nor another seller an account (no
+   * read-then-write race). The reads after a refused write only pick the error.
    */
   async connect(
     accountId: string,

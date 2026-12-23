@@ -35,6 +35,8 @@ const tokens = (accessTokenExpiresAt: Date, overrides: Partial<AccountTokens> = 
 });
 
 const VALID = new Date(NOW + 60 * MINUTE);
+/** Version of the token row an unreadable read reports. */
+const STORED_AT = new Date(NOW - 10 * MINUTE);
 // Access tokens are refreshed 5 minutes before eBay's deadline.
 const ALMOST_EXPIRED = new Date(NOW + 4 * MINUTE);
 const EXPIRED = new Date(NOW - MINUTE);
@@ -298,12 +300,12 @@ describe('createEbayClientFactory().withAccount (required scopes, tokens and ref
 
     it('should mark an account with unreadable tokens NEEDS_REAUTH and answer EBAY_AUTH_REQUIRED', async () => {
       const { factory, tokenStore, accountStore } = setup();
-      tokenStore.get.mockRejectedValue(new UnreadableTokenError(ACCOUNT_ID));
+      tokenStore.get.mockRejectedValue(new UnreadableTokenError(ACCOUNT_ID, STORED_AT));
 
       const error = await rejectionOf(clientOf(factory, ACCOUNT_ID));
 
       expect(error.code).toBe('EBAY_AUTH_REQUIRED');
-      expect(accountStore.markNeedsReauth).toHaveBeenCalledWith(ACCOUNT_ID);
+      expect(accountStore.markNeedsReauth).toHaveBeenCalledWith(ACCOUNT_ID, STORED_AT);
     });
 
     it('should propagate any other token store failure without changing the status', async () => {
@@ -830,10 +832,10 @@ describe('createEbayClientFactory() with writes racing a refresh', () => {
     stored = tokens(EXPIRED) as AccountTokens | null,
     found = account() as Account | null,
   } = {}) => {
-    const state = { account: found, tokens: stored, unreadable: false };
+    const state = { account: found, tokens: stored, unreadable: false, updatedAt: STORED_AT };
     const tokenStore = {
       get: jest.fn(async (): Promise<AccountTokens | null> => {
-        if (state.unreadable) throw new UnreadableTokenError(ACCOUNT_ID);
+        if (state.unreadable) throw new UnreadableTokenError(ACCOUNT_ID, state.updatedAt);
         return state.tokens;
       }),
       replace: jest.fn(async (_id: string, expected: string, next: AccountTokens) => {
@@ -844,9 +846,12 @@ describe('createEbayClientFactory() with writes racing a refresh', () => {
     } satisfies TokenStore;
     const accountStore = {
       get: jest.fn(async () => state.account),
-      markNeedsReauth: jest.fn(async (_id: string, observed?: string) => {
+      markNeedsReauth: jest.fn(async (_id: string, observed?: string | Date) => {
         if (state.account?.status !== 'CONNECTED') return false;
-        if (observed !== undefined && state.tokens?.accessToken !== observed) return false;
+        if (typeof observed === 'string' && state.tokens?.accessToken !== observed) return false;
+        if (observed instanceof Date && observed.getTime() !== state.updatedAt.getTime()) {
+          return false;
+        }
         state.account = { ...state.account, status: 'NEEDS_REAUTH' };
         return true;
       }),
@@ -1049,9 +1054,32 @@ describe('createEbayClientFactory() with writes racing a refresh', () => {
 
       // Then
       expect(error.code).toBe('EBAY_AUTH_REQUIRED');
-      expect(accountStore.markNeedsReauth).toHaveBeenCalledWith(ACCOUNT_ID);
+      expect(accountStore.markNeedsReauth).toHaveBeenCalledWith(ACCOUNT_ID, STORED_AT);
       expect(state.account?.status).toBe('NEEDS_REAUTH');
       expect(tokenStore.replace).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('reconnection after an unreadable read', () => {
+    it('should keep the account CONNECTED and proceed with the new tokens', async () => {
+      // Given
+      const { factory, state, tokenStore } = memoryStores();
+      tokenStore.get.mockImplementationOnce(async () => {
+        // The reconnection lands between this read and the status write.
+        reconnect(state);
+        state.updatedAt = new Date(NOW);
+        throw new UnreadableTokenError(ACCOUNT_ID, STORED_AT);
+      });
+
+      // When
+      const outcome = await clientOf(factory, ACCOUNT_ID).then(
+        (client) => client.OAuth2.getUserAccessToken(),
+        (error: AppError) => error.code,
+      );
+
+      // Then
+      expect(outcome).toBe('reconnected-access');
+      expect(state.account?.status).toBe('CONNECTED');
     });
   });
 
@@ -1071,7 +1099,7 @@ describe('createEbayClientFactory() with writes racing a refresh', () => {
     it('should answer EBAY_AUTH_REQUIRED without a second write when the tokens are unreadable', async () => {
       // Given
       const { factory, accountStore } = await refusedWriteThenRead(async () => {
-        throw new UnreadableTokenError(ACCOUNT_ID);
+        throw new UnreadableTokenError(ACCOUNT_ID, STORED_AT);
       });
 
       // When

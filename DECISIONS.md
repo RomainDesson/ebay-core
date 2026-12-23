@@ -28,6 +28,7 @@ Ajouter une entrée quand une décision est prise. Ne jamais réécrire une entr
 20. [Clé d'API en lecture seule pour une app hébergée chez un tiers](#20-clé-dapi-en-lecture-seule-pour-une-app-hébergée-chez-un-tiers)
 21. [Le détail d'une commande expose l'e-mail relais et l'adresse de l'acheteur](#21-le-détail-dune-commande-expose-le-mail-relais-et-ladresse-de-lacheteur)
 22. [L'API de production est joignable depuis Internet](#22-lapi-de-production-est-joignable-depuis-internet)
+23. [Un compte connecté se reconnecte sans coupure](#23-un-compte-connecté-se-reconnecte-sans-coupure)
 
 ---
 
@@ -55,7 +56,7 @@ Ajouter une entrée quand une décision est prise. Ne jamais réécrire une entr
 ## 4. Un compte = un vendeur eBay
 
 - **Contexte** : un compte `NEEDS_REAUTH` se reconnecte par OAuth. Rien n'empêche le vendeur de se connecter avec un autre compte eBay.
-- **Choix** : `connect` n'accepte que `PENDING`, ou `NEEDS_REAUTH` avec le même `ebayUserId` (ou aucun connu), ou `CONNECTED` à qui il manque un scope avec le même `ebayUserId` (#208, reconnexion sans coupure), contrôlé dans le filtre de l'écriture. Autre vendeur → `EBAY_ACCOUNT_MISMATCH`. `ebayUserId` est unique en base : un vendeur déjà rattaché → `EBAY_ACCOUNT_ALREADY_LINKED`. Rien n'est écrit dans ces cas. L'URL d'autorisation force l'écran de connexion eBay (`prompt=login`).
+- **Choix** : `connect` n'accepte que `PENDING`, ou `NEEDS_REAUTH` avec le même `ebayUserId` (ou aucun connu), contrôlé dans le filtre de l'écriture. Autre vendeur → `EBAY_ACCOUNT_MISMATCH`. `ebayUserId` est unique en base : un vendeur déjà rattaché → `EBAY_ACCOUNT_ALREADY_LINKED`. Rien n'est écrit dans ces cas. L'URL d'autorisation force l'écran de connexion eBay (`prompt=login`).
 - **Pourquoi** : un compte qui change de vendeur en silence mélangerait les annonces et commandes de deux vendeurs sous le même id.
 - **Source** : p2-02, migration `unique_ebay_user_id` (2026-12-04).
 
@@ -185,3 +186,10 @@ Ajouter une entrée quand une décision est prise. Ne jamais réécrire une entr
 - **Choix** : remplace la décision 14 pour l'accès à la production. Toute l'API de production est en Funnel sur le port 10000 (callback compris), et le `serve` 9443 est retiré : une seule porte. Elle reste protégée par les clés (la clé en lecture seule de la décision 20 pour l'app de facturation) et par les limites de débit, qui voient l'IP réelle du client (`TRUST_PROXY=1`). La sandbox ne change pas : son callback seul en Funnel sur 443, son API en tailnet sur 8443. Jamais de Funnel sur 8443, jamais `--ssh`.
 - **Pourquoi** : Vercel ne peut pas rejoindre le tailnet simplement, et une clé en lecture seule limite une fuite à la lecture. La sandbox, qui n'a pas de client hors tailnet, n'a aucune raison de s'ouvrir. Décision de Romain du 2026-12-08.
 - **Source** : #106, OPERATIONS.md (« Ce qui est exposé », « Ouvrir l'API de production sur Internet »).
+
+## 23. Un compte connecté se reconnecte sans coupure
+
+- **Contexte** : ajouter un scope impose de reconnecter chaque compte. `POST /accounts/:id/reauth` passait aussitôt un compte `CONNECTED` en `NEEDS_REAUTH` : ses appels étaient refusés jusqu'à la fin du parcours, et il restait coupé si le vendeur abandonnait.
+- **Choix** : remplace la décision 4 sur la règle de `connect`, et complète la décision 2. `reauth` n'écrit plus rien. `connect` accepte `PENDING`, `NEEDS_REAUTH` avec le même `ebayUserId` (ou aucun connu), ou `CONNECTED` à qui il manque un scope demandé, avec le même `ebayUserId`, toujours dans le filtre de l'écriture. Autre vendeur → `EBAY_ACCOUNT_MISMATCH` ; compte qui a tous ses scopes → `ACCOUNT_ALREADY_CONNECTED`. Le reste de la décision 4 ne change pas. `markNeedsReauth` verrouille d'abord la ligne du compte, puis écrit si les tokens sont encore ceux observés (access token, ou date de la ligne s'ils sont illisibles).
+- **Pourquoi** : les anciens tokens restent valables pendant le parcours, rien n'oblige à couper le compte. Un refresh peut donc échouer pendant que la reconnexion aboutit : sans le verrou, il remettrait en `NEEDS_REAUTH` un compte tout juste reconnecté. Aucune migration.
+- **Source** : #208, PR #210 (2026-12-23).

@@ -32,9 +32,15 @@ const accountRow = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 });
 
-/** Only `account` is given: any access to `token` or `$transaction` would throw. */
+/** No `token` model: any access to it would throw. Transactions run on the same fake. */
 const createFakePrisma = () => {
   const fake = {
+    $queryRaw: jest.fn().mockResolvedValue([]),
+    // Both Prisma forms: a callback, or a list of statements.
+    $transaction: jest.fn(
+      async (work: ((tx: unknown) => Promise<unknown>) | Promise<unknown>[]): Promise<unknown> =>
+        Array.isArray(work) ? Promise.all(work) : work(fake),
+    ),
     account: {
       update: jest.fn().mockResolvedValue({ id: ACCOUNT_ID }),
       create: jest.fn().mockResolvedValue(accountRow()),
@@ -105,6 +111,39 @@ describe('PrismaAccountStore', () => {
         where: { id: ACCOUNT_ID, status: 'CONNECTED' },
         data: { status: 'NEEDS_REAUTH' },
       });
+    });
+
+    it('should filter on the version of the token row when a date is given', async () => {
+      // Given
+      const { fake, prisma } = createFakePrisma();
+      const readAt = new Date('2026-12-03T11:00:00.000Z');
+
+      // When
+      await new PrismaAccountStore(prisma, cipher).markNeedsReauth(ACCOUNT_ID, readAt);
+
+      // Then
+      expect(fake.account.updateMany).toHaveBeenCalledWith({
+        where: { id: ACCOUNT_ID, status: 'CONNECTED', token: { is: { updatedAt: readAt } } },
+        data: { status: 'NEEDS_REAUTH' },
+      });
+    });
+
+    it('should lock the account row in the transaction before the conditional write', async () => {
+      // Given
+      const { fake, prisma } = createFakePrisma();
+
+      // When
+      await new PrismaAccountStore(prisma, cipher).markNeedsReauth(ACCOUNT_ID, 'a');
+
+      // Then
+      expect(fake.$transaction).toHaveBeenCalledTimes(1);
+      expect(fake.$queryRaw).toHaveBeenCalledTimes(1);
+      const [sql, ...values] = fake.$queryRaw.mock.calls[0];
+      expect(sql.join('?')).toMatch(/FROM "Account" WHERE .*FOR UPDATE/s);
+      expect(values).toEqual([ACCOUNT_ID]);
+      expect(fake.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+        fake.account.updateMany.mock.invocationCallOrder[0],
+      );
     });
 
     it.each([

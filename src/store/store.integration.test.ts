@@ -519,6 +519,121 @@ describe('store on Postgres', () => {
     });
   });
 
+  describe('a reconnection against a refresh giving up', () => {
+    const REQUIRED = [...SCOPES, 'scope.new'];
+
+    /** Resolves once `count` sessions of this database wait on a lock. */
+    const lockWaiters = async (count: number) => {
+      const deadline = Date.now() + 10_000;
+      for (;;) {
+        const [{ waiting }] = await stores.prisma.$queryRaw<{ waiting: number }[]>`
+          SELECT count(*)::int AS waiting FROM pg_stat_activity
+          WHERE datname = current_database() AND wait_event_type = 'Lock'`;
+        if (waiting >= count) return;
+        if (Date.now() > deadline) {
+          throw new Error(`Expected ${count} sessions waiting on a lock, saw ${waiting}`);
+        }
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    };
+
+    /**
+     * Marks the account while a reconnection is not committed yet: a third session holds the token
+     * row, so `connect` stops after its account update, and the mark queues behind it.
+     */
+    const markDuringReconnection = async (accountId: string, observed: string | Date) => {
+      const blocker = createPrismaClient(databaseUrl as string);
+      let release = () => {};
+      const released = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let locked = () => {};
+      const isLocked = new Promise<void>((resolve) => {
+        locked = resolve;
+      });
+      const holding = blocker.$transaction(
+        async (tx) => {
+          await tx.$queryRaw`SELECT 1 FROM "Token" WHERE "accountId" = ${accountId}::uuid FOR UPDATE`;
+          locked();
+          await released;
+        },
+        { timeout: 30_000 },
+      );
+      try {
+        await Promise.race([isLocked, holding]);
+        const connecting = stores.accounts.connect(accountId, {
+          tokens: tokensOf('new'),
+          ebayUserId: 'seller-1',
+          scopes: REQUIRED,
+          requiredScopes: REQUIRED,
+        });
+        await lockWaiters(1);
+        const marking = stores.accounts.markNeedsReauth(accountId, observed);
+        await lockWaiters(2);
+        release();
+        const [, marked] = await Promise.all([connecting, marking]);
+        return marked;
+      } finally {
+        release();
+        await holding;
+        await blocker.$disconnect();
+      }
+    };
+
+    /** The version of the token row, as reported by a read that cannot decrypt it. */
+    const unreadableVersion = async (accountId: string): Promise<Date> => {
+      const rekeyed = new Stores(randomBytes(32));
+      try {
+        const error: unknown = await rekeyed.tokens.get(accountId).catch((reason) => reason);
+        expect(error).toBeInstanceOf(UnreadableTokenError);
+        return (error as UnreadableTokenError).tokenUpdatedAt;
+      } finally {
+        await rekeyed.prisma.$disconnect();
+      }
+    };
+
+    it('should keep the account CONNECTED when the old refresh answers invalid_grant before the commit', async () => {
+      // Given
+      const account = await stores.createConnected('one', 'seller-1');
+
+      // When
+      const marked = await markDuringReconnection(account.id, 'access-one');
+
+      // Then
+      expect(marked).toBe(false);
+      expect(await stores.statusOf(account.id)).toBe('CONNECTED');
+      expect(await stores.tokens.get(account.id)).toEqual(tokensOf('new'));
+    }, 30_000);
+
+    it('should keep the account CONNECTED when the unreadable tokens are replaced before the commit', async () => {
+      // Given
+      const account = await stores.createConnected('one', 'seller-1');
+      const version = await unreadableVersion(account.id);
+
+      // When
+      const marked = await markDuringReconnection(account.id, version);
+
+      // Then
+      expect(marked).toBe(false);
+      expect(await stores.statusOf(account.id)).toBe('CONNECTED');
+      expect(await stores.tokens.get(account.id)).toEqual(tokensOf('new'));
+    }, 30_000);
+
+    it('should still mark NEEDS_REAUTH when the unreadable tokens did not change', async () => {
+      // Given
+      const account = await stores.createConnected('one', 'seller-1');
+      const version = await unreadableVersion(account.id);
+
+      // When
+      const marked = await stores.accounts.markNeedsReauth(account.id, version);
+
+      // Then
+      expect(version).toBeInstanceOf(Date);
+      expect(marked).toBe(true);
+      expect(await stores.statusOf(account.id)).toBe('NEEDS_REAUTH');
+    });
+  });
+
   describe('delete', () => {
     it('should delete the account and cascade to its token row', async () => {
       // Given

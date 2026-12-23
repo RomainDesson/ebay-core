@@ -107,7 +107,8 @@ export interface AccountStore {
   connect(accountId: string, connection: AccountConnection): Promise<Account | null>;
   /**
    * Moves a CONNECTED account to NEEDS_REAUTH in one atomic write, only if it is still CONNECTED
-   * and, when given, its stored access token is still `observedAccessToken`. False if nothing changed.
+   * and, when given, its stored tokens are still the `observed` ones: their access token, or the
+   * date of their row when they cannot be read. False if nothing changed.
    */
-  markNeedsReauth(accountId: string, observedAccessToken?: string): Promise<boolean>;
+  markNeedsReauth(accountId: string, observed?: string | Date): Promise<boolean>;
 }
