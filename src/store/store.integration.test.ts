@@ -5,7 +5,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createTokenCipher } from '../crypto/tokenCipher';
-import { EBAY_SCOPES } from '../ebay/scopes';
+import { EBAY_SCOPES, INVENTORY_SCOPE } from '../ebay/scopes';
 import type { PrismaClient } from '../generated/prisma/client';
 import {
   type Account,
@@ -98,6 +98,23 @@ class GatewayProcess {
     return response.status;
   }
 
+  /** Asks for a new eBay authorization URL. */
+  async reauthorize(accountId: string): Promise<{ status: number; authUrl: string }> {
+    const response = await fetch(`${this.baseUrl}/accounts/${accountId}/reauth`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${this.apiKey}` },
+    });
+    const { authUrl } = (await response.json()) as { authUrl: string };
+    return { status: response.status, authUrl };
+  }
+
+  /** The browser coming back from eBay after the seller refused. */
+  async refuseOnEbay(authUrl: string): Promise<void> {
+    const state = new URL(authUrl).searchParams.get('state') ?? '';
+    const query = new URLSearchParams({ error: 'access_denied', state });
+    await fetch(`${this.baseUrl}/auth/ebay/callback?${query}`);
+  }
+
   /** Authorization headers the fake eBay received, one per call. */
   eBayCalls(): string[] {
     return readFileSync(this.fakeEbayLog, 'utf8').split('\n').filter(Boolean);
@@ -158,6 +175,7 @@ class Stores {
       tokens: tokensOf(label),
       ebayUserId,
       scopes,
+      requiredScopes: SCOPES,
     });
     return account;
   }
@@ -215,6 +233,7 @@ describe('store on Postgres', () => {
         tokens: tokensOf('one'),
         ebayUserId: 'seller-1',
         scopes: ['granted.scope'],
+        requiredScopes: SCOPES,
       });
 
       // Then
@@ -237,6 +256,7 @@ describe('store on Postgres', () => {
         tokens: tokensOf('new'),
         ebayUserId: 'seller-1',
         scopes: SCOPES,
+        requiredScopes: SCOPES,
       });
 
       // Then
@@ -253,6 +273,7 @@ describe('store on Postgres', () => {
         tokens: tokensOf('intruder'),
         ebayUserId: 'seller-2',
         scopes: SCOPES,
+        requiredScopes: SCOPES,
       });
 
       // Then
@@ -272,6 +293,7 @@ describe('store on Postgres', () => {
         tokens: tokensOf('replay'),
         ebayUserId: 'seller-1',
         scopes: SCOPES,
+        requiredScopes: SCOPES,
       });
 
       // Then
@@ -289,12 +311,94 @@ describe('store on Postgres', () => {
         tokens: tokensOf('late'),
         ebayUserId: 'seller-1',
         scopes: SCOPES,
+        requiredScopes: SCOPES,
       });
 
       // Then
       expect(connected).toBeNull();
       expect(await stores.tokens.get(account.id)).toBeNull();
     });
+  });
+
+  describe('reconnection of a CONNECTED account lacking a scope', () => {
+    const REQUIRED = [...SCOPES, 'scope.new'];
+    const reconnection = (name: string, ebayUserId: string) => ({
+      tokens: tokensOf(name),
+      ebayUserId,
+      scopes: REQUIRED,
+      requiredScopes: REQUIRED,
+    });
+
+    it('should write the new tokens and scopes for the same seller, still CONNECTED', async () => {
+      // Given
+      const account = await stores.createConnected('one', 'seller-1');
+
+      // When
+      const connected = await stores.accounts.connect(account.id, reconnection('new', 'seller-1'));
+
+      // Then
+      expect(connected).toEqual(expect.objectContaining({ status: 'CONNECTED', scopes: REQUIRED }));
+      expect(await stores.tokens.get(account.id)).toEqual(tokensOf('new'));
+    });
+
+    it('should refuse another seller and write nothing', async () => {
+      // Given
+      const account = await stores.createConnected('one', 'seller-1');
+
+      // When
+      const attempt = stores.accounts.connect(account.id, reconnection('intruder', 'seller-2'));
+
+      // Then
+      await expect(attempt).rejects.toBeInstanceOf(EbayAccountMismatchError);
+      expect(await stores.tokens.get(account.id)).toEqual(tokensOf('one'));
+      expect(await stores.accounts.get(account.id)).toEqual(
+        expect.objectContaining({ status: 'CONNECTED', ebayUserId: 'seller-1', scopes: SCOPES }),
+      );
+    });
+
+    it('should keep the reconnected tokens when a refresh started before ends after', async () => {
+      // Given
+      const account = await stores.createConnected('one', 'seller-1');
+      await stores.accounts.connect(account.id, reconnection('new', 'seller-1'));
+
+      // When
+      const written = await stores.tokens.replace(account.id, 'access-one', tokensOf('late'));
+      const marked = await stores.accounts.markNeedsReauth(account.id, 'access-one');
+
+      // Then
+      expect(written).toBe(false);
+      expect(marked).toBe(false);
+      expect(await stores.tokens.get(account.id)).toEqual(tokensOf('new'));
+      expect(await stores.statusOf(account.id)).toBe('CONNECTED');
+    });
+  });
+
+  describe('reauthorization through the gateway', () => {
+    it('should keep serving a CONNECTED account lacking a scope, during and after a refusal on eBay', async () => {
+      // Given
+      const granted = EBAY_SCOPES.filter((scope) => scope !== INVENTORY_SCOPE);
+      const account = await stores.createConnected('one', 'seller-1', granted);
+      const gateway = await GatewayProcess.start(key);
+
+      try {
+        // When
+        const { status, authUrl } = await gateway.reauthorize(account.id);
+        const ordersDuring = await gateway.listOrders(account.id);
+        await gateway.refuseOnEbay(authUrl);
+        const ordersAfter = await gateway.listOrders(account.id);
+
+        // Then
+        expect(status).toBe(200);
+        expect(ordersDuring).toBe(200);
+        expect(ordersAfter).toBe(200);
+        expect(await stores.accounts.get(account.id)).toEqual(
+          expect.objectContaining({ status: 'CONNECTED', scopes: granted }),
+        );
+        expect(await stores.tokens.get(account.id)).toEqual(tokensOf('one'));
+      } finally {
+        await gateway.stop();
+      }
+    }, 60000);
   });
 
   describe('unique ebayUserId', () => {
@@ -308,6 +412,7 @@ describe('store on Postgres', () => {
         tokens: tokensOf('two'),
         ebayUserId: 'seller-1',
         scopes: SCOPES,
+        requiredScopes: SCOPES,
       });
 
       // Then
@@ -411,25 +516,6 @@ describe('store on Postgres', () => {
       // Then
       expect(marked).toBe(true);
       expect(await stores.statusOf(account.id)).toBe('NEEDS_REAUTH');
-    });
-
-    it('should request reauth only when a required scope is missing', async () => {
-      // Given
-      const missing = await stores.createConnected('one', 'seller-1');
-      const complete = await stores.createConnected('two', 'seller-2');
-
-      // When
-      const requestedMissing = await stores.accounts.requestReauth(missing.id, [
-        'scope.a',
-        'scope.new',
-      ]);
-      const requestedComplete = await stores.accounts.requestReauth(complete.id, ['scope.a']);
-
-      // Then
-      expect(requestedMissing).toBe(true);
-      expect(requestedComplete).toBe(false);
-      expect(await stores.statusOf(missing.id)).toBe('NEEDS_REAUTH');
-      expect(await stores.statusOf(complete.id)).toBe('CONNECTED');
     });
   });
 

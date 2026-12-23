@@ -241,6 +241,7 @@ describe('PrismaAccountStore', () => {
         tokens,
         ebayUserId: 'ebay-user-1',
         scopes: SCOPES,
+        requiredScopes: SCOPES,
       });
 
       expect(fake.account.update).toHaveBeenCalledTimes(1);
@@ -252,9 +253,16 @@ describe('PrismaAccountStore', () => {
           { status: 'PENDING' },
           { status: 'NEEDS_REAUTH', ebayUserId: null },
           { status: 'NEEDS_REAUTH', ebayUserId: 'ebay-user-1' },
+          // A CONNECTED account only for its own seller, and only while it lacks a scope.
+          {
+            status: 'CONNECTED',
+            ebayUserId: 'ebay-user-1',
+            NOT: { scopes: { hasEvery: SCOPES } },
+          },
         ],
       });
       expect(args.data.status).toBe('CONNECTED');
+      expect(args.data).not.toHaveProperty('requiredScopes');
       expect(args.data.ebayUserId).toBe('ebay-user-1');
       // The scopes asked by the authorization URL replace the ones stored at creation.
       expect(args.data.scopes).toEqual(SCOPES);
@@ -279,6 +287,7 @@ describe('PrismaAccountStore', () => {
           tokens,
           ebayUserId: 'u',
           scopes: SCOPES,
+          requiredScopes: SCOPES,
         }),
       );
 
@@ -302,6 +311,7 @@ describe('PrismaAccountStore', () => {
           tokens,
           ebayUserId: 'u',
           scopes: SCOPES,
+          requiredScopes: SCOPES,
         }),
       );
 
@@ -311,7 +321,7 @@ describe('PrismaAccountStore', () => {
       expect(String(error.stack)).not.toContain('MARKER-REFRESH');
       expect(fake.account.findUnique).toHaveBeenCalledWith({
         where: { id: ACCOUNT_ID },
-        select: { status: true, ebayUserId: true },
+        select: { status: true, ebayUserId: true, scopes: true },
       });
     });
 
@@ -326,6 +336,7 @@ describe('PrismaAccountStore', () => {
         tokens,
         ebayUserId: 'u',
         scopes: SCOPES,
+        requiredScopes: SCOPES,
       });
 
       // Then
@@ -345,11 +356,36 @@ describe('PrismaAccountStore', () => {
           tokens,
           ebayUserId: 'u',
           scopes: SCOPES,
+          requiredScopes: SCOPES,
         }),
       );
 
       expect(error).toBeInstanceOf(EbayAccountMismatchError);
       expect(error).toMatchObject({ code: 'EBAY_ACCOUNT_MISMATCH', accountId: ACCOUNT_ID });
+    });
+
+    it('should reject with EbayAccountMismatchError for a CONNECTED account lacking a scope and another seller (P2025)', async () => {
+      // Given
+      const { fake, prisma } = createFakePrisma();
+      fake.account.update.mockRejectedValue(p2025());
+      fake.account.findUnique.mockResolvedValue({
+        status: 'CONNECTED',
+        ebayUserId: 'other-seller',
+        scopes: SCOPES.slice(0, 1),
+      });
+
+      // When
+      const error = await rejectionOf(
+        new PrismaAccountStore(prisma, cipher).connect(ACCOUNT_ID, {
+          tokens,
+          ebayUserId: 'u',
+          scopes: SCOPES,
+          requiredScopes: SCOPES,
+        }),
+      );
+
+      // Then
+      expect(error).toBeInstanceOf(EbayAccountMismatchError);
     });
 
     it('should reject with EbayAccountAlreadyLinkedError when the seller has another account (P2002)', async () => {
@@ -367,6 +403,7 @@ describe('PrismaAccountStore', () => {
           tokens,
           ebayUserId: 'u',
           scopes: SCOPES,
+          requiredScopes: SCOPES,
         }),
       );
 
@@ -397,6 +434,7 @@ describe('PrismaAccountStore', () => {
           tokens,
           ebayUserId: 'u',
           scopes: SCOPES,
+          requiredScopes: SCOPES,
         }),
       );
 
@@ -414,6 +452,7 @@ describe('PrismaAccountStore', () => {
           tokens,
           ebayUserId: 'u',
           scopes: SCOPES,
+          requiredScopes: SCOPES,
         }),
       );
 
@@ -575,64 +614,6 @@ describe('PrismaAccountStore', () => {
       const error = await rejectionOf(new PrismaAccountStore(prisma, cipher).delete(ACCOUNT_ID));
 
       expect(error).toBeInstanceOf(StoreError);
-    });
-  });
-
-  describe('requestReauth', () => {
-    const REQUIRED = ['https://api.ebay.com/oauth/api_scope/sell.fulfillment'];
-
-    it('should move a CONNECTED account lacking a required scope to NEEDS_REAUTH in one write', async () => {
-      // Given
-      const { fake, prisma } = createFakePrisma();
-
-      // When
-      const changed = await new PrismaAccountStore(prisma, cipher).requestReauth(
-        ACCOUNT_ID,
-        REQUIRED,
-      );
-
-      // Then
-      expect(changed).toBe(true);
-      expect(fake.account.updateMany).toHaveBeenCalledTimes(1);
-      expect(fake.account.updateMany).toHaveBeenCalledWith({
-        where: {
-          id: ACCOUNT_ID,
-          status: 'CONNECTED',
-          NOT: { scopes: { hasEvery: REQUIRED } },
-        },
-        data: { status: 'NEEDS_REAUTH' },
-      });
-    });
-
-    it('should return false when the account already has every required scope', async () => {
-      // Given
-      const { fake, prisma } = createFakePrisma();
-      fake.account.updateMany.mockResolvedValue({ count: 0 });
-
-      // When
-      const changed = await new PrismaAccountStore(prisma, cipher).requestReauth(
-        ACCOUNT_ID,
-        REQUIRED,
-      );
-
-      // Then
-      expect(changed).toBe(false);
-    });
-
-    it('should reject with a redacted StoreError when prisma rejects', async () => {
-      // Given
-      const { fake, prisma } = createFakePrisma();
-      fake.account.updateMany.mockRejectedValue(new Error(SECRET));
-
-      // When
-      const error = await rejectionOf(
-        new PrismaAccountStore(prisma, cipher).requestReauth(ACCOUNT_ID, REQUIRED),
-      );
-
-      // Then
-      expect(error).toBeInstanceOf(StoreError);
-      expect(error.message).toContain('request reauth');
-      expect(String(error.stack)).not.toContain(SECRET);
     });
   });
 });

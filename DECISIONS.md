@@ -55,7 +55,7 @@ Ajouter une entrée quand une décision est prise. Ne jamais réécrire une entr
 ## 4. Un compte = un vendeur eBay
 
 - **Contexte** : un compte `NEEDS_REAUTH` se reconnecte par OAuth. Rien n'empêche le vendeur de se connecter avec un autre compte eBay.
-- **Choix** : `connect` n'accepte que `PENDING`, ou `NEEDS_REAUTH` avec le même `ebayUserId` (ou aucun connu), contrôlé dans le filtre de l'écriture. Autre vendeur → `EBAY_ACCOUNT_MISMATCH`. `ebayUserId` est unique en base : un vendeur déjà rattaché → `EBAY_ACCOUNT_ALREADY_LINKED`. Rien n'est écrit dans ces cas. L'URL d'autorisation force l'écran de connexion eBay (`prompt=login`).
+- **Choix** : `connect` n'accepte que `PENDING`, ou `NEEDS_REAUTH` avec le même `ebayUserId` (ou aucun connu), ou `CONNECTED` à qui il manque un scope avec le même `ebayUserId` (#208, reconnexion sans coupure), contrôlé dans le filtre de l'écriture. Autre vendeur → `EBAY_ACCOUNT_MISMATCH`. `ebayUserId` est unique en base : un vendeur déjà rattaché → `EBAY_ACCOUNT_ALREADY_LINKED`. Rien n'est écrit dans ces cas. L'URL d'autorisation force l'écran de connexion eBay (`prompt=login`).
 - **Pourquoi** : un compte qui change de vendeur en silence mélangerait les annonces et commandes de deux vendeurs sous le même id.
 - **Source** : p2-02, migration `unique_ebay_user_id` (2026-12-04).
 

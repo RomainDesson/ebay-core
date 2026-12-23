@@ -19,6 +19,16 @@ export interface AccountDetails extends Account {
   refreshTokenExpiresAt: Date | null;
 }
 
+/** What `AccountStore.connect` saves, plus the scopes an already connected account is checked for. */
+export interface AccountConnection {
+  tokens: AccountTokens;
+  ebayUserId: string;
+  /** Scopes granted by eBay, stored on the account. */
+  scopes: string[];
+  /** Scopes the gateway asks for; never written. */
+  requiredScopes: readonly string[];
+}
+
 /**
  * Raised by `AccountStore.connect` when the account is not (or no longer) in a connectable status,
  * e.g. an OAuth state replayed after a successful connection. Nothing was written.
@@ -35,8 +45,8 @@ export class AccountNotConnectableError extends Error {
 }
 
 /**
- * Raised by `AccountStore.connect` when a NEEDS_REAUTH account is re-authorized with another eBay
- * seller than its own. Nothing was written.
+ * Raised by `AccountStore.connect` when a NEEDS_REAUTH account, or a CONNECTED one lacking a
+ * scope, is re-authorized with another eBay seller than its own. Nothing was written.
  */
 export class EbayAccountMismatchError extends Error {
   readonly code = 'EBAY_ACCOUNT_MISMATCH';
@@ -87,21 +97,14 @@ export interface AccountStore {
   delete(accountId: string): Promise<boolean>;
   /**
    * Saves the tokens, the eBay user id, the granted scopes and the CONNECTED status in ONE atomic write: a connected
-   * account always has its tokens and its `ebayUserId`. Allowed from PENDING, or from NEEDS_REAUTH
-   * with the same seller (or none known), checked in that same write. Otherwise rejects with
-   * EbayAccountMismatchError (NEEDS_REAUTH, other seller) or AccountNotConnectableError; with
+   * account always has its tokens and its `ebayUserId`. Allowed from PENDING, from NEEDS_REAUTH
+   * with the same seller (or none known), or from CONNECTED lacking one of `requiredScopes` with the
+   * same seller, checked in that same write. Otherwise rejects with EbayAccountMismatchError (other
+   * seller) or AccountNotConnectableError (CONNECTED with every scope); with
    * EbayAccountAlreadyLinkedError if the seller is linked to another account. Null if the account
    * no longer exists (deleted during the OAuth callback).
    */
-  connect(
-    accountId: string,
-    connection: { tokens: AccountTokens; ebayUserId: string; scopes: string[] },
-  ): Promise<Account | null>;
-  /**
-   * Moves a CONNECTED account lacking one of `requiredScopes` to NEEDS_REAUTH, in one atomic
-   * write. False if nothing changed (not CONNECTED, or already has every scope).
-   */
-  requestReauth(accountId: string, requiredScopes: readonly string[]): Promise<boolean>;
+  connect(accountId: string, connection: AccountConnection): Promise<Account | null>;
   /**
    * Moves a CONNECTED account to NEEDS_REAUTH in one atomic write, only if it is still CONNECTED
    * and, when given, its stored access token is still `observedAccessToken`. False if nothing changed.

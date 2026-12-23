@@ -64,10 +64,12 @@ La liste des scopes demandés à eBay est unique (`EBAY_SCOPES`, `src/ebay/scope
 
 1. **Avant la release : vérifier les jeux de clés.** Portail développeur eBay > *Application Keys* > *User Tokens*, pour la sandbox **et** la production. Dans l'encadré RuName, *See all* : le paramètre `scope` de l'exemple liste les scopes du jeu de clés. Chaque scope de `EBAY_SCOPES` doit y être. Un seul absent : eBay refuse toute l'URL de connexion (`invalid_scope`), pour tous les comptes, nouveaux comme reconnectés. Un scope absent se demande au support eBay ; en attendant, il sort de la liste.
 2. **Après le déploiement** : rien ne casse. Les comptes gardent les routes existantes ; `GET /accounts` montre `reconnectRequired: true` pour chaque compte `CONNECTED` à qui il manque un scope.
-3. **Reconnecter chaque compte** : depuis le client (bouton « Connecter un compte eBay » de l'application de facturation), ou `POST /accounts/:id/reauth`, puis ouvrir `authUrl` et se connecter avec **le même** vendeur eBay. Le compte passe en `NEEDS_REAUTH` jusqu'à la fin du parcours : les appels eBay de ce compte répondent `EBAY_AUTH_REQUIRED` entre-temps, donc reconnecter un compte à la fois, et aller au bout.
+3. **Reconnecter chaque compte** : depuis le client (bouton « Connecter un compte eBay » de l'application de facturation), ou `POST /accounts/:id/reauth`, puis ouvrir `authUrl` et se connecter avec **le même** vendeur eBay. Le compte reste `CONNECTED` et sert ses appels pendant le parcours. Un parcours refusé ou abandonné ne change rien : le refaire plus tard. L'ordre des comptes est libre.
 4. **Vérifier** : `GET /accounts/:id` → `status: CONNECTED` et `reconnectRequired: false`.
 
-Si eBay affiche `invalid_scope` au moment du consentement : le compte reste `NEEDS_REAUTH` (aucune écriture). Revenir à la version précédente (`./deploy.sh <sha> <digest>`, voir « Exploitation courante ») : les tokens n'ont pas changé, le compte refait le parcours avec l'ancienne liste. Puis retirer le scope manquant.
+Si eBay affiche `invalid_scope` au moment du consentement : rien n'est écrit. Un compte `CONNECTED` le reste et continue de marcher ; seuls les comptes `PENDING` ou `NEEDS_REAUTH` sont bloqués, faute de pouvoir se connecter. Retirer le scope manquant de `EBAY_SCOPES` et publier.
+
+Si des comptes sont bloqués entre-temps, revenir à la version précédente (`./deploy.sh <sha> <digest>`, voir « Exploitation courante ») : ils font le parcours avec l'ancienne liste. Les comptes `CONNECTED` n'ont rien à refaire, qu'ils aient déjà été reconnectés ou non. Attention : une version antérieure à l'API 1.13.0 passe encore un compte `CONNECTED` incomplet en `NEEDS_REAUTH` dès `POST /accounts/:id/reauth`.
 
 ## Variables obligatoires
 

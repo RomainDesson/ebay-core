@@ -2,6 +2,7 @@ import type { TokenCipher } from '../../crypto/tokenCipher';
 import type { PrismaClient } from '../../generated/prisma/client';
 import {
   type Account,
+  type AccountConnection,
   type AccountDetails,
   AccountNotConnectableError,
   type AccountStatus,
@@ -11,7 +12,6 @@ import {
 } from '../accountStore';
 import { redactPrismaError, toStoreError } from '../prismaErrors';
 import { toTokenRow } from '../prismaTokenStore';
-import type { AccountTokens } from '../tokenStore';
 
 interface AccountRow {
   id: string;
@@ -132,32 +132,15 @@ export class PrismaAccountStore implements AccountStore {
     }
   }
 
-  /** The scope filter is part of the update: no read-then-write race with a reconnection. */
-  async requestReauth(accountId: string, requiredScopes: readonly string[]): Promise<boolean> {
-    try {
-      const { count } = await this.prisma.account.updateMany({
-        where: {
-          id: accountId,
-          status: 'CONNECTED',
-          NOT: { scopes: { hasEvery: [...requiredScopes] } },
-        },
-        data: { status: 'NEEDS_REAUTH' },
-      });
-      return count > 0;
-    } catch (error) {
-      throw toStoreError('request reauth', error);
-    }
-  }
-
   /**
    * One update with a nested token upsert: Prisma runs nested writes in a single transaction. The
-   * status and seller filters are part of that update, so a replayed state can never overwrite a
-   * connected account, nor another seller a NEEDS_REAUTH one (no read-then-write race). The reads
+   * status, seller and scope filters are part of that update, so a replayed state can never overwrite
+   * a connected account with every scope, nor another seller an account (no read-then-write race). The reads
    * after a refused write only pick the error.
    */
   async connect(
     accountId: string,
-    { tokens, ebayUserId, scopes }: { tokens: AccountTokens; ebayUserId: string; scopes: string[] },
+    { tokens, ebayUserId, scopes, requiredScopes }: AccountConnection,
   ): Promise<Account | null> {
     const token = toTokenRow(this.cipher, accountId, tokens);
     try {
@@ -168,6 +151,11 @@ export class PrismaAccountStore implements AccountStore {
             { status: 'PENDING' },
             { status: 'NEEDS_REAUTH', ebayUserId: null },
             { status: 'NEEDS_REAUTH', ebayUserId },
+            {
+              status: 'CONNECTED',
+              ebayUserId,
+              NOT: { scopes: { hasEvery: [...requiredScopes] } },
+            },
           ],
         },
         data: {
@@ -184,7 +172,11 @@ export class PrismaAccountStore implements AccountStore {
       // P2025: no account with this id in a connectable status (or with this seller).
       // P2002: unique ebayUserId, the seller is linked to another account.
       if (code === 'P2025' || code === 'P2002') {
-        const refused = await this.refusedConnectionError(accountId, ebayUserId, code);
+        const refused = await this.refusedConnectionError(
+          accountId,
+          { ebayUserId, requiredScopes },
+          code,
+        );
         if (refused === null) return null;
         throw refused;
       }
@@ -195,7 +187,7 @@ export class PrismaAccountStore implements AccountStore {
   /** Reads only to pick the error of a refused connection: nothing is written. */
   private async refusedConnectionError(
     accountId: string,
-    ebayUserId: string,
+    { ebayUserId, requiredScopes }: Pick<AccountConnection, 'ebayUserId' | 'requiredScopes'>,
     code: 'P2025' | 'P2002',
   ): Promise<Error | null> {
     try {
@@ -208,11 +200,14 @@ export class PrismaAccountStore implements AccountStore {
       }
       const row = await this.prisma.account.findUnique({
         where: { id: accountId },
-        select: { status: true, ebayUserId: true },
+        select: { status: true, ebayUserId: true, scopes: true },
       });
       // Deleted during the callback: absent, like rename.
       if (row === null) return null;
-      return row.status === 'NEEDS_REAUTH'
+      const reconnectable =
+        row.status === 'NEEDS_REAUTH' ||
+        requiredScopes.some((scope) => !row.scopes.includes(scope));
+      return reconnectable
         ? new EbayAccountMismatchError(accountId)
         : new AccountNotConnectableError(accountId);
     } catch (error) {
