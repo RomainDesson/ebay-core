@@ -1203,7 +1203,15 @@ describe('GET /accounts/:id/listings/:itemId', () => {
       });
     });
 
-    it.each(['?include=details', '?include=', '?include=compatibilities,other', '?extra=1'])(
+    it.each([
+      '?include=',
+      '?include=other',
+      '?include=compatibilities,other',
+      '?include=details,',
+      '?include=details,details',
+      '?include=compatibilities,details,compatibilities',
+      '?extra=1',
+    ])(
       'should answer 400 VALIDATION_ERROR, without calling eBay, for the query %s',
       async (query) => {
         // Given
@@ -1249,7 +1257,7 @@ describe('GET /accounts/:id/listings/:itemId', () => {
 
       // Then
       expect(res.status).toBe(200);
-      for (const field of ['description', 'specifics', 'compatibilities']) {
+      for (const field of ['description', 'specifics', 'compatibilities', 'details']) {
         expect(res.body).not.toHaveProperty(field);
       }
       for (const body of page.tradingBodies('GetItem')) {
@@ -1267,9 +1275,271 @@ describe('GET /accounts/:id/listings/:itemId', () => {
       const res = await page.get();
 
       // Then
-      for (const field of ['description', 'specifics', 'compatibilities']) {
+      for (const field of ['description', 'specifics', 'compatibilities', 'details']) {
         expect(res.body.items[0]).not.toHaveProperty(field);
       }
+    });
+  });
+
+  describe('include=details', () => {
+    const PHOTOS = [1, 2, 3].map((n) => `https://i.ebayimg.com/images/g/demo${n}/s-l1600.jpg`);
+    const STOCK = 'https://pics.ebaystatic.com/aw/pics/stockimage1.jpg';
+    const pictureDetails = (urls: string[]) =>
+      `<PictureDetails>${urls.map((url) => `<PictureURL>${url}</PictureURL>`).join('')}</PictureDetails>`;
+    const CATEGORY =
+      '<PrimaryCategory><CategoryID>33710</CategoryID><CategoryName>Auto:Pièces:Feux &amp;amp; phares</CategoryName></PrimaryCategory>';
+    const CONDITION =
+      '<ConditionID>3000</ConditionID><ConditionDisplayName>Occasion</ConditionDisplayName><ConditionDescription>Rayure &amp;amp; trace</ConditionDescription>';
+    const VAT = '<VATDetails><VATPercent>20.0</VATPercent></VATDetails>';
+    const PROFILES =
+      '<SellerProfiles><SellerShippingProfile><ShippingProfileID>2001</ShippingProfileID><ShippingProfileName>Colissimo suivi</ShippingProfileName></SellerShippingProfile><SellerReturnProfile><ReturnProfileID>3001</ReturnProfileID><ReturnProfileName>Retours 30 jours</ReturnProfileName></SellerReturnProfile><SellerPaymentProfile><PaymentProfileID>1001</PaymentProfileID><PaymentProfileName>Paiement immédiat</PaymentProfileName></SellerPaymentProfile></SellerProfiles>';
+    const LOCATION =
+      '<Location>Villeneuve &amp;amp; Fils</Location><PostalCode>00000</PostalCode><Country>FR</Country>';
+    const REGULATORY =
+      '<Regulatory><Manufacturer><CompanyName>Acme &amp;amp; Co</CompanyName><Street1>1 rue des Essais</Street1><Street2>Bâtiment B</Street2><CityName>Testville</CityName><PostalCode>11111</PostalCode><Country>DE</Country><Phone>0000000000</Phone></Manufacturer></Regulatory>';
+    const DISPATCH = '<DispatchTimeMax>3</DispatchTimeMax>';
+    const FORMAT =
+      '<ListingType>FixedPriceItem</ListingType><ListingDuration>GTC</ListingDuration>';
+    const REQUIRED = `${CATEGORY}<Country>FR</Country>${FORMAT}`;
+    const FULL = `${CATEGORY}${CONDITION}${VAT}${PROFILES}${LOCATION}${REGULATORY}${DISPATCH}${FORMAT}`;
+
+    /** GetItem answer of a listing described by `fields`, with the photos `photos`. */
+    const detailedItem = (fields = FULL, photos = PHOTOS) =>
+      getItemResponse()
+        .replace(/<PictureDetails>.*<\/PictureDetails>/, pictureDetails(photos))
+        .replace('<Seller>', `${fields}<Seller>`);
+
+    const getDetails = (page: ListingsPage, query = '?include=details') =>
+      page.getItem(ITEM_ID, ACCOUNT_ID, query);
+
+    it('should answer every field of the details block', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersItem(detailedItem());
+
+      // When
+      const res = await getDetails(page);
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.details).toEqual({
+        photos: PHOTOS,
+        category: { id: '33710', name: 'Auto:Pièces:Feux &amp; phares' },
+        condition: { id: '3000', name: 'Occasion', description: 'Rayure &amp; trace' },
+        vatPercent: '20.0',
+        policies: {
+          payment: { id: '1001', name: 'Paiement immédiat' },
+          shipping: { id: '2001', name: 'Colissimo suivi' },
+          returns: { id: '3001', name: 'Retours 30 jours' },
+        },
+        location: { city: 'Villeneuve &amp; Fils', postalCode: '00000', country: 'FR' },
+        manufacturer: {
+          companyName: 'Acme &amp; Co',
+          street1: '1 rue des Essais',
+          street2: 'Bâtiment B',
+          city: 'Testville',
+          postalCode: '11111',
+          country: 'DE',
+          phone: '0000000000',
+        },
+        dispatchDays: 3,
+        format: 'FixedPriceItem',
+        duration: 'GTC',
+      });
+      expect(res.body.title).toBe('Vintage lamp');
+      expect(res.body).not.toHaveProperty('compatibilities');
+    });
+
+    it('should answer null or [] for every optional field eBay does not send', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersItem(detailedItem(REQUIRED, []));
+
+      // When
+      const res = await getDetails(page);
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.details).toEqual({
+        photos: [],
+        category: { id: '33710', name: 'Auto:Pièces:Feux &amp; phares' },
+        condition: null,
+        vatPercent: null,
+        policies: { payment: null, shipping: null, returns: null },
+        location: { city: null, postalCode: null, country: 'FR' },
+        manufacturer: null,
+        dispatchDays: null,
+        format: 'FixedPriceItem',
+        duration: 'GTC',
+      });
+    });
+
+    it('should answer null for the condition description and the manufacturer fields eBay omits', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersItem(
+        detailedItem(
+          `${REQUIRED}<ConditionID>1000</ConditionID><ConditionDisplayName>Neuf</ConditionDisplayName><Regulatory><Manufacturer><CompanyName>Acme</CompanyName></Manufacturer></Regulatory>`,
+        ),
+      );
+
+      // When
+      const res = await getDetails(page);
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.details.condition).toEqual({ id: '1000', name: 'Neuf', description: null });
+      expect(res.body.details.manufacturer).toEqual({
+        companyName: 'Acme',
+        street1: null,
+        street2: null,
+        city: null,
+        postalCode: null,
+        country: null,
+        phone: null,
+      });
+    });
+
+    it.each([
+      ['a single photo', [PHOTOS[0]], [PHOTOS[0]]],
+      [
+        'eBay stock images among photos',
+        [STOCK, PHOTOS[1], STOCK, PHOTOS[0]],
+        [PHOTOS[1], PHOTOS[0]],
+      ],
+      ['only an eBay stock image', [STOCK], []],
+    ])('should answer the photos in eBay order for %s', async (_label, sent, expected) => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersItem(detailedItem(FULL, sent));
+
+      // When
+      const res = await getDetails(page);
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.details.photos).toEqual(expected);
+    });
+
+    it.each(['?include=compatibilities,details', '?include=details,compatibilities'])(
+      'should answer both the details and the compatibilities for %s',
+      async (query) => {
+        // Given
+        const page = new ListingsPage();
+        page.ebayAnswersItem(detailedItem());
+
+        // When
+        const res = await getDetails(page, query);
+
+        // Then
+        expect(res.status).toBe(200);
+        expect(res.body.details.format).toBe('FixedPriceItem');
+        expect(res.body.compatibilities).toEqual([]);
+        expect(page.tradingBodies('GetItem')).toHaveLength(1);
+        expect(page.tradingBodies('GetItem')[0]).toContain('IncludeItemCompatibilityList');
+      },
+    );
+
+    it('should read the details with the same single GetItem as without include', async () => {
+      // Given
+      const plain = new ListingsPage();
+      plain.ebayAnswersItem(detailedItem());
+      const detailed = new ListingsPage();
+      detailed.ebayAnswersItem(detailedItem());
+
+      // When
+      await plain.getItem();
+      await getDetails(detailed);
+
+      // Then
+      expect(detailed.tradingBodies('GetItem')).toEqual(plain.tradingBodies('GetItem'));
+      expect(detailed.ebayRequest.post).toHaveBeenCalledTimes(1);
+    });
+
+    it('should not add the details block with include=compatibilities', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersItem(detailedItem());
+
+      // When
+      const res = await getDetails(page, '?include=compatibilities');
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body).not.toHaveProperty('details');
+    });
+
+    it('should answer companyName null for a manufacturer without it', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersItem(
+        detailedItem(FULL.replace('<CompanyName>Acme &amp;amp; Co</CompanyName>', '')),
+      );
+
+      // When
+      const res = await getDetails(page);
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.details.manufacturer).toMatchObject({
+        companyName: null,
+        street1: '1 rue des Essais',
+      });
+    });
+
+    it.each([
+      ['a sale profile with an id and no name', /<PaymentProfileName>.*<\/PaymentProfileName>/],
+      ['a sale profile with a name and no id', /<PaymentProfileID>1001<\/PaymentProfileID>/],
+      ['a condition with an id and no name', /<ConditionDisplayName>.*<\/ConditionDisplayName>/],
+      ['a condition with a name and no id', /<ConditionID>3000<\/ConditionID>/],
+    ])('should answer 502 EBAY_API_ERROR for %s', async (_label, missing) => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersItem(detailedItem(FULL.replace(missing, '')));
+
+      // When
+      const res = await getDetails(page);
+
+      // Then
+      expect(res.status).toBe(502);
+      expect(res.body.error.code).toBe('EBAY_API_ERROR');
+    });
+
+    it('should name the listing, and no eBay value, in the message of an incomplete answer', async () => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersItem(
+        detailedItem(FULL.replace('<PaymentProfileID>1001</PaymentProfileID>', '')),
+      );
+
+      // When
+      const res = await getDetails(page);
+
+      // Then
+      expect(res.body.error.message).toContain(ITEM_ID);
+      expect(res.body.error.message).not.toContain('Paiement immédiat');
+    });
+
+    it.each([
+      ['no category', FULL.replace(CATEGORY, '')],
+      ['a category without id', FULL.replace('<CategoryID>33710</CategoryID>', '')],
+      ['a category without name', FULL.replace(/<CategoryName>.*<\/CategoryName>/, '')],
+      ['no country', FULL.replace('<Country>FR</Country>', '')],
+      ['no listing type', FULL.replace('<ListingType>FixedPriceItem</ListingType>', '')],
+      ['no listing duration', FULL.replace('<ListingDuration>GTC</ListingDuration>', '')],
+      ['a VAT percent that is not a number', FULL.replace('>20.0<', '>abc<')],
+      ['a dispatch time that is not a number', FULL.replace('>3</Dispatch', '>soon</Dispatch')],
+    ])('should answer 502 EBAY_API_ERROR for %s', async (_label, fields) => {
+      // Given
+      const page = new ListingsPage();
+      page.ebayAnswersItem(detailedItem(fields));
+
+      // When
+      const res = await getDetails(page);
+
+      // Then
+      expect(res.status).toBe(502);
+      expect(res.body.error.code).toBe('EBAY_API_ERROR');
     });
   });
 

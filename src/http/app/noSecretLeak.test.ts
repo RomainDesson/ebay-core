@@ -184,7 +184,12 @@ const TRADING_ITEM_XML = `<?xml version="1.0" encoding="UTF-8"?>
     <Quantity>3</Quantity>
     <Seller><UserID>seller</UserID></Seller>
     <PrivateNotes>${REFRESH_TOKEN}</PrivateNotes>
-    <SellingStatus><CurrentPrice currencyID="EUR">12.50</CurrentPrice><QuantitySold>1</QuantitySold><ListingStatus>Active</ListingStatus></SellingStatus>
+    <PrimaryCategory><CategoryID>33710</CategoryID><CategoryName>Feux</CategoryName></PrimaryCategory>
+    <Country>FR</Country>
+    <ListingType>FixedPriceItem</ListingType>
+    <ListingDuration>GTC</ListingDuration>
+    <BusinessSellerDetails><Email>${CERT_ID}</Email><Address><Street1>${ACCESS_TOKEN}</Street1><Phone>${REFRESH_TOKEN}</Phone></Address></BusinessSellerDetails>
+    <SellingStatus><CurrentPrice currencyID="EUR">12.50</CurrentPrice><QuantitySold>1</QuantitySold><ListingStatus>Active</ListingStatus><HighBidder><UserID>${ACCESS_TOKEN}</UserID><Email>${CERT_ID}</Email></HighBidder></SellingStatus>
     <ListingDetails><ViewItemURL>https://www.ebay.fr/itm/110553212345</ViewItemURL></ListingDetails>
   </Item>
 </GetItemResponse>`;
@@ -668,6 +673,21 @@ describe('no secret in any response of any route', () => {
     expect(res.status).toBe(200);
     expect(res.body.items).toHaveLength(1);
     expect(res.body.items[0].orderId).toBe('27-12345-67890');
+    assertNoLeak(res);
+  });
+
+  it('should answer GET /accounts/:id/listings/:itemId?include=details with a real 200 and no marker', async () => {
+    // Given
+    const { app } = makeStack();
+
+    // When
+    const res = await request(app)
+      .get(`/accounts/${UUID}/listings/110553212345?include=details`)
+      .set('Authorization', `Bearer ${API_KEY}`);
+
+    // Then
+    expect(res.status).toBe(200);
+    expect(res.body.details.category).toEqual({ id: '33710', name: 'Feux' });
     assertNoLeak(res);
   });
 

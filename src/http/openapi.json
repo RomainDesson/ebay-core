@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "ebay-core",
-    "version": "1.12.2",
+    "version": "1.14.0",
     "description": "Gateway for eBay seller accounts. Errors: { \"error\": { \"code\", \"message\", \"details\"? } }."
   },
   "security": [
@@ -3380,9 +3380,12 @@
             "schema": {
               "type": "string",
               "enum": [
-                "compatibilities"
+                "compatibilities",
+                "details",
+                "compatibilities,details",
+                "details,compatibilities"
               ],
-              "description": "compatibilities: the vehicles (or devices) the part fits; absent: not read"
+              "description": "Comma-separated, any order. compatibilities: the vehicles (or devices) the part fits; details: photos, category, condition, VAT, policies, location, manufacturer, dispatch time, format; absent: neither"
             }
           }
         ],
@@ -3571,6 +3574,276 @@
                         "additionalProperties": false
                       },
                       "description": "Only with include=compatibilities; empty when the listing has none"
+                    },
+                    "details": {
+                      "type": "object",
+                      "properties": {
+                        "photos": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          },
+                          "description": "Every photo of the listing, in eBay order"
+                        },
+                        "category": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "name": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "name"
+                          ],
+                          "additionalProperties": false,
+                          "description": "Primary eBay category"
+                        },
+                        "condition": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "id": {
+                                  "type": "string"
+                                },
+                                "name": {
+                                  "type": "string"
+                                },
+                                "description": {
+                                  "description": "The seller's own words",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "id",
+                                "name",
+                                "description"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "vatPercent": {
+                          "description": "Decimal string, as eBay sends it, e.g. \"20.0\"",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "policies": {
+                          "type": "object",
+                          "properties": {
+                            "payment": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "type": "string"
+                                    },
+                                    "name": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "id",
+                                    "name"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "shipping": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "type": "string"
+                                    },
+                                    "name": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "id",
+                                    "name"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "returns": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "type": "string"
+                                    },
+                                    "name": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "id",
+                                    "name"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            }
+                          },
+                          "required": [
+                            "payment",
+                            "shipping",
+                            "returns"
+                          ],
+                          "additionalProperties": false,
+                          "description": "The seller's business policies used by the listing"
+                        },
+                        "location": {
+                          "type": "object",
+                          "properties": {
+                            "city": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "postalCode": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "country": {
+                              "type": "string",
+                              "description": "eBay country code, e.g. FR"
+                            }
+                          },
+                          "required": [
+                            "city",
+                            "postalCode",
+                            "country"
+                          ],
+                          "additionalProperties": false,
+                          "description": "Where the item is"
+                        },
+                        "manufacturer": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "companyName": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "street1": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "street2": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "city": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "postalCode": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "country": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "phone": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "companyName",
+                                "street1",
+                                "street2",
+                                "city",
+                                "postalCode",
+                                "country",
+                                "phone"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "Manufacturer declared for product safety (GPSR)"
+                        },
+                        "dispatchDays": {
+                          "description": "Maximum business days before dispatch",
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        },
+                        "format": {
+                          "type": "string",
+                          "description": "eBay ListingType, as is, e.g. FixedPriceItem"
+                        },
+                        "duration": {
+                          "type": "string",
+                          "description": "eBay ListingDuration, as is, e.g. GTC"
+                        }
+                      },
+                      "required": [
+                        "photos",
+                        "category",
+                        "condition",
+                        "vatPercent",
+                        "policies",
+                        "location",
+                        "manufacturer",
+                        "dispatchDays",
+                        "format",
+                        "duration"
+                      ],
+                      "additionalProperties": false,
+                      "description": "Only with include=details"
                     }
                   },
                   "required": [

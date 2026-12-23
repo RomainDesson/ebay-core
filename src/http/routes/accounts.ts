@@ -86,7 +86,7 @@ export function accountsRouter(
     }),
   );
 
-  // One listing of the seller, active or ended, with its content: ?include=compatibilities.
+  // One listing of the seller, active or ended, with its content: ?include=compatibilities,details.
   router.get(
     '/accounts/:id/listings/:itemId',
     asyncHandler(async (req, res) => {

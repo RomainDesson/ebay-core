@@ -118,7 +118,50 @@ const listingCompatibilitySchema = z.object({
   notes: z.string().nullable(),
 });
 
-/** The listing detail: the listing with its description, specifics and, on demand, compatibilities. */
+const namedSchema = z.object({ id: z.string(), name: z.string() });
+
+/** Everything else that describes a listing, on demand; null when eBay sends nothing. */
+const listingFullDetailsSchema = z.object({
+  photos: z.array(z.string()).describe('Every photo of the listing, in eBay order'),
+  category: namedSchema.describe('Primary eBay category'),
+  condition: namedSchema
+    .extend({ description: z.string().nullable().describe("The seller's own words") })
+    .nullable(),
+  vatPercent: z.string().nullable().describe('Decimal string, as eBay sends it, e.g. "20.0"'),
+  policies: z
+    .object({
+      payment: namedSchema.nullable(),
+      shipping: namedSchema.nullable(),
+      returns: namedSchema.nullable(),
+    })
+    .describe("The seller's business policies used by the listing"),
+  location: z
+    .object({
+      city: z.string().nullable(),
+      postalCode: z.string().nullable(),
+      country: z.string().describe('eBay country code, e.g. FR'),
+    })
+    .describe('Where the item is'),
+  manufacturer: z
+    .object({
+      companyName: z.string().nullable(),
+      street1: z.string().nullable(),
+      street2: z.string().nullable(),
+      city: z.string().nullable(),
+      postalCode: z.string().nullable(),
+      country: z.string().nullable(),
+      phone: z.string().nullable(),
+    })
+    .nullable()
+    .describe('Manufacturer declared for product safety (GPSR)'),
+  dispatchDays: z.int().nullable().describe('Maximum business days before dispatch'),
+  format: z.string().describe('eBay ListingType, as is, e.g. FixedPriceItem'),
+  duration: z.string().describe('eBay ListingDuration, as is, e.g. GTC'),
+});
+
+export type ListingFullDetails = z.infer<typeof listingFullDetailsSchema>;
+
+/** The listing detail: the listing with its description, specifics and, on demand, the rest. */
 export const listingContentSchema = listingDetailsSchema.extend({
   description: z
     .string()
@@ -133,6 +176,7 @@ export const listingContentSchema = listingDetailsSchema.extend({
     .array(listingCompatibilitySchema)
     .describe('Only with include=compatibilities; empty when the listing has none')
     .optional(),
+  details: listingFullDetailsSchema.describe('Only with include=details').optional(),
 });
 
 export type ListingContent = z.infer<typeof listingContentSchema>;

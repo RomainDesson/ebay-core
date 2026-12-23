@@ -154,7 +154,7 @@ describe('OpenAPI document', () => {
 
       // Then
       expect(doc.openapi).toBe('3.1.0');
-      expect(get(info, 'version')).toBe('1.12.2');
+      expect(get(info, 'version')).toBe('1.14.0');
       expect(typeof get(info, 'title')).toBe('string');
       expect((get(info, 'title') as string).length).toBeGreaterThan(0);
     });
@@ -173,12 +173,37 @@ describe('OpenAPI document', () => {
       expect(get(list, 'properties', 'specifics')).toBeUndefined();
     });
 
-    it('should declare the include query on the listing detail', () => {
+    it('should document both include values on the listing detail', () => {
       // Given / When
-      const names = parametersOf('GET /accounts/{id}/listings/{itemId}').map((param) => param.name);
+      const include = JSON.stringify(parameter('GET /accounts/{id}/listings/{itemId}', 'include'));
 
       // Then
-      expect(names).toContain('include');
+      expect(include).toContain('compatibilities');
+      expect(include).toContain('details');
+    });
+
+    it('should declare an optional details block on the listing detail only', () => {
+      // Given / When
+      const detail = okSchema('GET /accounts/{id}/listings/{itemId}');
+      const list = get(okSchema('GET /accounts/{id}/listings'), 'properties', 'items', 'items');
+      const written = okSchema('PATCH /accounts/{id}/listings/{itemId}');
+
+      // Then
+      expect(Object.keys(props(get(detail, 'properties', 'details'))).sort()).toEqual([
+        'category',
+        'condition',
+        'dispatchDays',
+        'duration',
+        'format',
+        'location',
+        'manufacturer',
+        'photos',
+        'policies',
+        'vatPercent',
+      ]);
+      expect(get(detail, 'required')).not.toContain('details');
+      expect(props(list).details).toBeUndefined();
+      expect(props(written).details).toBeUndefined();
     });
 
     it('should declare reconnectRequired as a required boolean on the account summary and details', () => {

@@ -40,11 +40,13 @@ export const listListingsQuerySchema = paginationSchema
     message: 'endedSince requires status=ended',
   });
 
-/** The listing detail: `include=compatibilities` adds the compatibility list; nothing else. */
+/** The listing detail: `include` adds `compatibilities`, `details` or both, in any order. */
 export const getListingQuerySchema = z.strictObject({
   include: z
-    .enum(['compatibilities'])
-    .describe('compatibilities: the vehicles (or devices) the part fits; absent: not read')
+    .enum(['compatibilities', 'details', 'compatibilities,details', 'details,compatibilities'])
+    .describe(
+      'Comma-separated, any order. compatibilities: the vehicles (or devices) the part fits; details: photos, category, condition, VAT, policies, location, manufacturer, dispatch time, format; absent: neither',
+    )
     .optional(),
 });
 

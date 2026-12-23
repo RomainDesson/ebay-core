@@ -51,6 +51,12 @@ Ce que l'outil ne voit pas (sens d'un champ, nouvelle règle métier sur une mê
 - **Limite de débit par clé à périmètres** : une entrée de `GATEWAY_SCOPED_KEYS` accepte un `rateLimitMax` facultatif (entier > 0, requêtes par fenêtre `RATE_LIMIT_WINDOW_MS`). Absent : `RATE_LIMIT_MAX`, comme avant. La clé principale et la clé en lecture seule ne changent pas. La version de l'API ne monte pas : ni route, ni corps, ni réponse ne changent (toujours `429 RATE_LIMITED` au-delà de la limite). Réglage : [OPERATIONS.md](OPERATIONS.md).
 - **Périmètre `listings:write` pour les clés à périmètres** : une entrée de `GATEWAY_SCOPED_KEYS` peut recevoir `listings:write`. Il n'ouvre que `PATCH /accounts/{id}/listings/{itemId}` et `PATCH /accounts/{id}/listings/{itemId}/variations/{sku}` (prix et quantité). Fin d'annonce, expédition et routes de comptes restent fermées à ce périmètre (`403 API_KEY_SCOPE_MISSING`). La version de l'API ne monte pas : ni route, ni corps, ni réponse ne changent. À donner avec `read`, pour relire l'annonce après une erreur d'écriture. Réglage : [OPERATIONS.md](OPERATIONS.md) ; routes : [API.md](src/http/API.md).
 
+## 1.14.0
+
+Ajout, non cassant.
+
+- **Lecture complète d'une annonce** : `GET /accounts/{id}/listings/{itemId}?include=details` ajoute un bloc `details` : `photos` (toutes), `category`, `condition`, `vatPercent`, `policies` (paiement, expédition, retours), `location`, `manufacturer` (GPSR), `dispatchDays`, `format` et `duration`. Un champ facultatif qu'eBay n'envoie pas vaut `null` (`[]` pour `photos`). `include` accepte désormais `compatibilities`, `details` ou les deux séparés par une virgule, dans n'importe quel ordre ; un doublon, une valeur vide ou inconnue → `400 VALIDATION_ERROR`. Sans `details`, la réponse ne change pas ; la liste et les réponses des écritures non plus. Règles : [API.md, « Annonces »](src/http/API.md#annonces).
+
 ## 1.12.2
 
 Correctif, contrat inchangé hors version.

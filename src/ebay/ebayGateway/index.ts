@@ -65,7 +65,7 @@ export interface EbayGateway {
   ): Promise<{ items: ListingDetails[]; total: number }>;
   /** A listing of the account's seller, with its variations; NOT_FOUND when unknown or another seller's. */
   getListing(accountId: string, itemId: string): Promise<ListingDetails>;
-  /** The listing detail: getListing plus description, specifics and, on demand, compatibilities. */
+  /** The listing detail: getListing plus description, specifics and, on demand, compatibilities and details. */
   getListingContent(
     accountId: string,
     itemId: string,
