@@ -139,7 +139,7 @@ const ITEM_ID = '110553212345';
 
 /** Trading GetItem answer for a listing of `seller`. */
 const getItemResponse = ({ seller = 'seller_shop', status = 'Active' } = {}) =>
-  `<?xml version="1.0" encoding="UTF-8"?><GetItemResponse xmlns="urn:ebay:apis:eBLBaseComponents"><Ack>Success</Ack><Item><ItemID>${ITEM_ID}</ItemID><Title>Vintage lamp</Title><Quantity>3</Quantity><Seller><UserID>${seller}</UserID></Seller><SellingStatus><CurrentPrice currencyID="EUR">12.50</CurrentPrice><QuantitySold>1</QuantitySold><ListingStatus>${status}</ListingStatus></SellingStatus><ListingDetails><ViewItemURL>https://www.ebay.fr/itm/${ITEM_ID}</ViewItemURL></ListingDetails><PictureDetails><GalleryURL>https://i.ebayimg.com/lamp.jpg</GalleryURL></PictureDetails></Item></GetItemResponse>`;
+  `<?xml version="1.0" encoding="UTF-8"?><GetItemResponse xmlns="urn:ebay:apis:eBLBaseComponents"><Ack>Success</Ack><Item><ItemID>${ITEM_ID}</ItemID><Title>Vintage lamp</Title><Quantity>3</Quantity><Seller><UserID>${seller}</UserID></Seller><SellingStatus><CurrentPrice currencyID="EUR">12.50</CurrentPrice><QuantitySold>1</QuantitySold><ListingStatus>${status}</ListingStatus></SellingStatus><ListingDetails><ViewItemURL>https://www.ebay.fr/itm/${ITEM_ID}</ViewItemURL></ListingDetails><PictureDetails><PictureURL>https://i.ebayimg.com/lamp.jpg</PictureURL></PictureDetails></Item></GetItemResponse>`;
 
 const REVISE_OK = `<?xml version="1.0" encoding="UTF-8"?><ReviseInventoryStatusResponse xmlns="urn:ebay:apis:eBLBaseComponents"><Ack>Success</Ack></ReviseInventoryStatusResponse>`;
 
@@ -947,7 +947,7 @@ describe('GET /accounts/:id/listings/:itemId', () => {
       expect(res.body.url).toBe(`https://www.sandbox.ebay.fr/itm/${ITEM_ID}`);
     });
 
-    it('should return imageUrl null when GalleryURL is the eBay stock image', async () => {
+    it('should return imageUrl null when the only PictureURL is the eBay stock image', async () => {
       // Given
       const page = new ListingsPage();
       page.ebayAnswersItem(

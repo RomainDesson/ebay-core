@@ -137,6 +137,38 @@ const EBAY_USER = {
   },
 };
 
+const LAMP = 'https://i.ebayimg.com/lamp.jpg';
+const SIDE = 'https://i.ebayimg.com/lamp-side.jpg';
+const STOCK = 'https://pics.ebaystatic.com/aw/pics/stockimage1.jpg';
+
+/** PictureDetails as eBay sends it: GetItem and GetSellerList carry PictureURL, no GalleryURL. */
+const pictureDetails = ({ gallery, pictures = [] }: { gallery?: string; pictures?: string[] }) =>
+  `<PictureDetails>${gallery ? `<GalleryURL>${gallery}</GalleryURL>` : ''}${pictures
+    .map((url) => `<PictureURL>${url}</PictureURL>`)
+    .join('')}</PictureDetails>`;
+
+/** Label, PictureDetails sent by eBay, expected imageUrl. */
+const PICTURE_CASES: Array<[string, string, string | null]> = [
+  ['the first of several PictureURL', pictureDetails({ pictures: [SIDE, LAMP] }), SIDE],
+  ['the single PictureURL (a string, not a list)', pictureDetails({ pictures: [LAMP] }), LAMP],
+  ['null when PictureDetails has no photo', pictureDetails({}), null],
+  [
+    'the first PictureURL that is not the stock image',
+    pictureDetails({ pictures: [STOCK, LAMP, SIDE] }),
+    LAMP,
+  ],
+  [
+    'the PictureURL when GalleryURL is the stock image',
+    pictureDetails({ gallery: STOCK, pictures: [LAMP] }),
+    LAMP,
+  ],
+  [
+    'null when every photo is the stock image',
+    pictureDetails({ gallery: STOCK, pictures: [STOCK, STOCK] }),
+    null,
+  ],
+];
+
 describe('createEbayGateway', () => {
   it.each(['forAccount', 'withAccount'])(
     'should expose only its business methods, not the client factory (%s)',
@@ -502,6 +534,28 @@ describe('createEbayGateway', () => {
 
         // Then
         expect(error.code).toBe('EBAY_API_ERROR');
+      });
+    });
+
+    describe('imageUrl', () => {
+      it.each([
+        ['GalleryURL over PictureURL', pictureDetails({ gallery: LAMP, pictures: [SIDE] }), LAMP],
+        [
+          'the PictureURL when GalleryURL is the stock image',
+          pictureDetails({ gallery: STOCK, pictures: [SIDE] }),
+          SIDE,
+        ],
+        ['null when GalleryURL is the stock image alone', pictureDetails({ gallery: STOCK }), null],
+      ])('should use %s', async (_label, image, expected) => {
+        // Given
+        const { gateway, request } = frSetup();
+        request.post.mockResolvedValue({ data: activeList([itemXml({ image })], 1) });
+
+        // When
+        const { items } = await gateway.listActiveListings(ACCOUNT_ID, PAGINATION);
+
+        // Then
+        expect(items[0].imageUrl).toBe(expected);
       });
     });
 
@@ -927,7 +981,7 @@ describe('createEbayGateway', () => {
       quantity = '3',
       sold = '1',
       price = '12.5',
-      image = '',
+      image = pictureDetails({ pictures: [LAMP] }),
     } = {}) =>
       `<Item><ItemID>${id}</ItemID><Title>${title}</Title><Quantity>${quantity}</Quantity>${extra}<SellingStatus><CurrentPrice currencyID="EUR">${price}</CurrentPrice><QuantitySold>${sold}</QuantitySold><ListingStatus>Completed</ListingStatus></SellingStatus><ListingDetails><ViewItemURL>https://www.ebay.de/itm/${id}</ViewItemURL></ListingDetails>${image}<Description>SECRET-DESCRIPTION</Description></Item>`;
 
@@ -1018,7 +1072,7 @@ describe('createEbayGateway', () => {
             quantityAvailable: 3,
             quantitySold: 2,
             url: 'https://www.sandbox.ebay.fr/itm/7',
-            imageUrl: null,
+            imageUrl: LAMP,
             status: 'ENDED',
             hasVariations: false,
             sku: null,
@@ -1082,11 +1136,9 @@ describe('createEbayGateway', () => {
         });
       });
 
-      it('should keep the photo as imageUrl', async () => {
+      it.each(PICTURE_CASES)('should use %s as imageUrl', async (_label, image, expected) => {
         // Given
         const { gateway, request } = setup({ found: FR_ACCOUNT });
-        const image =
-          '<PictureDetails><GalleryURL>https://i.ebayimg.com/lamp.jpg</GalleryURL></PictureDetails>';
         request.post.mockResolvedValue({ data: sellerList([item({ image })], 1) });
 
         // When
@@ -1097,7 +1149,7 @@ describe('createEbayGateway', () => {
         });
 
         // Then
-        expect(result.items[0].imageUrl).toBe('https://i.ebayimg.com/lamp.jpg');
+        expect(result.items[0].imageUrl).toBe(expected);
       });
 
       it('should return no listing when eBay sends no ItemArray and a total of 0', async () => {
@@ -1511,7 +1563,7 @@ describe('createEbayGateway', () => {
       quantity = '3',
       sold = '<QuantitySold>1</QuantitySold>',
       status = 'Active',
-      image = '<PictureDetails><GalleryURL>https://i.ebayimg.com/lamp.jpg</GalleryURL></PictureDetails>',
+      image = pictureDetails({ pictures: [LAMP] }),
       title = 'Vintage lamp',
       extra = '',
     } = {}) =>
@@ -1633,6 +1685,17 @@ describe('createEbayGateway', () => {
 
         // Then
         expect(found).toMatchObject({ quantityAvailable: 3, quantitySold: 0, imageUrl: null });
+      });
+
+      it.each(PICTURE_CASES)('should use %s as imageUrl', async (_label, image, expected) => {
+        // Given
+        const { gateway } = setupWith(getItemResponse({ image }));
+
+        // When
+        const found = await gateway.getListing(ACCOUNT_ID, ITEM_ID);
+
+        // Then
+        expect(found.imageUrl).toBe(expected);
       });
 
       it.each(['Ended', 'Completed'])('should map the eBay status %s to ENDED', async (status) => {
