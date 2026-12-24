@@ -5,8 +5,21 @@ import { isEbayCallError, isTradingQuotaError, tradingErrorCode } from '../ebayE
 import { listingUrl } from '../tradingSites';
 import { decodeXmlStrings, decodeXmlText } from '../xmlText';
 import { type TradingFullDetails, toFullDetails } from './fullDetails';
-import { asArray, count, type OneOrMany, STOCK_IMAGE } from './tradingValues';
+import {
+  compatibilityAttributes,
+  type ListingSource,
+  type TradingSourceFields,
+  toSourceFields,
+} from './listingSource';
+import {
+  asArray,
+  count,
+  type OneOrMany,
+  STOCK_IMAGE,
+  type TradingNameValue,
+} from './tradingValues';
 
+export type { ListingSource, SourceParty } from './listingSource';
 export { asArray, count };
 
 export interface ListingPagination {
@@ -26,8 +39,6 @@ export interface EndedListingQuery extends ListingQuery {
 
 type TradingPrice = { value?: string; currencyID?: string };
 
-type TradingNameValue = { Name?: string; Value?: OneOrMany<string> };
-
 interface TradingVariation {
   SKU?: string;
   VariationSpecifics?: { NameValueList?: OneOrMany<TradingNameValue> };
@@ -37,7 +48,7 @@ interface TradingVariation {
 }
 
 /** Parsed XML (values kept as strings); ebay-api always gives arrays under `*Array` tags. */
-interface TradingItem extends TradingFullDetails {
+interface TradingItem extends TradingFullDetails, Omit<TradingSourceFields, 'Regulatory'> {
   ItemID?: string;
   Title?: string;
   SKU?: string;
@@ -54,13 +65,7 @@ interface TradingItem extends TradingFullDetails {
   /** Raw escaped HTML (stop node), read by the detail only. */
   Description?: string;
   ItemSpecifics?: { NameValueList?: OneOrMany<TradingNameValue> };
-  ItemCompatibilityList?: {
-    // eBay may send an empty <NameValueList/>, parsed as a string.
-    Compatibility?: OneOrMany<{
-      NameValueList?: OneOrMany<TradingNameValue | string>;
-      CompatibilityNotes?: string;
-    }>;
-  };
+  Regulatory?: TradingSourceFields['Regulatory'];
 }
 
 interface GetMyeBaySellingResponse {
@@ -454,6 +459,22 @@ export async function fetchListing(
   return (await fetchItem(client, itemId, sellerUsername, {})).listing;
 }
 
+/** eBay only sends Item.Description at this level. */
+const CONTENT_REQUEST = {
+  DetailLevel: 'ItemReturnDescription',
+  IncludeItemSpecifics: true,
+} satisfies ItemContentRequest;
+
+const descriptionAndSpecifics = (
+  item: TradingItem,
+): Pick<ListingContent, 'description' | 'specifics'> => ({
+  description: decodeXmlText(item.Description),
+  specifics: asArray(item.ItemSpecifics?.NameValueList).map((specific) => ({
+    name: required(specific.Name, 'item specific'),
+    values: asArray(specific.Value),
+  })),
+});
+
 export type ListingContentOptions = { includeCompatibilities: boolean; includeDetails?: boolean };
 
 /**
@@ -467,26 +488,18 @@ export async function fetchListingContent(
   { includeCompatibilities, includeDetails }: ListingContentOptions,
 ): Promise<ListingContent> {
   const { item, listing } = await fetchItem(client, itemId, sellerUsername, {
-    // eBay only sends Item.Description at this level.
-    DetailLevel: 'ItemReturnDescription',
-    IncludeItemSpecifics: true,
+    ...CONTENT_REQUEST,
     ...(includeCompatibilities ? { IncludeItemCompatibilityList: true } : {}),
   });
   return {
     ...listing,
-    description: decodeXmlText(item.Description),
-    specifics: asArray(item.ItemSpecifics?.NameValueList).map((specific) => ({
-      name: required(specific.Name, 'item specific'),
-      values: asArray(specific.Value),
-    })),
+    ...descriptionAndSpecifics(item),
     ...(includeCompatibilities
       ? {
           compatibilities: asArray(item.ItemCompatibilityList?.Compatibility).map(
             (compatibility) => ({
               attributes: attributesOf(
-                asArray(compatibility.NameValueList).filter(
-                  (entry): entry is TradingNameValue => typeof entry === 'object',
-                ),
+                compatibilityAttributes(compatibility),
                 'compatibility attribute',
               ),
               notes: compatibility.CompatibilityNotes || null,
@@ -495,6 +508,24 @@ export async function fetchListingContent(
         }
       : {}),
     ...(includeDetails ? { details: toFullDetails(item, listing.id) } : {}),
+  };
+}
+
+/** Everything a validation request is built from, in one GetItem. Internal: never a public answer. */
+export async function fetchListingSource(
+  client: EbayApiClient,
+  itemId: string,
+  sellerUsername: () => Promise<string>,
+): Promise<ListingSource> {
+  const { item, listing } = await fetchItem(client, itemId, sellerUsername, {
+    ...CONTENT_REQUEST,
+    IncludeItemCompatibilityList: true,
+  });
+  return {
+    ...listing,
+    ...descriptionAndSpecifics(item),
+    details: toFullDetails(item, listing.id),
+    ...toSourceFields(item),
   };
 }
 
