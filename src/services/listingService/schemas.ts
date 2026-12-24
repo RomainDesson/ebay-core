@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { accountIdSchema } from '../../validation';
 import { paginationSchema } from '../pagination';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -71,20 +72,21 @@ export const MAX_QUANTITY = 100_000;
 const PRICE_PATTERN =
   '^(?:0*(?:1000000(?:\\.0{1,2})?|[1-9]\\d{0,5}(?:\\.\\d{1,2})?)|0+\\.(?:[1-9]\\d?|0[1-9]))$';
 
+const priceSchema = z
+  .string()
+  .regex(/^\d+(\.\d{1,2})?$/)
+  .refine((price) => Number(price) > 0, 'price must be above 0')
+  .refine((price) => Number(price) <= MAX_PRICE, `price must be at most ${MAX_PRICE}`)
+  .meta({ pattern: PRICE_PATTERN })
+  .describe(`Decimal string, at most 2 decimals, above 0 and at most ${MAX_PRICE}`);
+
 /**
  * A listing change, at least one field: `price`, a decimal string with at most 2 decimals in
  * ]0, MAX_PRICE]; `quantityAvailable`, an integer in [0, MAX_QUANTITY] (sales excluded, as read).
  */
 export const updateListingSchema = z
   .strictObject({
-    price: z
-      .string()
-      .regex(/^\d+(\.\d{1,2})?$/)
-      .refine((price) => Number(price) > 0, 'price must be above 0')
-      .refine((price) => Number(price) <= MAX_PRICE, `price must be at most ${MAX_PRICE}`)
-      .meta({ pattern: PRICE_PATTERN })
-      .describe(`Decimal string, at most 2 decimals, above 0 and at most ${MAX_PRICE}`)
-      .optional(),
+    price: priceSchema.optional(),
     quantityAvailable: z
       .int()
       .min(0)
@@ -110,4 +112,19 @@ export const END_REASONS = [
 /** Ending a listing: an optional reason, NOT_AVAILABLE by default. */
 export const endListingSchema = z.strictObject({
   reason: z.enum(END_REASONS).default('NOT_AVAILABLE').describe('Why the listing is ended early'),
+});
+
+/** eBay's own limit for a title. */
+export const MAX_TITLE_LENGTH = 80;
+
+/** A listing to check before its creation: its source and what replaces it. Strict: no mode to choose. */
+export const validateListingSchema = z.strictObject({
+  source: z
+    .strictObject({ accountId: accountIdSchema, itemId: itemIdSchema })
+    .describe(
+      'Active fixed-price listing the request is built from, and the account it belongs to',
+    ),
+  title: z.string().trim().min(1).max(MAX_TITLE_LENGTH),
+  price: priceSchema,
+  quantityAvailable: z.int().min(1).max(MAX_QUANTITY),
 });

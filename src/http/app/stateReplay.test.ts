@@ -142,6 +142,7 @@ describe('OAuth state replay', () => {
             updateListing: jest.fn(),
             updateVariation: jest.fn(),
             endListing: jest.fn(),
+            validateListing: jest.fn(),
           },
           orderService: { listOrders: jest.fn(), getOrder: jest.fn(), shipOrder: jest.fn() },
           feedbackService: { listFeedback: jest.fn() },

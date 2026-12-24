@@ -3,6 +3,8 @@ import { invalidResponse } from '../ebayApi';
 /** The XML parser gives one element as an object, several as an array. */
 export type OneOrMany<T> = T | T[];
 
+export type TradingNameValue = { Name?: string; Value?: OneOrMany<string> };
+
 export const asArray = <T>(value: OneOrMany<T> | undefined): T[] =>
   value === undefined ? [] : Array.isArray(value) ? value : [value];
 

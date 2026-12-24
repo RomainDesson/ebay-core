@@ -39,6 +39,7 @@ const setup = () => {
       | 'reviseListing'
       | 'reviseVariation'
       | 'endListing'
+      | 'validateListing'
     >
   > = {
     listActiveListings: jest.fn().mockResolvedValue({ items: [LISTING], total: 1 }),
@@ -48,6 +49,7 @@ const setup = () => {
     reviseListing: jest.fn().mockResolvedValue(LISTING),
     reviseVariation: jest.fn().mockResolvedValue(LISTING),
     endListing: jest.fn().mockResolvedValue(LISTING),
+    validateListing: jest.fn(),
   };
   return { ebay, service: new ListingService({ ebay, idempotency: createTestIdempotencyGuard() }) };
 };

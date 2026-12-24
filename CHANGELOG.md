@@ -50,7 +50,15 @@ Ce que l'outil ne voit pas (sens d'un champ, nouvelle règle métier sur une mê
 
 - **Limite de débit par clé à périmètres** : une entrée de `GATEWAY_SCOPED_KEYS` accepte un `rateLimitMax` facultatif (entier > 0, requêtes par fenêtre `RATE_LIMIT_WINDOW_MS`). Absent : `RATE_LIMIT_MAX`, comme avant. La clé principale et la clé en lecture seule ne changent pas. La version de l'API ne monte pas : ni route, ni corps, ni réponse ne changent (toujours `429 RATE_LIMITED` au-delà de la limite). Réglage : [OPERATIONS.md](OPERATIONS.md).
 - **Périmètre `listings:write` pour les clés à périmètres** : une entrée de `GATEWAY_SCOPED_KEYS` peut recevoir `listings:write`. Il n'ouvre que `PATCH /accounts/{id}/listings/{itemId}` et `PATCH /accounts/{id}/listings/{itemId}/variations/{sku}` (prix et quantité). Fin d'annonce, expédition et routes de comptes restent fermées à ce périmètre (`403 API_KEY_SCOPE_MISSING`). La version de l'API ne monte pas : ni route, ni corps, ni réponse ne changent. À donner avec `read`, pour relire l'annonce après une erreur d'écriture. Réglage : [OPERATIONS.md](OPERATIONS.md) ; routes : [API.md](src/http/API.md).
-- **Deux autorisations eBay de plus** : la connexion d'un compte demande aussi `sell.listing` et `sell.account.readonly`. Aucune route ne les exige encore. Les comptes déjà connectés passent à `reconnectRequired: true` et continuent de fonctionner. Pour les accorder : `POST /accounts/{id}/reauth`, une fois par compte. La version de l'API ne monte pas : ni route, ni corps, ni réponse ne changent. Procédure : [OPERATIONS.md](OPERATIONS.md#ajout-de-scopes-ebay--reconnexion-des-comptes).
+- **Deux autorisations eBay de plus** : la connexion d'un compte demande aussi `sell.listing` et `sell.account.readonly`. `POST /accounts/{id}/listings/validate` (1.15.0) est la première route à les exiger. Les comptes déjà connectés passent à `reconnectRequired: true` et continuent de fonctionner. Pour les accorder : `POST /accounts/{id}/reauth`, une fois par compte. La version de l'API ne monte pas : ni route, ni corps, ni réponse ne changent. Procédure : [OPERATIONS.md](OPERATIONS.md#ajout-de-scopes-ebay--reconnexion-des-comptes).
+
+## 1.15.0
+
+Ajout, non cassant.
+
+- **Contrôle d'une annonce avant création** : `POST /accounts/{id}/listings/validate` fait contrôler par eBay une annonce à prix fixe, construite depuis une annonce active (`source`) avec un nouveau titre, un nouveau prix et une nouvelle quantité. Rien n'est créé ni publié. Réponse 200 : `valid`, `errors`, `warnings`, `fees` (estimations) et `omitted`. Un refus d'eBay est une réponse 200 avec `valid: false`. `valid: true` ne garantit pas une publication future. Demande jamais rejouée ; `Idempotency-Key` sans effet. Le compte `{id}` doit avoir `sell.listing` et `sell.account.readonly` (`reconnectRequired: false`). Règles : [API.md](src/http/API.md#post-accountsidlistingsvalidate--contrôler-une-annonce-avant-création).
+- **Nouveaux codes d'erreur** : `EBAY_SCOPE_MISSING`, `BUSINESS_POLICY_NOT_FOUND` et `LISTING_NOT_SUPPORTED` (409), `LISTING_UNEXPECTEDLY_CREATED` (502). Sur cette route, `details.account` (`source` ou `target`) désigne le compte concerné.
+- **Périmètre `listings:validate` pour les clés à périmètres** : n'ouvre que cette route. `listings:write` ne l'ouvre pas, la clé en lecture seule non plus.
 
 ## 1.14.0
 

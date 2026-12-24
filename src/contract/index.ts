@@ -181,6 +181,46 @@ export const listingContentSchema = listingDetailsSchema.extend({
 
 export type ListingContent = z.infer<typeof listingContentSchema>;
 
+/** A text of eBay about the listing to create. */
+const validationIssueSchema = z.object({
+  code: z.string().describe('eBay code, open list'),
+  message: z.string().describe('Text written by eBay, untrusted: escape before display'),
+  fields: z
+    .array(z.string())
+    .describe('Paths in the request sent to eBay, not in this body; empty when eBay gives none'),
+  parameters: z.array(z.object({ name: z.string(), value: z.string() })),
+});
+
+/** eBay's verdict on a listing before its creation; nothing is published. */
+export const listingValidationSchema = z.object({
+  valid: z
+    .boolean()
+    .describe('true: eBay found no blocking error today; no guarantee for a later publication'),
+  errors: z.array(validationIssueSchema).describe('Blocking errors, in eBay order'),
+  warnings: z.array(validationIssueSchema),
+  fees: z
+    .array(
+      z.object({
+        type: z.string().nullable().describe('eBay fee type, e.g. INSERTION'),
+        amount: amountSchema.nullable(),
+        discount: amountSchema.nullable(),
+      }),
+    )
+    .describe('Estimates; empty when the listing is refused'),
+  omitted: z
+    .array(
+      z.enum([
+        'MANUFACTURER',
+        'MANUFACTURER_ADDRESS',
+        'RESPONSIBLE_PERSON',
+        'RESPONSIBLE_PERSON_ADDRESS',
+      ]),
+    )
+    .describe('Product safety data of the source left out of the request because incomplete'),
+});
+
+export type ListingValidation = z.infer<typeof listingValidationSchema>;
+
 /** An order in the list: buyer username only, no name nor address. */
 export const orderSchema = z.object({
   id: z.string(),

@@ -10,15 +10,15 @@ Vue d'ensemble : [ARCHITECTURE.md](../../ARCHITECTURE.md).
 - Orchestrer : `AccountStore` pour les comptes, `EbayGateway` (de `ebay/`) pour tout appel eBay.
 - Rendre des types en liste blanche (`AccountSummary`, `Page<T>`, types de `ebay/`), jamais d'objet brut.
 
-| Dossier                                      | Contenu                                                                                              |
-| -------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| [accountService/](accountService/index.ts)   | Création, callback OAuth, liste paginée, détail, renommage, reauth, suppression, identité du vendeur |
-| [listingService/](listingService/index.ts)   | Annonces : liste, détail, prix et quantité, variation par SKU, fin d'annonce                         |
-| [orderService/](orderService/index.ts)       | Commandes : liste, détail, numéro de suivi                                                           |
-| [feedbackService/](feedbackService/index.ts) | Évaluations reçues : liste filtrée par type et date                                                  |
-| [idempotency/](idempotency/index.ts)         | `IdempotencyGuard` : une écriture au plus par `Idempotency-Key` (24 h), relecture après succès       |
-| [oauthState/](oauthState/index.ts)           | `state` OAuth signé HMAC-SHA256 : `accountId`, expiration 15 min, nonce                              |
-| [pagination/](pagination/index.ts)           | `Page<T>` et `paginationSchema` (`page` ≥ 1, `pageSize` 1 à 100, défauts 1 et 25)                    |
+| Dossier                                      | Contenu                                                                                               |
+| -------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| [accountService/](accountService/index.ts)   | Création, callback OAuth, liste paginée, détail, renommage, reauth, suppression, identité du vendeur  |
+| [listingService/](listingService/index.ts)   | Annonces : liste, détail, prix et quantité, variation par SKU, fin d'annonce, contrôle avant création |
+| [orderService/](orderService/index.ts)       | Commandes : liste, détail, numéro de suivi                                                            |
+| [feedbackService/](feedbackService/index.ts) | Évaluations reçues : liste filtrée par type et date                                                   |
+| [idempotency/](idempotency/index.ts)         | `IdempotencyGuard` : une écriture au plus par `Idempotency-Key` (24 h), relecture après succès        |
+| [oauthState/](oauthState/index.ts)           | `state` OAuth signé HMAC-SHA256 : `accountId`, expiration 15 min, nonce                               |
+| [pagination/](pagination/index.ts)           | `Page<T>` et `paginationSchema` (`page` ≥ 1, `pageSize` 1 à 100, défauts 1 et 25)                     |
 
 ## Imports
 

@@ -372,7 +372,23 @@ describe('parseConfig', () => {
 
     it('should expose the known scopes', () => {
       // Given / When / Then
-      expect(API_KEY_SCOPES).toEqual(['read', 'accounts:connect', 'listings:write']);
+      expect(API_KEY_SCOPES).toEqual([
+        'read',
+        'accounts:connect',
+        'listings:write',
+        'listings:validate',
+      ]);
+    });
+
+    it('should accept the listings:validate scope', () => {
+      // Given
+      const scopes = ['listings:validate'];
+
+      // When
+      const config = parseConfig(envWith([entry({ scopes })]));
+
+      // Then
+      expect(config.http.scopedApiKeys).toEqual([{ name: 'facturbay', sha256: HASH, scopes }]);
     });
 
     it('should accept the listings:write scope', () => {

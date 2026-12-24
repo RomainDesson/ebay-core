@@ -5,6 +5,7 @@ import {
   feedbackSchema,
   listingContentSchema,
   listingDetailsSchema,
+  listingValidationSchema,
   orderDetailsSchema,
   orderListItemSchema,
   orderSchema,
@@ -22,6 +23,7 @@ import {
   listListingsQuerySchema,
   skuSchema,
   updateListingSchema,
+  validateListingSchema,
 } from '../../services/listingService/schemas';
 import {
   listOrdersQuerySchema,
@@ -34,7 +36,7 @@ import { PUBLIC_ROUTES } from '../app';
 import { HTTP_STATUS_BY_CODE } from '../errorStatus';
 
 /** Version of the REST contract (semver). */
-const API_VERSION = '1.14.0';
+const API_VERSION = '1.15.0';
 
 type Method = 'get' | 'post' | 'patch' | 'delete';
 
@@ -222,6 +224,24 @@ const ROUTES: RouteSpec[] = [
     body: endListingSchema,
     response: listingDetailsSchema,
     errors: EBAY_WRITE,
+  },
+  {
+    method: 'post',
+    path: '/accounts/{id}/listings/validate',
+    operationId: 'validateListing',
+    summary:
+      'eBay checks a listing before its creation on the account; nothing is published, never replayed',
+    body: validateListingSchema,
+    response: listingValidationSchema,
+    errors: [
+      ...EBAY_WRITE,
+      'EBAY_SCOPE_MISSING',
+      'BUSINESS_POLICY_NOT_FOUND',
+      'LISTING_ENDED',
+      'LISTING_HAS_VARIATIONS',
+      'LISTING_NOT_SUPPORTED',
+      'LISTING_UNEXPECTEDLY_CREATED',
+    ],
   },
   {
     method: 'get',

@@ -11,7 +11,13 @@ import {
   type EbayHttpRequest,
   redactEbayError,
 } from '../../ebay';
-import { FULFILLMENT_SCOPE, INVENTORY_READ_SCOPE, INVENTORY_SCOPE } from '../../ebay/scopes';
+import {
+  ACCOUNT_READ_SCOPE,
+  FULFILLMENT_SCOPE,
+  INVENTORY_READ_SCOPE,
+  INVENTORY_SCOPE,
+  LISTING_SCOPE,
+} from '../../ebay/scopes';
 import { AppError, createLogSerializer, toLogSafe } from '../../errors';
 import { makeTestLogger } from '../../logging/testLogger';
 import { AccountService } from '../../services/accountService';
@@ -111,7 +117,14 @@ const STORED_ACCOUNT = {
   status: 'CONNECTED' as const,
   ebayUserId: 'ebay-user-1',
   marketplaceId: 'EBAY_FR',
-  scopes: ['scope-a', FULFILLMENT_SCOPE, INVENTORY_READ_SCOPE, INVENTORY_SCOPE],
+  scopes: [
+    'scope-a',
+    FULFILLMENT_SCOPE,
+    INVENTORY_READ_SCOPE,
+    INVENTORY_SCOPE,
+    LISTING_SCOPE,
+    ACCOUNT_READ_SCOPE,
+  ],
   createdAt: new Date('2026-12-03T10:00:00Z'),
   accessToken: ACCESS_TOKEN,
   refreshToken: REFRESH_TOKEN,
@@ -188,6 +201,7 @@ const TRADING_ITEM_XML = `<?xml version="1.0" encoding="UTF-8"?>
     <Country>FR</Country>
     <ListingType>FixedPriceItem</ListingType>
     <ListingDuration>GTC</ListingDuration>
+    <SellerProfiles><SellerPaymentProfile><PaymentProfileID>1</PaymentProfileID><PaymentProfileName>Payment</PaymentProfileName></SellerPaymentProfile><SellerShippingProfile><ShippingProfileID>2</ShippingProfileID><ShippingProfileName>Shipping</ShippingProfileName></SellerShippingProfile><SellerReturnProfile><ReturnProfileID>3</ReturnProfileID><ReturnProfileName>Returns</ReturnProfileName></SellerReturnProfile></SellerProfiles>
     <BusinessSellerDetails><Email>${CERT_ID}</Email><Address><Street1>${ACCESS_TOKEN}</Street1><Phone>${REFRESH_TOKEN}</Phone></Address></BusinessSellerDetails>
     <SellingStatus><CurrentPrice currencyID="EUR">12.50</CurrentPrice><QuantitySold>1</QuantitySold><ListingStatus>Active</ListingStatus><HighBidder><UserID>${ACCESS_TOKEN}</UserID><Email>${CERT_ID}</Email></HighBidder></SellingStatus>
     <ListingDetails><ViewItemURL>https://www.ebay.fr/itm/110553212345</ViewItemURL></ListingDetails>
@@ -232,11 +246,40 @@ const TRADING_ORDERS_XML = `<?xml version="1.0" encoding="UTF-8"?>
 
 const SHIPPING_FULFILLMENT_URL = '/shipping_fulfillment';
 
+/** Account API policy lists: a marker in a field the gateway does not map. */
+const policiesAnswer = (url: string) => {
+  const [listKey, idKey, name] = url.includes('payment_policy')
+    ? ['paymentPolicies', 'paymentPolicyId', 'Payment']
+    : url.includes('return_policy')
+      ? ['returnPolicies', 'returnPolicyId', 'Returns']
+      : ['fulfillmentPolicies', 'fulfillmentPolicyId', 'Shipping'];
+  return { total: 1, [listKey]: [{ [idKey]: '9000000001', name, description: ACCESS_TOKEN }] };
+};
+
+/** GraphQL validation answer: markers in the fields the gateway does not map. */
+const GRAPHQL_VALIDATION = {
+  data: {
+    createListing: {
+      __typename: 'CreateListingValidationSuccess',
+      listing: { listingId: '0', trace: ACCESS_TOKEN },
+      listingFees: [],
+      warnings: null,
+      trace: REFRESH_TOKEN,
+    },
+  },
+  extensions: { trace: CERT_ID },
+};
+
 const tradingAnswer = (
   _url: string,
   _body: unknown,
   options?: { headers?: Record<string, unknown> },
-) => Promise.resolve({ data: tradingData(_url, options?.headers?.['X-EBAY-API-CALL-NAME']) });
+) =>
+  Promise.resolve({
+    data: _url.includes('graphql')
+      ? GRAPHQL_VALIDATION
+      : tradingData(_url, options?.headers?.['X-EBAY-API-CALL-NAME']),
+  });
 
 /** Set by callRoute: the variation write route needs a listing that has variations, the others one without. */
 let variationListing = false;
@@ -328,17 +371,19 @@ const EBAY_ORDER_DETAIL = {
 const EBAY_ORDERS_FOR_DETAILS = { ...EBAY_ORDERS, orders: [EBAY_ORDER_DETAIL] };
 
 const getAnswer = (url: string, ordersAnswer: typeof EBAY_ORDERS) =>
-  url.includes('/sell/fulfillment/v1/order/')
-    ? EBAY_ORDER_DETAIL
-    : url.includes('/sell/fulfillment/')
-      ? ordersAnswer
-      : {
-          userId: 'ebay-user-1',
-          username: 'seller',
-          accountType: 'INDIVIDUAL',
-          registrationMarketplaceId: 'EBAY_FR',
-          email: ACCESS_TOKEN,
-        };
+  url.includes('/sell/account/')
+    ? policiesAnswer(url)
+    : url.includes('/sell/fulfillment/v1/order/')
+      ? EBAY_ORDER_DETAIL
+      : url.includes('/sell/fulfillment/')
+        ? ordersAnswer
+        : {
+            userId: 'ebay-user-1',
+            username: 'seller',
+            accountType: 'INDIVIDUAL',
+            registrationMarketplaceId: 'EBAY_FR',
+            email: ACCESS_TOKEN,
+          };
 
 const makeEbayRequest = (failure: Failure, ordersAnswer: typeof EBAY_ORDERS) => {
   const fail = () =>
@@ -447,6 +492,12 @@ const WRITE_BODIES: Record<string, object> = {
   'PATCH /accounts/:id/listings/:itemId': { price: '12.50', quantityAvailable: 3 },
   'PATCH /accounts/:id/listings/:itemId/variations/:sku': { price: '12.50', quantityAvailable: 3 },
   'POST /accounts/:id/listings/:itemId/end': {},
+  'POST /accounts/:id/listings/validate': {
+    source: { accountId: UUID, itemId: '110553212345' },
+    title: 'Vintage lamp',
+    price: '12.50',
+    quantityAvailable: 3,
+  },
   'POST /accounts/:id/orders/:orderId/shipping': {
     carrier: 'COLISSIMO',
     trackingNumber: '6A12345678901',
