@@ -386,7 +386,6 @@ const makeStack = (failure: Failure = 'none', ordersAnswer: typeof EBAY_ORDERS =
     rename: answer(STORED_ACCOUNT),
     delete: answer(true),
     connect: answer(STORED_ACCOUNT),
-    requestReauth: answer(true),
     markNeedsReauth: answer(true),
   };
   const tokenStore: jest.Mocked<TokenStore> = {

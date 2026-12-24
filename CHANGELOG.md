@@ -57,6 +57,14 @@ Ajout, non cassant.
 
 - **Lecture complète d'une annonce** : `GET /accounts/{id}/listings/{itemId}?include=details` ajoute un bloc `details` : `photos` (toutes), `category`, `condition`, `vatPercent`, `policies` (paiement, expédition, retours), `location`, `manufacturer` (GPSR), `dispatchDays`, `format` et `duration`. Un champ facultatif qu'eBay n'envoie pas vaut `null` (`[]` pour `photos`). `include` accepte désormais `compatibilities`, `details` ou les deux séparés par une virgule, dans n'importe quel ordre ; un doublon, une valeur vide ou inconnue → `400 VALIDATION_ERROR`. Sans `details`, la réponse ne change pas ; la liste et les réponses des écritures non plus. Règles : [API.md, « Annonces »](src/http/API.md#annonces).
 
+## 1.13.0
+
+Reconnexion sans coupure, non cassant : aucune forme ne change.
+
+- **`POST /accounts/{id}/reauth` ne coupe plus un compte `CONNECTED`** à qui il manque un scope : il donne l'`authUrl` sans changer le statut. Le compte sert ses appels pendant le parcours, et après un refus ou un abandon. Avant, il passait tout de suite en `NEEDS_REAUTH`.
+- **Suivre la fin du parcours** : le statut de ce compte est `CONNECTED` avant comme après. Regarder `reconnectRequired`, qui repasse à `false`.
+- Même vendeur exigé (`EBAY_ACCOUNT_MISMATCH` sinon). Un compte qui a tous ses scopes répond toujours `ACCOUNT_ALREADY_CONNECTED`, lien déjà utilisé compris. Rien ne change pour un compte `PENDING` ou `NEEDS_REAUTH`. Règles : [API.md, « Scopes »](src/http/API.md#scopes).
+
 ## 1.12.2
 
 Correctif, contrat inchangé hors version.

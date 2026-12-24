@@ -90,12 +90,15 @@ const storedRow = (refreshTokenEncrypted: string, overrides: Record<string, unkn
 
 describe('UnreadableTokenError', () => {
   it('should name the account in a token-free message', () => {
-    const error = new UnreadableTokenError(ACCOUNT_ID);
+    const readAt = new Date('2026-12-01T00:00:00.000Z');
+
+    const error = new UnreadableTokenError(ACCOUNT_ID, readAt);
 
     expect(error).toBeInstanceOf(Error);
     expect(error.name).toBe('UnreadableTokenError');
     expect(error.code).toBe('TOKEN_UNREADABLE');
     expect(error.accountId).toBe(ACCOUNT_ID);
+    expect(error.tokenUpdatedAt).toBe(readAt);
     expect(error.message).toBe(`Stored tokens of account ${ACCOUNT_ID} are unreadable`);
     expect('cause' in error).toBe(false);
   });
@@ -385,6 +388,10 @@ describe('PrismaTokenStore', () => {
         expect(error).toBeInstanceOf(UnreadableTokenError);
         expect((error as UnreadableTokenError).accountId).toBe(ACCOUNT_ID);
         expect((error as UnreadableTokenError).code).toBe('TOKEN_UNREADABLE');
+        // Version of the row that was read: the marker of the status write (no secret).
+        expect((error as UnreadableTokenError).tokenUpdatedAt).toEqual(
+          new Date('2026-12-01T00:00:00.000Z'),
+        );
         expect(error.message).toBe(`Stored tokens of account ${ACCOUNT_ID} are unreadable`);
       });
 

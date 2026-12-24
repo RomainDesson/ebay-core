@@ -71,7 +71,6 @@ const setup = () => {
     getDetails: jest.fn().mockResolvedValue(null),
     rename: jest.fn().mockResolvedValue(null),
     delete: jest.fn().mockResolvedValue(true),
-    requestReauth: jest.fn().mockResolvedValue(true),
     connect: jest
       .fn()
       .mockResolvedValue(account({ status: 'CONNECTED', ebayUserId: 'ebay-user-1' })),
@@ -475,29 +474,17 @@ describe('AccountService', () => {
       },
     );
 
-    it('should not ask the store for a re-authorization of a PENDING or NEEDS_REAUTH account', async () => {
-      // Given
-      const { service, accountStore } = setup();
-      accountStore.get.mockResolvedValue(account({ status: 'NEEDS_REAUTH' }));
-
-      // When
-      await service.reauthorizeAccount(ACCOUNT_ID);
-
-      // Then
-      expect(accountStore.requestReauth).not.toHaveBeenCalled();
-    });
-
-    it('should move a CONNECTED account lacking a scope to NEEDS_REAUTH and return a signed URL', async () => {
+    it('should return a signed URL for a CONNECTED account lacking a scope, writing nothing', async () => {
       // Given
       const { service, accountStore, oauthClient } = setup();
-      accountStore.get.mockResolvedValue(account({ status: 'CONNECTED' }));
-      accountStore.requestReauth.mockResolvedValue(true);
+      accountStore.get.mockResolvedValue(account({ status: 'CONNECTED', scopes: GRANTED }));
 
       // When
       const result = await service.reauthorizeAccount(ACCOUNT_ID);
 
       // Then
-      expect(accountStore.requestReauth).toHaveBeenCalledWith(ACCOUNT_ID, SCOPES);
+      expect(accountStore.markNeedsReauth).not.toHaveBeenCalled();
+      expect(accountStore.connect).not.toHaveBeenCalled();
       const state = oauthClient.authorizationUrl.mock.calls[0][0];
       expect(signer.verify(state)).toBe(ACCOUNT_ID);
       expect(result).toEqual({ authUrl: `https://auth.example/authorize?state=${state}` });
@@ -507,14 +494,12 @@ describe('AccountService', () => {
       // Given
       const { service, accountStore, oauthClient } = setup();
       accountStore.get.mockResolvedValue(account({ status: 'CONNECTED' }));
-      accountStore.requestReauth.mockResolvedValue(false);
 
       // When
       const error = await rejectionOf(service.reauthorizeAccount(ACCOUNT_ID));
 
       // Then
       expect(error.code).toBe('ACCOUNT_ALREADY_CONNECTED');
-      expect(accountStore.requestReauth).toHaveBeenCalledWith(ACCOUNT_ID, SCOPES);
       expect(accountStore.markNeedsReauth).not.toHaveBeenCalled();
       expect(oauthClient.authorizationUrl).not.toHaveBeenCalled();
     });
@@ -569,7 +554,6 @@ describe('AccountService', () => {
         expect(error.code).toBe('VALIDATION_ERROR');
         expect(error.message).toBe(RETURN_URL_MESSAGE);
         expect(accountStore.get).not.toHaveBeenCalled();
-        expect(accountStore.requestReauth).not.toHaveBeenCalled();
       },
     );
 
@@ -664,6 +648,7 @@ describe('AccountService', () => {
         tokens,
         ebayUserId: 'ebay-user-1',
         scopes: GRANTED,
+        requiredScopes: SCOPES,
       });
       expect(connected).toMatchObject({ label: 'Shop', status: 'CONNECTED' });
     });
@@ -797,6 +782,7 @@ describe('AccountService', () => {
         tokens,
         ebayUserId: 'ebay-user-1',
         scopes: GRANTED,
+        requiredScopes: SCOPES,
       });
       expect(connected.status).toBe('CONNECTED');
     });
