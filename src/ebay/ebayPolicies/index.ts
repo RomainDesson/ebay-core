@@ -6,12 +6,15 @@ export type BusinessPolicies = { payment: string; shipping: string; returns: str
 
 type Policy = { id: string; name: string };
 
-/** Checks every entry of a list answer: an unreadable one never passes for a missing policy. */
+/** Checks a whole list answer: unreadable or incomplete, it never passes for a missing policy. */
 const parsePolicies = (data: unknown, listKey: string, idKey: string): Policy[] => {
   const answer: Record<string, unknown> = Object(data);
-  if (answer.total === 0) return [];
-  const list = answer[listKey];
+  const { total } = answer;
+  const list = answer[listKey] ?? (total === 0 ? [] : undefined);
   if (!Array.isArray(list)) throw invalidResponse(`no ${listKey}`);
+  if (typeof total === 'number' && total > list.length) {
+    throw invalidResponse(`incomplete ${listKey}`);
+  }
   return list.map((entry) => ({
     id: required(entry[idKey], idKey),
     name: required(entry.name, `name in ${listKey}`),

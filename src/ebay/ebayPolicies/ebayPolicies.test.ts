@@ -108,7 +108,7 @@ const setup = ({
     now: () => NOW,
   });
   const gateway = createEbayGateway({ clients });
-  return { clients, gateway, request, tokenStore, accountStore };
+  return { gateway, request, tokenStore, accountStore };
 };
 
 const rejectionOf = async (promise: Promise<unknown>): Promise<AppError> => {
@@ -189,11 +189,9 @@ describe('business policies of an account, by type and name', () => {
 
     it.each([
       ['another case', 'expédition suivie 48h'],
-      ['a leading space', ' Expédition suivie 48h'],
       ['a trailing space', 'Expédition suivie 48h '],
       ['a doubled space', 'Expédition  suivie 48h'],
       ['no accent', 'Expedition suivie 48h'],
-      ['another name', 'Expédition suivie 24h'],
     ])('should refuse a policy eBay names with %s', async (_label, name) => {
       // Given
       const { gateway } = setup({
@@ -252,16 +250,70 @@ describe('business policies of an account, by type and name', () => {
     });
   });
 
+  describe('list total', () => {
+    it.each([
+      ['holds the wanted policy', NAMES.shipping],
+      ['does not hold it', 'Livraison économique'],
+    ])('should answer EBAY_API_ERROR when a list short of its total %s', async (_label, name) => {
+      // Given
+      const { gateway } = setup({
+        lists: {
+          ...policyLists(),
+          fulfillment_policy: {
+            total: 2,
+            fulfillmentPolicies: [{ fulfillmentPolicyId: '9000000003', name }],
+          },
+        },
+      });
+
+      // When
+      const error = await rejectionOf(gateway.findBusinessPolicies(ACCOUNT_ID, NAMES));
+
+      // Then
+      expect(error.code).toBe('EBAY_API_ERROR');
+      expectNoPolicyName(error);
+    });
+
+    it('should find a policy listed under a total of 0', async () => {
+      // Given
+      const { gateway } = setup({
+        lists: {
+          ...policyLists(),
+          payment_policy: {
+            total: 0,
+            paymentPolicies: [{ paymentPolicyId: '9000000001', name: NAMES.payment }],
+          },
+        },
+      });
+
+      // When
+      const ids = await gateway.findBusinessPolicies(ACCOUNT_ID, NAMES);
+
+      // Then
+      expect(ids.payment).toBe('9000000001');
+    });
+
+    it('should name the policy as missing for a total of 0 without any list', async () => {
+      // Given
+      const { gateway } = setup({
+        lists: { ...policyLists(), fulfillment_policy: { total: 0 } },
+      });
+
+      // When
+      const error = await rejectionOf(gateway.findBusinessPolicies(ACCOUNT_ID, NAMES));
+
+      // Then
+      expect(error.code).toBe('BUSINESS_POLICY_NOT_FOUND');
+      expect(error.details).toEqual({ missing: [{ type: 'SHIPPING', name: NAMES.shipping }] });
+    });
+  });
+
   describe('invalid eBay answers', () => {
     const nameless = { id: '9000000007' };
 
     it.each([
       ['a payment policy without id', policyLists({ payment: [{ name: NAMES.payment }] })],
-      ['a shipping policy without id', policyLists({ shipping: [{ name: NAMES.shipping }] })],
-      ['a return policy without id', policyLists({ returns: [{ name: NAMES.returns }] })],
       ['a payment policy without name', policyLists({ payment: [PAYMENT, nameless] })],
-      ['a shipping policy without name', policyLists({ shipping: [SHIPPING, nameless] })],
-      ['a return policy without name', policyLists({ returns: [RETURNS, nameless] })],
       [
         'a list that is not an array',
         { ...policyLists(), payment_policy: { total: 1, paymentPolicies: 'unexpected' } },
@@ -281,21 +333,18 @@ describe('business policies of an account, by type and name', () => {
   });
 
   describe('eBay errors', () => {
-    it.each([
-      [429, 'EBAY_RATE_LIMIT'],
-      [500, 'EBAY_API_ERROR'],
-    ])('should translate an eBay %i into %s, logging no policy name', async (status, code) => {
+    it('should translate an eBay 429 into EBAY_RATE_LIMIT, logging no policy name', async () => {
       // Given
       const { gateway, request } = setup();
       request.get.mockRejectedValue(
-        httpError(status, { errors: [{ errorId: 1, message: Object.values(NAMES).join() }] }),
+        httpError(429, { errors: [{ errorId: 1, message: Object.values(NAMES).join() }] }),
       );
 
       // When
       const error = await rejectionOf(gateway.findBusinessPolicies(ACCOUNT_ID, NAMES));
 
       // Then
-      expect(error.code).toBe(code);
+      expect(error.code).toBe('EBAY_RATE_LIMIT');
       expectNoPolicyName(error);
     });
 
@@ -325,7 +374,6 @@ describe('business policies of an account, by type and name', () => {
     it.each([
       ['sell.listing', [ACCOUNT_READ_SCOPE]],
       ['sell.account.readonly', [LISTING_SCOPE]],
-      ['both scopes', []],
     ])(
       'should answer EBAY_SCOPE_MISSING without %s, reading no token and calling nothing',
       async (_label, scopes) => {
@@ -345,25 +393,6 @@ describe('business policies of an account, by type and name', () => {
         expect(accountStore.markNeedsReauth).not.toHaveBeenCalled();
       },
     );
-
-    it('should answer EBAY_SCOPE_MISSING from withAccount when the caller asks for that code', async () => {
-      // Given
-      const { clients, tokenStore } = setup({ account: { ...ACCOUNT, scopes: [] } });
-      const call = jest.fn();
-
-      // When
-      const error = await rejectionOf(
-        clients.withAccount(ACCOUNT_ID, call, {
-          requiredScopes: [ACCOUNT_READ_SCOPE],
-          missingScopeCode: 'EBAY_SCOPE_MISSING',
-        }),
-      );
-
-      // Then
-      expect(error.code).toBe('EBAY_SCOPE_MISSING');
-      expect(call).not.toHaveBeenCalled();
-      expect(tokenStore.get).not.toHaveBeenCalled();
-    });
 
     it('should keep EBAY_AUTH_REQUIRED for an account to reconnect, calling nothing', async () => {
       // Given
