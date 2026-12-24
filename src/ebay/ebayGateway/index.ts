@@ -33,7 +33,14 @@ import {
   type OrderQuery,
   type Shipment,
 } from '../ebayOrders';
-import { FULFILLMENT_SCOPE, INVENTORY_READ_SCOPE, INVENTORY_SCOPE } from '../scopes';
+import { type BusinessPolicies, fetchBusinessPolicies } from '../ebayPolicies';
+import {
+  ACCOUNT_READ_SCOPE,
+  FULFILLMENT_SCOPE,
+  INVENTORY_READ_SCOPE,
+  INVENTORY_SCOPE,
+  LISTING_SCOPE,
+} from '../scopes';
 
 export type {
   Feedback,
@@ -126,6 +133,11 @@ export interface EbayGateway {
     accountId: string,
     query: FeedbackQuery,
   ): Promise<{ items: Feedback[]; total: number }>;
+  /**
+   * Ids of the account's business policies, by type and exact name. BUSINESS_POLICY_NOT_FOUND
+   * (every missing one in `details.missing`); EBAY_SCOPE_MISSING without the scopes to list items.
+   */
+  findBusinessPolicies(accountId: string, names: BusinessPolicies): Promise<BusinessPolicies>;
 }
 
 export interface EbayGatewayDependencies {
@@ -301,6 +313,13 @@ export function createEbayGateway({ clients }: EbayGatewayDependencies): EbayGat
 
     async listFeedback(accountId, query) {
       return clients.withAccount(accountId, (client) => fetchFeedback(client, query));
+    },
+
+    async findBusinessPolicies(accountId, names) {
+      return clients.withAccount(accountId, (client) => fetchBusinessPolicies(client, names), {
+        requiredScopes: [LISTING_SCOPE, ACCOUNT_READ_SCOPE],
+        missingScopeCode: 'EBAY_SCOPE_MISSING',
+      });
     },
   };
 }

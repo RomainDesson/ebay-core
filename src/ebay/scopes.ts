@@ -7,6 +7,12 @@ export const INVENTORY_READ_SCOPE = 'https://api.ebay.com/oauth/api_scope/sell.i
 /** Listings changed through the Trading API (ReviseInventoryStatus, EndFixedPriceItem). */
 export const INVENTORY_SCOPE = 'https://api.ebay.com/oauth/api_scope/sell.inventory';
 
+/** Listings written through the replacements of the Trading API. */
+export const LISTING_SCOPE = 'https://api.ebay.com/oauth/api_scope/sell.listing';
+
+/** Seller business policies, read only (Account API). */
+export const ACCOUNT_READ_SCOPE = 'https://api.ebay.com/oauth/api_scope/sell.account.readonly';
+
 /**
  * The single list of OAuth scopes requested when connecting a seller account: listings
  * (sell.inventory), orders (sell.fulfillment) and the seller identity (commerce.identity, read by
@@ -33,6 +39,6 @@ export const EBAY_SCOPES: readonly string[] = Object.freeze([
   'https://api.ebay.com/oauth/api_scope/commerce.notification.subscription',
   'https://api.ebay.com/oauth/api_scope/commerce.feedback',
   // Replacements of the Trading listing writes (sell.listing), seller business policies (read only).
-  'https://api.ebay.com/oauth/api_scope/sell.listing',
-  'https://api.ebay.com/oauth/api_scope/sell.account.readonly',
+  LISTING_SCOPE,
+  ACCOUNT_READ_SCOPE,
 ]);

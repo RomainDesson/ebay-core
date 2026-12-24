@@ -11,7 +11,7 @@ Vue d'ensemble : [ARCHITECTURE.md](../../ARCHITECTURE.md) (refresh, verrou et OA
 - **`EbayOAuthClient`** ([ebayOAuth](ebayOAuth/index.ts)) : URL de consentement, échange du code, identité du vendeur au moment de la connexion.
 - **Traduction des erreurs** ([ebayErrors](ebayErrors/index.ts)) : `fromEbayError` (seule traduction eBay → `AppError`), `redactEbayError` (expurgeur de logs).
 - **Client GraphQL** ([ebayGraphql](ebayGraphql/index.ts)) : `callGraphql`, limité à la liste fermée de [operations.ts](ebayGraphql/operations.ts).
-- **Mapping** : [ebayListings](ebayListings/index.ts) (Trading API), [ebayOrders](ebayOrders/index.ts) (Sell Fulfillment) et [ebayFeedback](ebayFeedback/index.ts) (évaluations reçues, Trading `GetFeedback` et `GetOrders`).
+- **Mapping** : [ebayListings](ebayListings/index.ts) (Trading API), [ebayOrders](ebayOrders/index.ts) (Sell Fulfillment), [ebayFeedback](ebayFeedback/index.ts) (évaluations reçues, Trading `GetFeedback` et `GetOrders`) et [ebayPolicies](ebayPolicies/index.ts) (conditions de vente, Account API).
 
 ## Imports
 
@@ -42,7 +42,8 @@ Vérifié par `architecture.test.ts` : « should not import src/http, src/servic
 - **`createListing` (GraphQL) publie par défaut.** `assertAllowedRequest` contrôle le texte exact envoyé : forme JSON canonique, document de la liste fermée, `operationMode` strictement `VALIDATE`. Sinon `INTERNAL_ERROR`, sans requête ni contenu dans l'erreur. Ne pas contourner cette garde.
 - **`callGraphql` s'appelle toujours dans `withAccount(id, call, { write: true })`** : sans `write`, un 401 rejouerait la demande.
 - **GraphQL répond HTTP 200 avec `errors`** : `RATE_LIMITED` → `EBAY_RATE_LIMIT`, le reste → `EBAY_API_ERROR` avec le seul code eBay. `inspect` lit les données, même partielles, avant cette traduction.
-- **Un scope requis se déclare** : `{ requiredScopes: [...] }`. Scope absent → `EBAY_AUTH_REQUIRED` avant toute lecture de token et tout appel eBay, sans changer le statut du compte.
+- **Un scope requis se déclare** : `{ requiredScopes: [...] }`. Scope absent → `EBAY_AUTH_REQUIRED` avant toute lecture de token et tout appel eBay, sans changer le statut du compte. Avec `missingScopeCode: 'EBAY_SCOPE_MISSING'`, même contrôle mais ce code-là : l'appelant distingue un scope manquant d'un compte à reconnecter.
+- **Conditions de vente** : `findBusinessPolicies` retrouve les ids par type et nom exact (casse, espaces et accents compris) sur le marketplace du compte. Condition absente → `BUSINESS_POLICY_NOT_FOUND` avec toutes les absentes dans `details.missing`, jamais une autre à la place. Entrée sans id ou sans nom, ou liste plus courte que son `total` → `EBAY_API_ERROR`. Aucun nom de condition dans un log.
 - **Les fonctions de mapping laissent remonter l'erreur brute** : `withAccount` la traduit. Exception : une décision métier (code Trading 17 → `NOT_FOUND`, 404 sur une commande, ou 400 avec l'errorId 32100 que renvoie eBay production → `NOT_FOUND`).
 - **Trading répond HTTP 200 + `Ack: Failure`** pour beaucoup d'erreurs. Les décisions (token refusé, 17, 1047, `SystemError`, refus métier en 422) lisent la première entrée qui n'est pas un `Warning` (`tradingErrorCode`). Seul le quota (518, 218050) parcourt toutes les entrées, et il gagne sur le code 17.
 - **Appartenance** : Trading et Fulfillment nomment le vendeur par son pseudo, pas par `ebayUserId`. On compare (casse ignorée) au `username` relu en direct dans le même `withAccount`.
