@@ -96,7 +96,7 @@ Une écriture eBay (prix, quantité, fin d'annonce, numéro de suivi) suit toujo
 
 Tout se passe dans `withAccount` ([src/ebay/ebayClient/index.ts](src/ebay/ebayClient/index.ts)).
 
-1. **Chargement** : compte absent → `NOT_FOUND`. Statut autre que `CONNECTED` → `EBAY_AUTH_REQUIRED`. Scope requis absent → `EBAY_AUTH_REQUIRED`, avant toute lecture de token.
+1. **Chargement** : compte absent → `NOT_FOUND`. Statut autre que `CONNECTED` → `EBAY_AUTH_REQUIRED`. Scope requis absent → `EBAY_AUTH_REQUIRED` (ou `EBAY_SCOPE_MISSING` si l'appelant passe `missingScopeCode: 'EBAY_SCOPE_MISSING'`), avant toute lecture de token.
 2. **Lecture des tokens** à chaque appel, jamais au démarrage. Le client `ebay-api` est recréé à chaque fois (pas de cache). Token illisible (clé changée, ligne altérée) → compte `NEEDS_REAUTH` (seulement si la ligne `Token` n'a pas changé depuis la lecture) et `EBAY_AUTH_REQUIRED`, pour ce compte seulement.
 3. **Refresh préventif** : 5 min avant l'expiration de l'access token.
 4. **Verrou par compte** : une `Map<accountId, Promise>`. Les appels simultanés d'un même compte partagent un seul refresh. L'entrée est retirée à la fin. Sous le verrou, les tokens sont relus : si un autre refresh vient de finir, on les reprend sans appeler eBay.
