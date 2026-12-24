@@ -316,7 +316,7 @@ Pour reconnecter : `POST /accounts/:id/reauth`, puis même parcours que la conne
 
 ### Scopes
 
-La gateway demande à eBay une liste fixe de droits (scopes) : annonces (lecture et écriture), commandes, identité du vendeur et, depuis l'API 1.10.0, ceux des domaines à venir (statistiques, finances, messages, retours, réclamations, annulations, litiges de paiement, notifications, évaluations). Le client ne les voit jamais.
+La gateway demande à eBay une liste fixe de droits (scopes) : annonces (lecture et écriture), commandes, identité du vendeur et, depuis l'API 1.10.0, ceux des domaines à venir (statistiques, finances, messages, retours, réclamations, annulations, litiges de paiement, notifications, évaluations). S'y ajoutent la gestion des annonces par `sell.listing` et la lecture des conditions de vente du compte (`sell.account.readonly`), qu'aucune route n'exige encore. Le client ne les voit jamais.
 
 Si une version de la gateway ajoute un scope, les comptes existants ne l'ont pas : leur `reconnectRequired` passe à `true`. Les opérations qui l'exigent répondent `EBAY_AUTH_REQUIRED` (message : reconnecter avec `/reauth`), les autres continuent de marcher. `POST /accounts/:id/reauth` sur un tel compte donne l'`authUrl` et ne change rien d'autre (API 1.13.0) : le compte reste `CONNECTED` et sert ses appels pendant le parcours, et après un refus ou un abandon. Même vendeur exigé. Sur un compte qui a déjà tous ses scopes : `409 ACCOUNT_ALREADY_CONNECTED`.
 
