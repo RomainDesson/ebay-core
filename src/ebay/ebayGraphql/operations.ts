@@ -1,5 +1,5 @@
 /** Closed list of the GraphQL documents the gateway may send; values only go through variables. */
-export const GRAPHQL_OPERATIONS = {
+export const GRAPHQL_OPERATIONS = Object.freeze({
   ValidateListing: `mutation ValidateListing($input: CreateListingInput!) {
   createListing(input: $input) {
     __typename
@@ -33,4 +33,4 @@ fragment WarningFields on ListingWarning {
   additionalInformation { name value }
   ... on ListingValidationWarning { inputPath }
 }`,
-} as const;
+} as const);

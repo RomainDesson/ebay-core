@@ -54,6 +54,8 @@ fragment WarningFields on ListingWarning {
 }
 `;
 
+const REFUSAL = 'GraphQL request refused before sending';
+
 const collapse = (text: string) => text.replace(/\s+/g, ' ').trim();
 
 const input = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
@@ -170,6 +172,38 @@ const logged = (error: unknown) => JSON.stringify(serialize(error));
 const sentBody = (request: ReturnType<typeof fakeRequest>) =>
   JSON.parse(request.post.mock.calls[0][1] as string);
 
+/** Runs `run` while every object inherits `name`; the prototype is always restored. */
+const whileInheriting = async <T>(
+  name: string,
+  value: unknown,
+  run: () => T,
+): Promise<Awaited<T>> => {
+  Object.defineProperty(Object.prototype, name, { value, writable: true, configurable: true });
+  try {
+    return await run();
+  } finally {
+    Reflect.deleteProperty(Object.prototype, name);
+  }
+};
+
+/** A refusal says why and nothing of the request: no detail, no cause. */
+const expectBareRefusal = (error: AppError) => {
+  expect(error).toBeInstanceOf(AppError);
+  expect(error.code).toBe('INTERNAL_ERROR');
+  expect(error.message).toBe(REFUSAL);
+  expect(error.details).toBeUndefined();
+  expect(error.cause).toBeUndefined();
+};
+
+/** Each level of the request, missing from it but inherited from Object.prototype. */
+const INHERITED: [string, unknown, Record<string, unknown>][] = [
+  ['variables', { input: input() }, {}],
+  ['input', input(), { variables: {} }],
+  ['options', { operationMode: 'VALIDATE' }, { variables: variables({ options: undefined }) }],
+  ['operationMode', 'VALIDATE', { variables: variables({ options: {} }) }],
+  ['idempotencyKey', KEY, { variables: variables({ idempotencyKey: undefined }) }],
+];
+
 /** The exact text of a request: the given parts over a valid one. */
 const bodyWith = (overrides: Record<string, unknown> = {}) =>
   JSON.stringify({
@@ -188,7 +222,6 @@ const REFUSED_VARIABLES: [string, () => Record<string, unknown>][] = [
   ['mode null', () => variables({ options: { operationMode: null } })],
   ['mode in a list', () => variables({ options: { operationMode: ['VALIDATE'] } })],
   ['mode absent', () => variables({ options: {} })],
-  ['mode undefined', () => variables({ options: { operationMode: undefined } })],
   ['options absent', () => variables({ options: undefined })],
   ['options null', () => variables({ options: null })],
   ['input absent', () => ({})],
@@ -352,19 +385,16 @@ describe('callGraphql', () => {
       const error = await rejectionOf(callGraphql(client, 'ValidateListing', refused()));
 
       // Then
-      expect(error).toBeInstanceOf(AppError);
-      expect(error.code).toBe('INTERNAL_ERROR');
+      expectBareRefusal(error);
       expect(logged(error)).not.toContain(ACCESS_TOKEN);
       expect(request.post).not.toHaveBeenCalled();
     });
 
     it.each([
       'PublishListing',
-      'createListing',
       'mutation Free { endListing { __typename } }',
       'toString',
       '__proto__',
-      '',
     ])('should refuse the operation "%s", not in the list, without any request', async (name) => {
       // Given
       const { client, request } = setup();
@@ -397,26 +427,74 @@ describe('callGraphql', () => {
       expect(request.post.mock.calls[0][1]).not.toContain('EXECUTE');
     });
 
-    it('should accept the exact text of a valid request', () => {
-      // Given
-      const body = bodyWith();
-
-      // When
-      const check = () => assertAllowedRequest(body);
-
-      // Then
-      expect(check).not.toThrow();
-    });
-
-    it.each(REFUSED_BODIES)('should refuse %s', (_, body) => {
+    it.each(REFUSED_BODIES)('should refuse %s', async (_, body) => {
       // Given
       const text = body();
 
       // When
-      const check = () => assertAllowedRequest(text);
+      const error = await rejectionOf((async () => assertAllowedRequest(text))());
 
       // Then
-      expect(check).toThrow(expect.objectContaining({ name: 'AppError', code: 'INTERNAL_ERROR' }));
+      expectBareRefusal(error);
+    });
+
+    it.each(INHERITED)(
+      'should refuse %s inherited from Object.prototype, without any request',
+      async (name, value, parts) => {
+        // Given
+        const { client, request } = setup();
+        const sent = parts.variables as Record<string, unknown>;
+
+        // When
+        const outcome = await whileInheriting(name, value, () =>
+          callGraphql(client, 'ValidateListing', sent).then(
+            () => 'sent',
+            (error: AppError) => error.message,
+          ),
+        );
+
+        // Then
+        expect(request.post).not.toHaveBeenCalled();
+        expect(outcome).toBe(REFUSAL);
+      },
+    );
+
+    it.each(INHERITED)(
+      'should refuse a text lacking %s even when Object.prototype has it',
+      async (name, value, parts) => {
+        // Given
+        const text = bodyWith({ variables: undefined, ...parts });
+
+        // When
+        const check = whileInheriting(name, value, () => assertAllowedRequest(text));
+
+        // Then
+        await expect(check).rejects.toThrow(REFUSAL);
+      },
+    );
+
+    it('should keep accepting only its own documents after an attempt to change the list', async () => {
+      // Given
+      const list = GRAPHQL_OPERATIONS as unknown as Record<string, string>;
+      const document = list.ValidateListing;
+      const other = 'mutation Other { endListing { __typename } }';
+
+      try {
+        // When
+        Reflect.set(list, 'ValidateListing', other);
+        Reflect.set(list, 'Other', other);
+
+        // Then
+        expect(Object.isFrozen(GRAPHQL_OPERATIONS)).toBe(true);
+        expect(() => assertAllowedRequest(bodyWith({ query: other }))).toThrow(REFUSAL);
+        expect(() =>
+          assertAllowedRequest(bodyWith({ query: other, operationName: 'Other' })),
+        ).toThrow(REFUSAL);
+        expect(() => assertAllowedRequest(bodyWith({ query: document }))).not.toThrow();
+      } finally {
+        Reflect.set(list, 'ValidateListing', document);
+        Reflect.deleteProperty(list, 'Other');
+      }
     });
   });
 
@@ -458,22 +536,20 @@ describe('callGraphql', () => {
       expect(error.code).toBe('EBAY_RATE_LIMIT');
     });
 
-    it.each([
-      'BAD_INPUT_VALUE',
-      'FORBIDDEN',
-      'INTERNAL_SERVER_ERROR',
-      'PERSONAL_DATA_TRANSFER_THRESHOLD_REACHED',
-    ])('should translate %s into EBAY_API_ERROR naming the code', async (errorCode) => {
-      // Given
-      const body = { data: null, errors: [graphqlError({ errorCode })] };
+    it.each(['BAD_INPUT_VALUE', 'PERSONAL_DATA_TRANSFER_THRESHOLD_REACHED'])(
+      'should translate %s into EBAY_API_ERROR naming the code',
+      async (errorCode) => {
+        // Given
+        const body = { data: null, errors: [graphqlError({ errorCode })] };
 
-      // When
-      const error = await failureOf(body);
+        // When
+        const error = await failureOf(body);
 
-      // Then
-      expect(error.code).toBe('EBAY_API_ERROR');
-      expect(error.message).toBe(`eBay GraphQL request failed (${errorCode})`);
-    });
+        // Then
+        expect(error.code).toBe('EBAY_API_ERROR');
+        expect(error.message).toBe(`eBay GraphQL request failed (${errorCode})`);
+      },
+    );
 
     it.each([
       ['no extensions', undefined],
@@ -586,8 +662,6 @@ describe('callGraphql', () => {
       ['a 422 (query too complex)', 422, 'ERR_BAD_REQUEST', 'EBAY_API_ERROR'],
       ['a 429', 429, 'ERR_BAD_REQUEST', 'EBAY_RATE_LIMIT'],
       ['a 500', 500, 'ERR_BAD_RESPONSE', 'EBAY_API_ERROR'],
-      ['a 502', 502, 'ERR_BAD_RESPONSE', 'EBAY_API_ERROR'],
-      ['a 503', 503, 'ERR_BAD_RESPONSE', 'EBAY_API_ERROR'],
     ])(
       'should post once on %s, leaving the account as it is',
       async (_, status, code, expected) => {

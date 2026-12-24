@@ -13,14 +13,6 @@ const REQUEST_KEYS = JSON.stringify(['query', 'operationName', 'variables']);
 const IDEMPOTENCY_KEY = /^[0-9A-F]{32}$/;
 const ERROR_CODE = /^[A-Z_]{1,64}$/;
 
-type GraphqlRequest = {
-  query?: unknown;
-  operationName?: unknown;
-  variables?: {
-    input?: { idempotencyKey?: unknown; options?: { operationMode?: unknown } | null } | null;
-  } | null;
-};
-
 type GraphqlAnswer = { data?: unknown; errors?: unknown };
 
 type GraphqlError = { extensions?: { errorCode?: unknown } | null } | null;
@@ -28,19 +20,23 @@ type GraphqlError = { extensions?: { errorCode?: unknown } | null } | null;
 const matches = (pattern: RegExp, value: unknown): value is string =>
   typeof value === 'string' && pattern.test(value);
 
+/** Own property only: an inherited one is not in the text sent. */
+const own = (value: unknown, key: string): unknown =>
+  Object.hasOwn(Object(value), key) ? (value as Record<string, unknown>)[key] : undefined;
+
 const isAllowed = (body: string): boolean => {
   const parsed: unknown = JSON.parse(body);
   // Only the canonical text: a field written twice could be read differently by eBay.
   if (JSON.stringify(parsed) !== body) return false;
-  const request = Object(parsed) as GraphqlRequest;
-  const input = request.variables?.input;
+  const input = own(own(parsed, 'variables'), 'input');
   return (
-    JSON.stringify(Object.keys(request)) === REQUEST_KEYS &&
+    JSON.stringify(Object.keys(Object(parsed))) === REQUEST_KEYS &&
     Object.entries(GRAPHQL_OPERATIONS).some(
-      ([name, document]) => request.operationName === name && request.query === document,
+      ([name, document]) =>
+        own(parsed, 'operationName') === name && own(parsed, 'query') === document,
     ) &&
-    input?.options?.operationMode === 'VALIDATE' &&
-    matches(IDEMPOTENCY_KEY, input.idempotencyKey)
+    own(own(input, 'options'), 'operationMode') === 'VALIDATE' &&
+    matches(IDEMPOTENCY_KEY, own(input, 'idempotencyKey'))
   );
 };
 

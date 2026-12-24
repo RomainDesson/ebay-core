@@ -193,25 +193,51 @@ const FORBIDDEN_LISTING_WRITES = [
   'AddSecondChanceItem',
   'RelistItem',
   'RelistFixedPriceItem',
+  'AddItemFromSellingManagerTemplate',
+  'AddTransactionConfirmationItem',
   'publishOffer',
   'bulkPublishOffer',
   'publishOfferByInventoryItemGroup',
 ];
 
-const forbiddenListingWritesIn = (source: string): string[] =>
-  FORBIDDEN_LISTING_WRITES.filter((word) => new RegExp(`\\b${word}\\b`).test(source));
+/** The Feed API uploads listings in bulk: `client.sell.feed` or its REST path. */
+const FEED_API = /\bsell\s*(\??\.|\/)\s*feed\b/;
+
+const forbiddenListingWritesIn = (source: string): string[] => [
+  ...FORBIDDEN_LISTING_WRITES.filter((word) => new RegExp(`\\b${word}\\b`).test(source)),
+  ...(FEED_API.test(source) ? ['sell.feed'] : []),
+];
 
 const GRAPHQL_DIR = path.join(EBAY_DIR, 'ebayGraphql');
-const GRAPHQL_MUTATION = /\bmutation(\s+[A-Za-z_]\w*)?\s*[({]/;
+const GRAPHQL_MUTATION = /\bmutation(\s+[A-Za-z_]\w*)?\s*[({@]/;
 const GRAPHQL_HOST = /graphqlapi/;
 
 const hasGraphqlOutsideClient = (source: string, file: string): boolean =>
   !isInside(file, GRAPHQL_DIR) && (GRAPHQL_MUTATION.test(source) || GRAPHQL_HOST.test(source));
 
+const GRAPHQL_CLIENT = path.join(GRAPHQL_DIR, 'index.ts');
+const GRAPHQL_OPERATIONS_MODULE = path.join(GRAPHQL_DIR, 'operations');
+
+/**
+ * Uses of ebay-api's raw HTTP layer (`client.req`), which sends anything anywhere. `meta.req` is
+ * the request an ebay-api error keeps, not the client.
+ */
+const rawRequestsIn = (source: string): string[] =>
+  source.match(
+    /(?<!\bmeta\??)\.req\b(\??\.\w+\()?|\[\s*['"]req['"]\s*\]|\{[^{}]*\breq\b[^{}]*\}\s*=\s*\w*[cC]lient\b/g,
+  ) ?? [];
+
+const importsOperations = (specifier: string, file: string): boolean =>
+  file !== GRAPHQL_CLIENT &&
+  resolveRelative(file, specifier)?.replace(/\.[jt]s$/, '') === GRAPHQL_OPERATIONS_MODULE;
+
+const hasGraphqlAddressOutsideClient = (source: string, file: string): boolean =>
+  file !== GRAPHQL_CLIENT && /\/graphql\b/i.test(source);
+
 /** Root fields of every GraphQL mutation of a source; a root fragment spread is given as "...". */
 const rootMutationFields = (source: string): string[] => {
   const fields: string[] = [];
-  const header = /\bmutation\b(\s+[A-Za-z_]\w*)?\s*(\([^)]*\))?\s*\{/g;
+  const header = /\bmutation\b(\s+[A-Za-z_]\w*)?\s*(\([^)]*\))?(\s*@\w+(\s*\([^)]*\))?)*\s*\{/g;
   for (const match of source.matchAll(header)) {
     let braces = 1;
     let parentheses = 0;
@@ -430,6 +456,28 @@ describe('architecture', () => {
     expect(offenders).toEqual([]);
   });
 
+  it('should use the raw HTTP layer of ebay-api once, in the GraphQL client only', () => {
+    const offenders = sourceFilesIn('ebay')
+      .filter((file) => file !== GRAPHQL_CLIENT)
+      .filter((file) => rawRequestsIn(readFileSync(file, 'utf8')).length > 0)
+      .map((file) => path.relative(SRC_DIR, file));
+
+    expect(offenders).toEqual([]);
+    expect(rawRequestsIn(readFileSync(GRAPHQL_CLIENT, 'utf8'))).toEqual(['.req.post(']);
+  });
+
+  it('should import the GraphQL operations from the GraphQL client only', () => {
+    expect(forbiddenImports(listSourceFiles(SRC_DIR), importsOperations)).toEqual([]);
+  });
+
+  it('should write no GraphQL address outside the GraphQL client', () => {
+    const offenders = listSourceFiles(SRC_DIR)
+      .filter((file) => hasGraphqlAddressOutsideClient(readFileSync(file, 'utf8'), file))
+      .map((file) => path.relative(SRC_DIR, file));
+
+    expect(offenders).toEqual([]);
+  });
+
   it('should have createListing as the only root mutation field of the GraphQL operations', () => {
     const operations = path.join(GRAPHQL_DIR, 'operations.ts');
     expect(listSourceFiles(SRC_DIR)).toContain(operations);
@@ -637,11 +685,51 @@ describe('architecture', () => {
       );
     });
 
+    it('should detect the other Trading calls that create or relist, and the Feed API', () => {
+      for (const call of ['AddItemFromSellingManagerTemplate', 'AddTransactionConfirmationItem']) {
+        expect(forbiddenListingWritesIn(`client.trading.${call}({})`)).toEqual([call]);
+      }
+      expect(forbiddenListingWritesIn('client.sell.feed.createTask()')).toEqual(['sell.feed']);
+      expect(forbiddenListingWritesIn("post('/sell/feed/v1/task')")).toEqual(['sell.feed']);
+      expect(forbiddenListingWritesIn('client.sell.fulfillment; sell.feedback')).toEqual([]);
+    });
+
+    it('should detect a use of the raw HTTP layer of ebay-api', () => {
+      expect(rawRequestsIn('client.req.post(url, body)')).toEqual(['.req.post(']);
+      expect(rawRequestsIn('api?.req?.instance')).toEqual(['.req']);
+      expect(rawRequestsIn("client['req']")).toEqual(["['req']"]);
+      expect(rawRequestsIn('const { req } = client;')).toHaveLength(1);
+      expect(rawRequestsIn('meta.req?.url; meta?.req; request.post(); client.required')).toEqual(
+        [],
+      );
+    });
+
+    it('should detect the GraphQL operations imported from another file', () => {
+      const other = fileIn('ebay', 'ebayListings');
+
+      expect(importsOperations('../ebayGraphql/operations', other)).toBe(true);
+      expect(importsOperations('@/ebay/ebayGraphql/operations.ts', other)).toBe(true);
+      expect(importsOperations('./operations', fileIn('ebay', 'ebayGraphql'))).toBe(true);
+      expect(importsOperations('./operations', GRAPHQL_CLIENT)).toBe(false);
+      expect(importsOperations('../ebayGraphql', other)).toBe(false);
+    });
+
+    it('should detect a GraphQL address outside the GraphQL client', () => {
+      const other = fileIn('ebay', 'ebayGraphql');
+
+      expect(hasGraphqlAddressOutsideClient('https://api.ebay.com/graphql', other)).toBe(true);
+      expect(hasGraphqlAddressOutsideClient("base + '/graphql'", other)).toBe(true);
+      expect(hasGraphqlAddressOutsideClient("from '../ebayGraphql'", other)).toBe(false);
+      expect(hasGraphqlAddressOutsideClient('/graphql', GRAPHQL_CLIENT)).toBe(false);
+    });
+
     it('should detect GraphQL outside src/ebay/ebayGraphql', () => {
       const outside = fileIn('ebay', 'ebayListings');
 
       expect(hasGraphqlOutsideClient('mutation End($id: ID!) { a }', outside)).toBe(true);
       expect(hasGraphqlOutsideClient('mutation { a }', outside)).toBe(true);
+      expect(hasGraphqlOutsideClient('mutation @cached { a }', outside)).toBe(true);
+      expect(hasGraphqlOutsideClient('mutation End @cached { a }', outside)).toBe(true);
       expect(hasGraphqlOutsideClient('https://graphqlapi.ebay.com', outside)).toBe(true);
       expect(hasGraphqlOutsideClient('// no mutation of the status', outside)).toBe(false);
       expect(hasGraphqlOutsideClient('mutation End($id: ID!)', fileIn('ebay', 'ebayGraphql'))).toBe(
@@ -658,6 +746,9 @@ describe('architecture', () => {
       expect(
         rootMutationFields('mutation B { createListing { a } x: endListing { b } updateListing }'),
       ).toEqual(['createListing', 'endListing', 'updateListing']);
+      expect(rootMutationFields('mutation D($i: I!) @a(x: $i) @b { endListing { a } }')).toEqual([
+        'endListing',
+      ]);
       expect(rootMutationFields('mutation { ...Writes } mutation C { publish }')).toEqual([
         '...',
         'Writes',
