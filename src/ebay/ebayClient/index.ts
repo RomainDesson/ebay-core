@@ -25,6 +25,8 @@ export interface EbayClientDependencies {
 export interface ForAccountOptions {
   /** Scopes the call needs: missing ones → EBAY_AUTH_REQUIRED, before any token is read. */
   requiredScopes?: string[];
+  /** Code for a missing scope, to tell it from an account to reconnect; EBAY_AUTH_REQUIRED by default. */
+  missingScopeCode?: 'EBAY_SCOPE_MISSING';
   /** The call writes to eBay: never replayed (a 401 forces a refresh, then EBAY_AUTH_EXPIRED). */
   write?: boolean;
 }
@@ -35,8 +37,8 @@ export interface EbayClientFactory {
    * Runs `call` with an ebay-api client for the account, with a valid access token: tokens are
    * read from the TokenStore on every call (no client cache) and refreshed first when about to
    * expire. Rejects with NOT_FOUND (unknown account) or EBAY_AUTH_REQUIRED (account to
-   * re-authorize, or lacking a required scope: its status is left unchanged), without calling
-   * `call`. When eBay answers 401 on an access token not yet
+   * re-authorize, or lacking a required scope, unless `missingScopeCode` is given: its status is
+   * left unchanged), without calling `call`. When eBay answers 401 on an access token not yet
    * expired, forces one refresh (same per-account lock) and replays `call` once; a second 401
    * gives EBAY_AUTH_EXPIRED. Errors are translated like `fromEbayError`.
    */
@@ -165,7 +167,10 @@ export function createEbayClientFactory({
     return pending;
   };
 
-  const load = async (accountId: string, { requiredScopes = [] }: ForAccountOptions = {}) => {
+  const load = async (
+    accountId: string,
+    { requiredScopes = [], missingScopeCode }: ForAccountOptions = {},
+  ) => {
     // The services validate the id first (parseAccountId), once per request.
     const account = await accountStore.get(accountId);
     if (!account) throw notFound();
@@ -173,7 +178,7 @@ export function createEbayClientFactory({
     // Before any token read or eBay call; the status is left unchanged (listings keep working).
     if (!requiredScopes.every((scope) => account.scopes.includes(scope))) {
       throw new AppError(
-        'EBAY_AUTH_REQUIRED',
+        missingScopeCode ?? 'EBAY_AUTH_REQUIRED',
         `The account lacks an eBay scope: reconnect it with POST /accounts/${accountId}/reauth`,
       );
     }
