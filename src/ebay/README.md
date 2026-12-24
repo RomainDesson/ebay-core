@@ -24,15 +24,16 @@ Vérifié par `architecture.test.ts` : « should not import src/http, src/servic
 
 ## Fichiers clés
 
-| Fichier                                        | Rôle                                                                             |
-| ---------------------------------------------- | -------------------------------------------------------------------------------- |
-| [ebayClient/index.ts](ebayClient/index.ts)     | `withAccount`, refresh, verrou par compte, rejeu après 401                       |
-| [ebayGateway/index.ts](ebayGateway/index.ts)   | Opérations par compte, lecture avant écriture, relecture après                   |
-| [ebayErrors/index.ts](ebayErrors/index.ts)     | `fromEbayError`, `isInvalidGrant`, codes Trading, `redactEbayError`              |
-| [ebayApi.ts](ebayApi.ts)                       | Création du client `ebay-api`, `required`, `decimalAmount`, `parseTokenResponse` |
-| [scopes.ts](scopes.ts)                         | `EBAY_SCOPES`, liste unique des scopes demandés                                  |
-| [tradingSites/index.ts](tradingSites/index.ts) | Site Trading et domaine par marketplace (`EBAY_FR` seulement), URL d'annonce     |
-| [index.ts](index.ts)                           | Ce qui sort de la couche                                                         |
+| Fichier                                                  | Rôle                                                                             |
+| -------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| [ebayClient/index.ts](ebayClient/index.ts)               | `withAccount`, refresh, verrou par compte, rejeu après 401                       |
+| [ebayGateway/index.ts](ebayGateway/index.ts)             | Opérations par compte, lecture avant écriture, relecture après                   |
+| [ebayErrors/index.ts](ebayErrors/index.ts)               | `fromEbayError`, `isInvalidGrant`, codes Trading, `redactEbayError`              |
+| [ebayApi.ts](ebayApi.ts)                                 | Création du client `ebay-api`, `required`, `decimalAmount`, `parseTokenResponse` |
+| [listingValidation/index.ts](listingValidation/index.ts) | Demande de validation (`CreateListingInput`) construite depuis une annonce lue   |
+| [scopes.ts](scopes.ts)                                   | `EBAY_SCOPES`, liste unique des scopes demandés                                  |
+| [tradingSites/index.ts](tradingSites/index.ts)           | Site Trading et domaine par marketplace (`EBAY_FR` seulement), URL d'annonce     |
+| [index.ts](index.ts)                                     | Ce qui sort de la couche                                                         |
 
 ## Pièges
 
@@ -43,6 +44,8 @@ Vérifié par `architecture.test.ts` : « should not import src/http, src/servic
 - **Trading répond HTTP 200 + `Ack: Failure`** pour beaucoup d'erreurs. Les décisions (token refusé, 17, 1047, `SystemError`, refus métier en 422) lisent la première entrée qui n'est pas un `Warning` (`tradingErrorCode`). Seul le quota (518, 218050) parcourt toutes les entrées, et il gagne sur le code 17.
 - **Appartenance** : Trading et Fulfillment nomment le vendeur par son pseudo, pas par `ebayUserId`. On compare (casse ignorée) au `username` relu en direct dans le même `withAccount`.
 - **Données eBay validées à la lecture** : champ obligatoire absent → `EBAY_API_ERROR` (helper `required`). Montants par manipulation de chaîne (`decimalAmount`), jamais de flottant.
+- **Lecture interne `fetchListingSource`** ([listingSource.ts](ebayListings/listingSource.ts)) : même `GetItem` que le détail, plus l'EAN, le contact du fabricant, la personne responsable dans l'UE et les compatibilités à valeurs séparées. Jamais exposée par une route.
+- **Demande de validation** ([listingValidation](listingValidation/index.ts)) : mode `VALIDATE` constant, sans paramètre pour le changer ; clé d'idempotence neuve à chaque appel. Donnée absente : non envoyée. Donnée de sécurité du produit incomplète : non envoyée et citée dans `omitted`. Valeur au-delà d'une limite d'eBay : envoyée telle quelle, eBay la refuse.
 - **Rien ne sort brut** : types eBay et messages d'eBay restent ici. `EBAY_REQUEST_REJECTED` ne porte que le code numérique, jamais le message d'eBay.
 - **Les logs `ebay-api`** (`DEBUG=ebay:*`) contiennent le détail des requêtes : refusés en production par `config/`.
 - **`autoRefreshToken: false`** : la lib ne rafraîchit jamais seule, tout passe par le verrou.

@@ -1350,6 +1350,42 @@ describe('GET /accounts/:id/listings/:itemId', () => {
       expect(res.body).not.toHaveProperty('compatibilities');
     });
 
+    it('should answer as before when eBay sends the fields read internally only', async () => {
+      // Given
+      const page = new ListingsPage();
+      const internal =
+        '<Email>contact@example.com</Email><ContactURL>https://example.com</ContactURL><StateOrProvince>Région</StateOrProvince>';
+      const fields = FULL.replace(
+        '</Manufacturer>',
+        `${internal}</Manufacturer><ResponsiblePersons><ResponsiblePerson><CompanyName>Responsable</CompanyName></ResponsiblePerson></ResponsiblePersons>`,
+      );
+      const compatibility =
+        '<ItemCompatibilityList><Compatibility><NameValueList><Name>Year</Name><Value>2010</Value><Value>2011</Value></NameValueList></Compatibility></ItemCompatibilityList>';
+      const ean = '<ProductListingDetails><EAN>0000000000000</EAN></ProductListingDetails>';
+      page.ebayAnswersItem(detailedItem(`${fields}${compatibility}${ean}`));
+
+      // When
+      const res = await getDetails(page, '?include=compatibilities,details');
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.compatibilities).toEqual([
+        { attributes: { Year: '2010, 2011' }, notes: null },
+      ]);
+      expect(Object.keys(res.body.details.manufacturer)).toEqual([
+        'companyName',
+        'street1',
+        'street2',
+        'city',
+        'postalCode',
+        'country',
+        'phone',
+      ]);
+      expect(JSON.stringify(res.body)).not.toMatch(
+        /contact@example|example\.com|Région|Responsable|0000000000000/,
+      );
+    });
+
     it('should answer null or [] for every optional field eBay does not send', async () => {
       // Given
       const page = new ListingsPage();
