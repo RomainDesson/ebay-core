@@ -57,7 +57,7 @@ describe('EBAY_SCOPES', () => {
 });
 
 describe('EBAY_SCOPES list', () => {
-  it('should be exactly the 5 former scopes followed by the 9 new ones', () => {
+  it('should be exactly the 14 former scopes followed by sell.listing and sell.account.readonly', () => {
     // Given
     const base = 'https://api.ebay.com/oauth/api_scope';
 
@@ -80,6 +80,8 @@ describe('EBAY_SCOPES list', () => {
       `${base}/sell.payment.dispute`,
       `${base}/commerce.notification.subscription`,
       `${base}/commerce.feedback`,
+      `${base}/sell.listing`,
+      `${base}/sell.account.readonly`,
     ]);
   });
 });
