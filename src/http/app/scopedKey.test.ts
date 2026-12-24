@@ -18,6 +18,9 @@ const CONNECT_KEY = 'test-scoped-connect-key-0123456789ab';
 const LISTINGS_KEY = 'test-scoped-listings-key-0123456789a';
 const BOTH_KEY = 'test-scoped-both-key-0123456789abcde';
 const READ_LISTINGS_KEY = 'test-scoped-read-listings-key-012345';
+const VALIDATE_KEY = 'test-scoped-validate-key-0123456789a';
+const VALIDATE_ROUTE = 'POST /accounts/:id/listings/validate';
+const VALIDATE_PATH = '/accounts/acc-1/listings/validate';
 
 const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
 
@@ -39,6 +42,7 @@ const SCOPED: ScopedApiKey[] = [
     sha256: sha256(READ_LISTINGS_KEY),
     scopes: ['read', 'listings:write'],
   },
+  { name: 'validator', sha256: sha256(VALIDATE_KEY), scopes: ['listings:validate'] },
 ];
 
 const HTTP: AppConfig['http'] = {
@@ -67,6 +71,7 @@ const makeListingService = (): jest.Mocked<ListingServicePort> => ({
   updateListing: jest.fn(),
   updateVariation: jest.fn(),
   endListing: jest.fn(),
+  validateListing: jest.fn(),
 });
 
 const makeOrderService = (): jest.Mocked<OrderServicePort> => ({
@@ -162,7 +167,11 @@ const casesOf = (scope: string) =>
 const connectCases = casesOf('accounts:connect');
 const listingsCases = casesOf('listings:write');
 const scopedWriteCases = [...connectCases, ...listingsCases];
-const otherWriteCases = writeCases.filter(([name]) => !scopedWriteCases.some(([n]) => n === name));
+const validateCases = writeCases.filter(([name]) => name === VALIDATE_ROUTE);
+const otherWriteCases = writeCases.filter(
+  ([name]) => name !== VALIDATE_ROUTE && !scopedWriteCases.some(([n]) => n === name),
+);
+const notValidateCases = writeCases.filter(([name]) => name !== VALIDATE_ROUTE);
 const notConnectCases = writeCases.filter(([name]) => !connectCases.some(([n]) => n === name));
 const notListingsCases = writeCases.filter(([name]) => !listingsCases.some(([n]) => n === name));
 
@@ -191,6 +200,14 @@ describe('scoped API keys at the app level', () => {
           path: '/accounts/:id/listings/:itemId/variations/:sku',
         },
       ]);
+    });
+
+    it('should declare only the validation route for listings:validate', () => {
+      // Given / When
+      const routes = SCOPE_ROUTES['listings:validate'];
+
+      // Then
+      expect(routes).toEqual([{ method: 'POST', path: '/accounts/:id/listings/validate' }]);
     });
 
     it('should only declare routes that exist in the app', () => {
@@ -269,7 +286,8 @@ describe('scoped API keys at the app level', () => {
       // When / Then
       expect(connectCases).toHaveLength(SCOPE_ROUTES['accounts:connect'].length);
       expect(listingsCases).toHaveLength(SCOPE_ROUTES['listings:write'].length);
-      expect(scopedWriteCases).toHaveLength(declared);
+      expect(validateCases).toHaveLength(SCOPE_ROUTES['listings:validate'].length);
+      expect(scopedWriteCases.length + validateCases.length).toBe(declared);
       expect(otherWriteCases).not.toHaveLength(0);
     });
 
@@ -421,6 +439,80 @@ describe('scoped API keys at the app level', () => {
         expect([401, 403]).not.toContain(status);
       }
     });
+  });
+
+  describe('key with listings:validate only', () => {
+    it('should reach the validation route', async () => {
+      // Given
+      const page = new ScopedKeyPage();
+
+      // When
+      const res = await request(page.app)
+        .post(VALIDATE_PATH)
+        .set('Authorization', `Bearer ${VALIDATE_KEY}`)
+        .send({});
+
+      // Then
+      expect(res.status).not.toBe(401);
+      expect(res.status).not.toBe(403);
+      expect(page.listingService.validateListing).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(notValidateCases)(
+      '%s: should answer 403 API_KEY_SCOPE_MISSING with the scope that opens it, or null',
+      async (_name, route) => {
+        // Given
+        const page = new ScopedKeyPage();
+
+        // When
+        const res = await page.call(route, VALIDATE_KEY);
+
+        // Then
+        expect(res.status).toBe(403);
+        expect(res.body.error.code).toBe('API_KEY_SCOPE_MISSING');
+        expect(res.body.error.details).toEqual({ requiredScope: page.scopeOf(route) });
+        expect(page.serviceCalls()).toEqual([]);
+      },
+    );
+
+    it.each(readCases)(
+      '%s: should answer 403 API_KEY_SCOPE_MISSING with requiredScope read',
+      async (_name, route) => {
+        // Given
+        const page = new ScopedKeyPage();
+
+        // When
+        const res = await page.call(route, VALIDATE_KEY);
+
+        // Then
+        expect(res.status).toBe(403);
+        expect(res.body.error.details).toEqual({ requiredScope: 'read' });
+        expect(page.serviceCalls()).toEqual([]);
+      },
+    );
+
+    it.each([
+      ['read', READ_KEY],
+      ['accounts:connect', CONNECT_KEY],
+      ['listings:write', LISTINGS_KEY],
+    ])(
+      'should keep the validation route closed to a key with %s, naming listings:validate',
+      async (_scope, key) => {
+        // Given
+        const page = new ScopedKeyPage();
+
+        // When
+        const res = await request(page.app)
+          .post(VALIDATE_PATH)
+          .set('Authorization', `Bearer ${key}`)
+          .send({});
+
+        // Then
+        expect(res.status).toBe(403);
+        expect(res.body.error.details).toEqual({ requiredScope: 'listings:validate' });
+        expect(page.serviceCalls()).toEqual([]);
+      },
+    );
   });
 
   describe('main key', () => {

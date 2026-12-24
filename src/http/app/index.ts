@@ -53,6 +53,7 @@ export const SCOPE_ROUTES: ScopeRoutes = {
     { method: 'PATCH', path: '/accounts/:id/listings/:itemId' },
     { method: 'PATCH', path: '/accounts/:id/listings/:itemId/variations/:sku' },
   ],
+  'listings:validate': [{ method: 'POST', path: '/accounts/:id/listings/validate' }],
 };
 
 const JSON_BODY_LIMIT = '100kb';

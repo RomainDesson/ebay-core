@@ -25,16 +25,17 @@ Vérifié par `architecture.test.ts` : « should not import src/http, src/servic
 
 ## Fichiers clés
 
-| Fichier                                                  | Rôle                                                                             |
-| -------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| [ebayClient/index.ts](ebayClient/index.ts)               | `withAccount`, refresh, verrou par compte, rejeu après 401                       |
-| [ebayGateway/index.ts](ebayGateway/index.ts)             | Opérations par compte, lecture avant écriture, relecture après                   |
-| [ebayErrors/index.ts](ebayErrors/index.ts)               | `fromEbayError`, `isInvalidGrant`, codes Trading, `redactEbayError`              |
-| [ebayApi.ts](ebayApi.ts)                                 | Création du client `ebay-api`, `required`, `decimalAmount`, `parseTokenResponse` |
-| [listingValidation/index.ts](listingValidation/index.ts) | Demande de validation (`CreateListingInput`) construite depuis une annonce lue   |
-| [scopes.ts](scopes.ts)                                   | `EBAY_SCOPES`, liste unique des scopes demandés                                  |
-| [tradingSites/index.ts](tradingSites/index.ts)           | Site Trading et domaine par marketplace (`EBAY_FR` seulement), URL d'annonce     |
-| [index.ts](index.ts)                                     | Ce qui sort de la couche                                                         |
+| Fichier                                                                    | Rôle                                                                             |
+| -------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| [ebayClient/index.ts](ebayClient/index.ts)                                 | `withAccount`, refresh, verrou par compte, rejeu après 401                       |
+| [ebayGateway/index.ts](ebayGateway/index.ts)                               | Opérations par compte, lecture avant écriture, relecture après                   |
+| [ebayErrors/index.ts](ebayErrors/index.ts)                                 | `fromEbayError`, `isInvalidGrant`, codes Trading, `redactEbayError`              |
+| [ebayApi.ts](ebayApi.ts)                                                   | Création du client `ebay-api`, `required`, `decimalAmount`, `parseTokenResponse` |
+| [listingValidation/index.ts](listingValidation/index.ts)                   | Demande de validation (`CreateListingInput`) construite depuis une annonce lue   |
+| [listingValidation/sendValidation.ts](listingValidation/sendValidation.ts) | Envoi de cette demande (`callGraphql`) et lecture du verdict d'eBay              |
+| [scopes.ts](scopes.ts)                                                     | `EBAY_SCOPES`, liste unique des scopes demandés                                  |
+| [tradingSites/index.ts](tradingSites/index.ts)                             | Site Trading et domaine par marketplace (`EBAY_FR` seulement), URL d'annonce     |
+| [index.ts](index.ts)                                                       | Ce qui sort de la couche                                                         |
 
 ## Pièges
 
@@ -44,13 +45,15 @@ Vérifié par `architecture.test.ts` : « should not import src/http, src/servic
 - **`callGraphql` s'appelle toujours dans `withAccount(id, call, { write: true })`** : sans `write`, un 401 rejouerait la demande.
 - **GraphQL répond HTTP 200 avec `errors`** : `RATE_LIMITED` → `EBAY_RATE_LIMIT`, le reste → `EBAY_API_ERROR` avec le seul code eBay. `inspect` lit les données, même partielles, avant cette traduction.
 - **Un scope requis se déclare** : `{ requiredScopes: [...] }`. Scope absent → `EBAY_AUTH_REQUIRED` avant toute lecture de token et tout appel eBay, sans changer le statut du compte. Avec `missingScopeCode: 'EBAY_SCOPE_MISSING'`, même contrôle mais ce code-là : l'appelant distingue un scope manquant d'un compte à reconnecter.
-- **Conditions de vente** : `findBusinessPolicies` retrouve les ids par type et nom exact (casse, espaces et accents compris) sur le marketplace du compte. Condition absente → `BUSINESS_POLICY_NOT_FOUND` avec toutes les absentes dans `details.missing`, jamais une autre à la place. Entrée sans id ou sans nom, ou liste plus courte que son `total` → `EBAY_API_ERROR`. Aucun nom de condition dans un log.
+- **Conditions de vente** : `fetchBusinessPolicies`, appelée par `validateListing` seulement, retrouve les ids par type et nom exact (casse, espaces et accents compris) sur le marketplace du compte. Condition absente → `BUSINESS_POLICY_NOT_FOUND` avec toutes les absentes dans `details.missing`, jamais une autre à la place. Entrée sans id ou sans nom, ou liste plus courte que son `total` → `EBAY_API_ERROR`. Aucun nom de condition dans un log.
 - **Les fonctions de mapping laissent remonter l'erreur brute** : `withAccount` la traduit. Exception : une décision métier (code Trading 17 → `NOT_FOUND`, 404 sur une commande, ou 400 avec l'errorId 32100 que renvoie eBay production → `NOT_FOUND`).
 - **Trading répond HTTP 200 + `Ack: Failure`** pour beaucoup d'erreurs. Les décisions (token refusé, 17, 1047, `SystemError`, refus métier en 422) lisent la première entrée qui n'est pas un `Warning` (`tradingErrorCode`). Seul le quota (518, 218050) parcourt toutes les entrées, et il gagne sur le code 17.
 - **Appartenance** : Trading et Fulfillment nomment le vendeur par son pseudo, pas par `ebayUserId`. On compare (casse ignorée) au `username` relu en direct dans le même `withAccount`.
 - **Données eBay validées à la lecture** : champ obligatoire absent → `EBAY_API_ERROR` (helper `required`). Montants par manipulation de chaîne (`decimalAmount`), jamais de flottant.
 - **Lecture interne `fetchListingSource`** ([listingSource.ts](ebayListings/listingSource.ts)) : même `GetItem` que le détail, plus l'EAN, le contact du fabricant, la personne responsable dans l'UE et les compatibilités à valeurs séparées. Jamais exposée par une route.
 - **Demande de validation** ([listingValidation](listingValidation/index.ts)) : mode `VALIDATE` constant, sans paramètre pour le changer ; clé d'idempotence neuve à chaque appel. Donnée absente : non envoyée. Donnée de sécurité du produit incomplète : non envoyée et citée dans `omitted`. Valeur au-delà d'une limite d'eBay : envoyée telle quelle, eBay la refuse.
+- **Non envoyé et non signalé dans `omitted`** : une URL de contact sans protocole (`http://` ou `https://`), une compatibilité qui n'a qu'une note, un EAN qui n'a pas 13 chiffres. Ni lus ni envoyés : UPC et ISBN, lot, offre directe, seconde catégorie, catégories de boutique, annonce privée, limite par acheteur, sécurité du produit (pictogrammes, mentions, documents), matières dangereuses, énergie, réparabilité, éco-participation, colis (poids, dimensions), vidéo, sous-titre et options payantes. À reprendre avant toute publication.
+- **`validateListing`** : annonce source lue et contrôlée, conditions de vente retrouvées par nom, puis un seul envoi (`write: true`). `namingAccount` ajoute `details.account` (`source` ou `target`) à toute erreur. eBay annonce une création → `LISTING_UNEXPECTEDLY_CREATED` avec le seul `listingId`, prioritaire sur les erreurs de la même réponse. Cette annonce est cherchée aussi dans le corps d'une réponse HTTP en erreur (401, 409, 5xx…) ; sinon le status garde sa traduction habituelle. Verdict illisible → `EBAY_API_ERROR`, jamais `valid: false`. Frais illisible → `null`, verdict gardé. Refus sans violation → une seule erreur, avec le code et le message globaux d'eBay. Les textes d'eBay sortent dans la réponse, jamais dans un log ni dans une erreur.
 - **Rien ne sort brut** : types eBay et messages d'eBay restent ici. `EBAY_REQUEST_REJECTED` ne porte que le code numérique, jamais le message d'eBay.
 - **Les logs `ebay-api`** (`DEBUG=ebay:*`) contiennent le détail des requêtes : refusés en production par `config/`.
 - **`autoRefreshToken: false`** : la lib ne rafraîchit jamais seule, tout passe par le verrou.

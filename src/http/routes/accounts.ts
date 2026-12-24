@@ -123,6 +123,14 @@ export function accountsRouter(
     }),
   );
 
+  // eBay checks a listing before its creation, for the account :id; nothing is published. Never replayed.
+  writes.post(
+    '/accounts/:id/listings/validate',
+    asyncHandler(async (req, res) => {
+      res.json(await listingService.validateListing(req.params.id, req.body));
+    }),
+  );
+
   // Seller orders, one page: ?status=to_ship|shipped&since=&page=&pageSize= (validated by the service).
   router.get(
     '/accounts/:id/orders',

@@ -1,4 +1,4 @@
-import type { EbayGateway, ListingContent, ListingDetails } from '../../ebay';
+import type { EbayGateway, ListingContent, ListingDetails, ListingValidation } from '../../ebay';
 import { parseAccountId, parseId, parseWith } from '../../validation';
 import type { IdempotencyGuard } from '../idempotency';
 import type { Page } from '../pagination';
@@ -11,11 +11,15 @@ import {
   listListingsQuerySchema,
   MAX_PRICE,
   MAX_QUANTITY,
+  MAX_TITLE_LENGTH,
   skuSchema,
   updateListingSchema,
+  validateListingSchema,
 } from './schemas';
 
 const INVALID_REVISION = `Invalid body: price (a decimal string above 0 and at most ${MAX_PRICE}, with at most 2 decimals) and/or quantityAvailable (an integer from 0 to ${MAX_QUANTITY}), and nothing else`;
+
+const INVALID_VALIDATION = `Invalid body: source (accountId and itemId), title (1 to ${MAX_TITLE_LENGTH} characters), price (a decimal string above 0 and at most ${MAX_PRICE}, with at most 2 decimals) and quantityAvailable (an integer from 1 to ${MAX_QUANTITY}), and nothing else`;
 
 export interface ListingServiceDependencies {
   ebay: Pick<
@@ -27,6 +31,7 @@ export interface ListingServiceDependencies {
     | 'reviseListing'
     | 'reviseVariation'
     | 'endListing'
+    | 'validateListing'
   >;
   idempotency: Pick<IdempotencyGuard, 'run'>;
 }
@@ -136,5 +141,14 @@ export class ListingService {
       `Invalid body: reason must be one of ${END_REASONS.join(', ')}, and nothing else`,
     );
     return this.deps.ebay.endListing(accountId, itemId, reason);
+  }
+
+  /** eBay checks a listing before its creation, for `accountId`; nothing is published nor replayed. */
+  async validateListing(accountId: string, body: unknown): Promise<ListingValidation> {
+    parseAccountId(accountId);
+    return this.deps.ebay.validateListing(
+      accountId,
+      parseWith(validateListingSchema, body, INVALID_VALIDATION),
+    );
   }
 }

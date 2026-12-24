@@ -20,7 +20,12 @@ export type AccountServicePort = Pick<
 /** Listing use cases exposed over HTTP. */
 export type ListingServicePort = Pick<
   ListingService,
-  'listListings' | 'getListing' | 'updateListing' | 'updateVariation' | 'endListing'
+  | 'listListings'
+  | 'getListing'
+  | 'updateListing'
+  | 'updateVariation'
+  | 'endListing'
+  | 'validateListing'
 >;
 
 /** Order use cases exposed over HTTP. */

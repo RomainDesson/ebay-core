@@ -222,10 +222,18 @@ const GRAPHQL_OPERATIONS_MODULE = path.join(GRAPHQL_DIR, 'operations');
  * Uses of ebay-api's raw HTTP layer (`client.req`), which sends anything anywhere. `meta.req` is
  * the request an ebay-api error keeps, not the client.
  */
+const RAW_REQUEST_USES = [
+  // client.req, client?.req.post( ; meta.req excepted.
+  /(?<!\bmeta\??)\.req\b(\??\.\w+\()?/,
+  /\[\s*['"]req['"]\s*\]/,
+  // const { req } = client
+  /\{[^{}]*\breq\b[^{}]*\}\s*=\s*[\w.]*[cC]lient\b/,
+  // ({ req }) => …, function send({ req }: Client) { …
+  /\{[^{}()]*\breq\b[^{}()]*\}(?=\s*(:\s*[\w.<>]+\s*)?(,[^()]*)?\)\s*(:[^=;{}()]*)?(=>|\{))/,
+];
+
 const rawRequestsIn = (source: string): string[] =>
-  source.match(
-    /(?<!\bmeta\??)\.req\b(\??\.\w+\()?|\[\s*['"]req['"]\s*\]|\{[^{}]*\breq\b[^{}]*\}\s*=\s*\w*[cC]lient\b/g,
-  ) ?? [];
+  source.match(new RegExp(RAW_REQUEST_USES.map((use) => use.source).join('|'), 'g')) ?? [];
 
 const importsOperations = (specifier: string, file: string): boolean =>
   file !== GRAPHQL_CLIENT &&
@@ -699,6 +707,11 @@ describe('architecture', () => {
       expect(rawRequestsIn('api?.req?.instance')).toEqual(['.req']);
       expect(rawRequestsIn("client['req']")).toEqual(["['req']"]);
       expect(rawRequestsIn('const { req } = client;')).toHaveLength(1);
+      expect(rawRequestsIn('const { config, req: send } = this.client;')).toHaveLength(1);
+      expect(rawRequestsIn('withAccount(id, ({ req }) => req.post(url));')).toHaveLength(1);
+      expect(rawRequestsIn('async ({ config, req }: EbayApiClient) => {}')).toHaveLength(1);
+      expect(rawRequestsIn('function send({ req: raw }: EbayApiClient) {}')).toHaveLength(1);
+      expect(rawRequestsIn('log({ req }); const sent = { req };')).toEqual([]);
       expect(rawRequestsIn('meta.req?.url; meta?.req; request.post(); client.required')).toEqual(
         [],
       );

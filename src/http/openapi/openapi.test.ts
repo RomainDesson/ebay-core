@@ -37,6 +37,7 @@ const buildStack = () =>
         'updateListing',
         'updateVariation',
         'endListing',
+        'validateListing',
       ),
       orderService: fns('listOrders', 'getOrder', 'shipOrder'),
       feedbackService: fns('listFeedback'),
@@ -154,7 +155,7 @@ describe('OpenAPI document', () => {
 
       // Then
       expect(doc.openapi).toBe('3.1.0');
-      expect(get(info, 'version')).toBe('1.14.0');
+      expect(get(info, 'version')).toBe('1.15.0');
       expect(typeof get(info, 'title')).toBe('string');
       expect((get(info, 'title') as string).length).toBeGreaterThan(0);
     });
@@ -459,6 +460,90 @@ describe('OpenAPI document', () => {
       // Then
       expect(html(responsesOf(op).find(([status]) => status === '200')?.[1])).toBe(true);
       for (const [, response] of errorResponses(op)) expect(html(response)).toBe(true);
+    });
+  });
+
+  describe('listing validation', () => {
+    const VALIDATE = 'POST /accounts/{id}/listings/validate';
+
+    it('should require a strict body without any mode', () => {
+      // Given / When
+      const body = bodySchema(VALIDATE);
+      const source = get(body, 'properties', 'source');
+
+      // Then
+      expect(get(body, 'additionalProperties')).toBe(false);
+      expect(Object.keys(props(body)).sort()).toEqual([
+        'price',
+        'quantityAvailable',
+        'source',
+        'title',
+      ]);
+      expect(get(body, 'required')).toEqual(
+        expect.arrayContaining(['source', 'title', 'price', 'quantityAvailable']),
+      );
+      expect(get(source, 'additionalProperties')).toBe(false);
+      expect(get(source, 'required')).toEqual(expect.arrayContaining(['accountId', 'itemId']));
+      expect(get(body, 'properties', 'title', 'maxLength')).toBe(80);
+      expect(get(body, 'properties', 'quantityAvailable', 'minimum')).toBe(1);
+      expect(get(body, 'properties', 'quantityAvailable', 'maximum')).toBe(MAX_QUANTITY);
+    });
+
+    it('should describe the verdict, its texts, the fees and the omitted data', () => {
+      // Given / When
+      const answer = okSchema(VALIDATE);
+
+      // Then
+      expect(Object.keys(props(answer)).sort()).toEqual([
+        'errors',
+        'fees',
+        'omitted',
+        'valid',
+        'warnings',
+      ]);
+      for (const list of ['errors', 'warnings']) {
+        expect(Object.keys(props(get(answer, 'properties', list, 'items'))).sort()).toEqual([
+          'code',
+          'fields',
+          'message',
+          'parameters',
+        ]);
+      }
+      expect(Object.keys(props(get(answer, 'properties', 'fees', 'items'))).sort()).toEqual([
+        'amount',
+        'discount',
+        'type',
+      ]);
+      expect(get(answer, 'properties', 'omitted', 'items', 'enum')).toEqual([
+        'MANUFACTURER',
+        'MANUFACTURER_ADDRESS',
+        'RESPONSIBLE_PERSON',
+        'RESPONSIBLE_PERSON_ADDRESS',
+      ]);
+    });
+
+    it.each([
+      [
+        '409',
+        [
+          'EBAY_AUTH_REQUIRED',
+          'EBAY_SCOPE_MISSING',
+          'BUSINESS_POLICY_NOT_FOUND',
+          'LISTING_ENDED',
+          'LISTING_HAS_VARIATIONS',
+          'LISTING_NOT_SUPPORTED',
+          'EBAY_CONFLICT',
+        ],
+      ],
+      ['422', ['EBAY_REQUEST_REJECTED']],
+      ['429', ['EBAY_RATE_LIMIT']],
+      ['502', ['EBAY_AUTH_EXPIRED', 'EBAY_API_ERROR', 'LISTING_UNEXPECTEDLY_CREATED']],
+    ])('should list its own codes under %s', (status, expected) => {
+      // Given
+      const [, response] = responsesOf(find(VALIDATE)).find(([code]) => code === status) ?? [];
+
+      // When / Then
+      expect(get(response, 'x-error-codes')).toEqual(expect.arrayContaining(expected));
     });
   });
 

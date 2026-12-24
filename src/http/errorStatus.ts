@@ -19,6 +19,7 @@ export const HTTP_STATUS_BY_CODE: Record<ErrorCode, number> = {
   LISTING_ENDED: 409,
   LISTING_HAS_VARIATIONS: 409,
   LISTING_NOT_SUPPORTED: 409,
+  LISTING_UNEXPECTEDLY_CREATED: 502,
   // The search itself is too broad for the gateway's bound, not a resource state.
   LISTING_SEARCH_TOO_LARGE: 422,
   FEEDBACK_SEARCH_TOO_LARGE: 422,
