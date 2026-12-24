@@ -561,6 +561,41 @@ describe('listing validation request', () => {
       expect(manufacturer).toEqual({ companyName: 'Exemple SA', address: ADDRESS });
     });
 
+    it('should not send a contact URL without protocol, keeping the other contacts', async () => {
+      // Given
+      const party = {
+        CompanyName: 'Exemple SA',
+        Email: 'contact@example.com',
+        ContactURL: 'www.example.com/contact',
+      };
+
+      // When
+      const manufacturer = await manufacturerFrom(party);
+      const responsible = await personsFrom(party);
+
+      // Then
+      expect(manufacturer.manufacturer.contact).toEqual({ email: 'contact@example.com' });
+      expect(responsible.persons[0].contact).toEqual({ email: 'contact@example.com' });
+      // None of the four values means "contact left out": the party itself is sent.
+      expect(manufacturer.omitted).toEqual([]);
+      expect(responsible.omitted).toEqual([]);
+    });
+
+    it('should send no contact block when the only contact is a URL without protocol', async () => {
+      // Given
+      const party = { CompanyName: 'Exemple SA', ContactURL: 'www.example.com/contact' };
+
+      // When
+      const { manufacturer } = await manufacturerFrom(party);
+      const { persons } = await personsFrom(party);
+
+      // Then
+      expect(manufacturer).toEqual({ companyName: 'Exemple SA' });
+      expect(persons).toEqual([
+        { companyName: 'Exemple SA', personTypes: ['EU_RESPONSIBLE_PERSON'] },
+      ]);
+    });
+
     it('should omit and report a manufacturer without company name', async () => {
       // Given
       const fields = { ...ADDRESS_FIELDS, Email: 'contact@example.com' };

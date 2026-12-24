@@ -2,14 +2,15 @@ import type {
   Feedback,
   ListingContent,
   ListingDetails,
+  ListingValidation,
   Order,
   OrderDetails,
   OrderListDetails,
   SellerIdentity,
 } from '../../contract';
-import { AppError } from '../../errors';
+import { AppError, toAppError } from '../../errors';
 import { type EbayApiClient, type EbayUser, fetchEbayUser, invalidResponse } from '../ebayApi';
-import type { EbayClientFactory } from '../ebayClient';
+import type { EbayClientFactory, ForAccountOptions } from '../ebayClient';
 import { type FeedbackQuery, fetchFeedback } from '../ebayFeedback';
 import {
   type EndedListingQuery,
@@ -19,6 +20,7 @@ import {
   fetchEndedListings,
   fetchListing,
   fetchListingContent,
+  fetchListingSource,
   type ListingContentOptions,
   type ListingQuery,
   type ListingRevision,
@@ -35,6 +37,12 @@ import {
 } from '../ebayOrders';
 import { type BusinessPolicies, fetchBusinessPolicies } from '../ebayPolicies';
 import {
+  buildCreateListingInput,
+  type ListingRequest,
+  requiredPolicyNames,
+} from '../listingValidation';
+import { sendValidation } from '../listingValidation/sendValidation';
+import {
   ACCOUNT_READ_SCOPE,
   FULFILLMENT_SCOPE,
   INVENTORY_READ_SCOPE,
@@ -47,6 +55,7 @@ export type {
   Listing,
   ListingContent,
   ListingDetails,
+  ListingValidation,
   ListingVariation,
   Order,
   OrderDetails,
@@ -138,7 +147,17 @@ export interface EbayGateway {
    * (every missing one in `details.missing`); EBAY_SCOPE_MISSING without the scopes to list items.
    */
   findBusinessPolicies(accountId: string, names: BusinessPolicies): Promise<BusinessPolicies>;
+  /**
+   * eBay checks a listing before its creation on `accountId`, built from an active listing of the
+   * source account; nothing is published and the request is never replayed. Every refusal of the
+   * gateway comes before that request; `details.account` tells which account an error is about.
+   */
+  validateListing(accountId: string, listing: ListingToValidate): Promise<ListingValidation>;
 }
+
+export type ListingToValidate = Pick<ListingRequest, 'title' | 'price' | 'quantityAvailable'> & {
+  source: { accountId: string; itemId: string };
+};
 
 export interface EbayGatewayDependencies {
   clients: EbayClientFactory;
@@ -167,6 +186,22 @@ const readAfterWrite = async <T>(read: () => Promise<T>): Promise<T> => {
   }
 };
 
+/** Two accounts in one call: `details.account` tells the client which one the error is about. */
+const namingAccount = async <T>(account: 'source' | 'target', run: () => Promise<T>) => {
+  try {
+    return await run();
+  } catch (error) {
+    const { code, message, cause, details } = toAppError(error);
+    throw new AppError(code, message, { cause, details: { ...Object(details), account } });
+  }
+};
+
+/** What a listing request needs on the account it is checked for. */
+const LISTING_REQUEST_SCOPES: ForAccountOptions = {
+  requiredScopes: [LISTING_SCOPE, ACCOUNT_READ_SCOPE],
+  missingScopeCode: 'EBAY_SCOPE_MISSING',
+};
+
 export function createEbayGateway({ clients }: EbayGatewayDependencies): EbayGateway {
   const getListing = (accountId: string, itemId: string) =>
     clients.withAccount(
@@ -180,6 +215,13 @@ export function createEbayGateway({ clients }: EbayGatewayDependencies): EbayGat
       accountId,
       (client) => fetchOrderSummary(client, orderId, sellerUsernameOf(client)),
       { requiredScopes: [FULFILLMENT_SCOPE] },
+    );
+
+  const findBusinessPolicies = (accountId: string, names: BusinessPolicies) =>
+    clients.withAccount(
+      accountId,
+      (client) => fetchBusinessPolicies(client, names),
+      LISTING_REQUEST_SCOPES,
     );
 
   /** Read before any write: ownership (NOT_FOUND) and status (LISTING_ENDED). */
@@ -315,10 +357,32 @@ export function createEbayGateway({ clients }: EbayGatewayDependencies): EbayGat
       return clients.withAccount(accountId, (client) => fetchFeedback(client, query));
     },
 
-    async findBusinessPolicies(accountId, names) {
-      return clients.withAccount(accountId, (client) => fetchBusinessPolicies(client, names), {
-        requiredScopes: [LISTING_SCOPE, ACCOUNT_READ_SCOPE],
-        missingScopeCode: 'EBAY_SCOPE_MISSING',
+    findBusinessPolicies,
+
+    async validateListing(accountId, { source: { accountId: sourceId, itemId }, ...changes }) {
+      const { source, policyNames } = await namingAccount('source', async () => {
+        const listing = await clients.withAccount(
+          sourceId,
+          (client) => fetchListingSource(client, itemId, sellerUsernameOf(client)),
+          { requiredScopes: [INVENTORY_READ_SCOPE] },
+        );
+        return { source: listing, policyNames: requiredPolicyNames(listing) };
+      });
+      return namingAccount('target', async () => {
+        const policyIds = await findBusinessPolicies(accountId, policyNames);
+        return clients.withAccount(
+          accountId,
+          async (client) => {
+            const marketplaceId = client.config.marketplaceId as string;
+            const { input, omitted } = buildCreateListingInput(source, {
+              ...changes,
+              marketplaceId,
+              policyIds,
+            });
+            return { ...(await sendValidation(client, input)), omitted };
+          },
+          { ...LISTING_REQUEST_SCOPES, write: true },
+        );
       });
     },
   };

@@ -1,9 +1,8 @@
 import { randomBytes } from 'node:crypto';
+import type { ListingValidation } from '../../contract';
 import { AppError } from '../../errors';
 import type { ListingSource, SourceParty } from '../ebayListings';
-
-/** One value per type of business policy. */
-type PolicyValues = { payment: string; shipping: string; returns: string };
+import type { BusinessPolicies } from '../ebayPolicies';
 
 /** What the new listing does not take from its source. */
 export interface ListingRequest {
@@ -12,15 +11,11 @@ export interface ListingRequest {
   quantityAvailable: number;
   marketplaceId: string;
   /** Business policies of the account the listing is checked for. */
-  policyIds: PolicyValues;
+  policyIds: BusinessPolicies;
 }
 
 /** Incomplete source data, left out of the request. */
-export type OmittedData =
-  | 'MANUFACTURER'
-  | 'MANUFACTURER_ADDRESS'
-  | 'RESPONSIBLE_PERSON'
-  | 'RESPONSIBLE_PERSON_ADDRESS';
+type OmittedData = ListingValidation['omitted'][number];
 
 /**
  * Names of the source's business policies. Refuses a source the request can't be built from:
@@ -30,7 +25,7 @@ export const requiredPolicyNames = ({
   status,
   hasVariations,
   details: { format, policies },
-}: ListingSource): PolicyValues => {
+}: ListingSource): BusinessPolicies => {
   if (status === 'ENDED') throw new AppError('LISTING_ENDED', 'Listing already ended');
   if (hasVariations) {
     throw new AppError('LISTING_HAS_VARIATIONS', 'Listings with variations are not supported');
@@ -80,8 +75,11 @@ const hasAddressData = (party: SourceParty): boolean =>
     party.country,
   ].some(Boolean);
 
-const contactOf = ({ phone, email, contactUrl }: SourceParty) =>
-  [phone, email, contactUrl].some(Boolean) ? { phone, email, contactUrl } : undefined;
+const contactOf = ({ phone, email, contactUrl }: SourceParty) => {
+  // eBay refuses the whole request for one URL without protocol.
+  const url = contactUrl?.match(/^https?:\/\/.+/i)?.[0];
+  return phone || email || url ? { phone, email, contactUrl: url } : undefined;
+};
 
 /** The party as eBay takes it; incomplete data is left out and added to `omitted`. */
 const partyOf = (

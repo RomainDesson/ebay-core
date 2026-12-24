@@ -17,7 +17,7 @@ export const ACCOUNT_READ_SCOPE = 'https://api.ebay.com/oauth/api_scope/sell.acc
  * The single list of OAuth scopes requested when connecting a seller account: listings
  * (sell.inventory), orders (sell.fulfillment) and the seller identity (commerce.identity, read by
  * the callback and GET /accounts/:id/me), then the scopes of the upcoming domains, granted in one
- * reconnection (#148; no route requires them yet). A refresh asks for the scopes stored on the
+ * reconnection (#148; the listing validation requires the last two). A refresh asks for the scopes stored on the
  * account: adding a scope here means reconnecting each account (POST /accounts/:id/reauth), and
  * the scope must be offered by both application keysets, or eBay rejects the authorization URL.
  */

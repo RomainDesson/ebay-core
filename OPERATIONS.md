@@ -58,6 +58,16 @@ Chaque changement demande un redémarrage de l'application.
 
 Rotation suite à une fuite : changer d'abord la clé qui a fuité (`GATEWAY_API_KEY`, `GATEWAY_READONLY_API_KEY` ou une clé de `GATEWAY_SCOPED_KEYS`), puis les autres selon ce qui a fuité ; si une base ou une sauvegarde a fuité avec la clé de chiffrement, changer aussi `TOKEN_ENCRYPTION_KEY` et révoquer les consentements côté eBay.
 
+## Alerte `LISTING_UNEXPECTEDLY_CREATED`
+
+`POST /accounts/:id/listings/validate` ne demande à eBay qu'un contrôle. Si eBay répond pourtant qu'une annonce existe, la gateway répond `502 LISTING_UNEXPECTEDLY_CREATED` et écrit une ligne d'erreur `request failed` avec ce code et `listingId`. Elle ne termine rien elle-même.
+
+1. Ne pas relancer la route.
+2. Chercher `listingId` dans les annonces actives du compte (`GET /accounts/:id/listings`, ou sur eBay).
+3. Annonce présente : la terminer (`POST /accounts/:id/listings/:itemId/end`), puis retirer `listings:validate` des clés à périmètres jusqu'à ce que la cause soit connue.
+
+Après un délai dépassé ou un `EBAY_API_ERROR` sur cette route, la réponse d'eBay est inconnue : en cas de doute, vérifier aussi les annonces actives du compte.
+
 ## Ajout de scopes eBay : reconnexion des comptes
 
 La liste des scopes demandés à eBay est unique (`EBAY_SCOPES`, `src/ebay/scopes.ts`). Une version qui en ajoute impose de reconnecter chaque compte, une fois.
@@ -487,6 +497,7 @@ But : l'app de facturation connecte elle-même des comptes eBay (bouton « Conne
    OAUTH_RETURN_URLS=https://<domaine de l'app de facturation>/<chemin de retour>
    ```
    (Pour que l'app modifie aussi prix et quantité des annonces, ajouter `"listings:write"` à `scopes`, avec `"read"` : sans lui, l'app ne peut pas relire l'annonce après une erreur d'écriture, voir « Relire avant de relancer » dans [src/http/API.md](src/http/API.md).)
+   (Pour qu'un client fasse contrôler une annonce avant sa création, ajouter `"listings:validate"` : il n'ouvre que `POST /accounts/:id/listings/validate`, séparément de `"listings:write"`. Rien n'est publié.)
    `name` : minuscules, chiffres et `-`. Limite propre à la clé (facultatif) : ajouter `"rateLimitMax":<entier > 0>` dans son objet (requêtes par fenêtre `RATE_LIMIT_WINDOW_MS`, sinon `RATE_LIMIT_MAX`). Plusieurs clés : plusieurs objets dans le tableau, noms et empreintes différents. Plusieurs URL de retour : séparées par des virgules, `https://` seulement, sans `#`. Le client doit envoyer l'URL **à l'identique** (même chemin, même `/` final). Une erreur de format arrête le démarrage avec la variable en cause (jamais sa valeur).
 3. **Recréer l'instance** (un conteneur ne relit son fichier d'environnement qu'à sa création ; la version reste celle de `.env`) :
    ```bash

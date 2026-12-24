@@ -39,6 +39,7 @@ const makeListingService = (): jest.Mocked<ListingServicePort> => ({
   updateListing: jest.fn(),
   updateVariation: jest.fn(),
   endListing: jest.fn(),
+  validateListing: jest.fn(),
 });
 
 const makeOrderService = (): jest.Mocked<OrderServicePort> => ({
@@ -110,6 +111,7 @@ describe('write routes with a trailing slash', () => {
         'PATCH /accounts/:id/listings/:itemId',
         'PATCH /accounts/:id/listings/:itemId/variations/:sku',
         'POST /accounts/:id/listings/:itemId/end',
+        'POST /accounts/:id/listings/validate',
         'POST /accounts/:id/orders/:orderId/shipping',
       ]),
     );

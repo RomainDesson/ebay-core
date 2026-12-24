@@ -29,6 +29,7 @@ Ajouter une entrée quand une décision est prise. Ne jamais réécrire une entr
 21. [Le détail d'une commande expose l'e-mail relais et l'adresse de l'acheteur](#21-le-détail-dune-commande-expose-le-mail-relais-et-ladresse-de-lacheteur)
 22. [L'API de production est joignable depuis Internet](#22-lapi-de-production-est-joignable-depuis-internet)
 23. [Un compte connecté se reconnecte sans coupure](#23-un-compte-connecté-se-reconnecte-sans-coupure)
+24. [Contrôle d'une annonce avant création, sans publication](#24-contrôle-dune-annonce-avant-création-sans-publication)
 
 ---
 
@@ -193,3 +194,10 @@ Ajouter une entrée quand une décision est prise. Ne jamais réécrire une entr
 - **Choix** : remplace la décision 4 sur la règle de `connect`, et complète la décision 2. `reauth` n'écrit plus rien. `connect` accepte `PENDING`, `NEEDS_REAUTH` avec le même `ebayUserId` (ou aucun connu), ou `CONNECTED` à qui il manque un scope demandé, avec le même `ebayUserId`, toujours dans le filtre de l'écriture. Autre vendeur → `EBAY_ACCOUNT_MISMATCH` ; compte qui a tous ses scopes → `ACCOUNT_ALREADY_CONNECTED`. Le reste de la décision 4 ne change pas. `markNeedsReauth` verrouille d'abord la ligne du compte, puis écrit si les tokens sont encore ceux observés (access token, ou date de la ligne s'ils sont illisibles).
 - **Pourquoi** : les anciens tokens restent valables pendant le parcours, rien n'oblige à couper le compte. Un refresh peut donc échouer pendant que la reconnexion aboutit : sans le verrou, il remettrait en `NEEDS_REAUTH` un compte tout juste reconnecté. Aucune migration.
 - **Source** : #208, PR #210 (2026-12-23).
+
+## 24. Contrôle d'une annonce avant création, sans publication
+
+- **Contexte** : la décision 13 excluait tout dry-run. eBay sait contrôler une annonce complète sans la créer (`createListing` en mode `VALIDATE`), mais cette même opération publie par défaut.
+- **Choix** : amende la décision 13 sur ce seul point. `POST /accounts/:id/listings/validate` fait contrôler une annonce par eBay et rend ses erreurs, ses avertissements et les frais estimés. Le mode est fixé par le code : aucun paramètre ne le change, un champ en plus est refusé. Le texte exact de la demande est vérifié avant l'envoi. Un seul envoi, jamais rejoué, après tous les contrôles de la gateway. Un refus d'eBay est une réponse 200 (`valid: false`). Périmètre de clé séparé : `listings:validate`. Publier une annonce reste hors périmètre.
+- **Pourquoi** : connaître les refus d'eBay avant de créer une annonce, sans rien risquer sur le compte. Si eBay annonce malgré tout une création, la gateway le dit (`502 LISTING_UNEXPECTEDLY_CREATED`) et le logue, sans rien terminer d'elle-même : c'est à l'exploitant de vérifier.
+- **Source** : #220, #221, #222, #223 (2026-12-24).

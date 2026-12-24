@@ -11,6 +11,7 @@ export {
   type ListingContent,
   type ListingContentOptions,
   type ListingDetails,
+  type ListingValidation,
   type ListingVariation,
   type Order,
   type OrderDetails,
