@@ -251,16 +251,16 @@ L'envoi du suivi n'est pas idempotent chez eBay. Avec une [clé d'idempotence](#
 
 Un compte = un vendeur eBay. Il a trois statuts :
 
-| Statut         | Sens                                                                            | Appels eBay                    |
-| -------------- | ------------------------------------------------------------------------------- | ------------------------------ |
-| `PENDING`      | Créé, le vendeur ne s'est pas encore connecté sur eBay                          | Refusés : `EBAY_AUTH_REQUIRED` |
-| `CONNECTED`    | Connecté, tokens valides                                                        | Acceptés                       |
-| `NEEDS_REAUTH` | Le vendeur doit se reconnecter (autorisation révoquée ou expirée, scope ajouté) | Refusés : `EBAY_AUTH_REQUIRED` |
+| Statut         | Sens                                                              | Appels eBay                    |
+| -------------- | ----------------------------------------------------------------- | ------------------------------ |
+| `PENDING`      | Créé, le vendeur ne s'est pas encore connecté sur eBay            | Refusés : `EBAY_AUTH_REQUIRED` |
+| `CONNECTED`    | Connecté, tokens valides                                          | Acceptés                       |
+| `NEEDS_REAUTH` | Le vendeur doit se reconnecter (autorisation révoquée ou expirée) | Refusés : `EBAY_AUTH_REQUIRED` |
 
 ```
 POST /accounts ──► PENDING ──(vendeur se connecte sur eBay)──► CONNECTED
                                                                   │
-            autorisation révoquée ou expirée, ou scope ajouté     │
+                    autorisation révoquée ou expirée              │
                                                                   ▼
 CONNECTED ◄──(même vendeur se reconnecte via /reauth)──── NEEDS_REAUTH
 ```
@@ -272,7 +272,7 @@ CONNECTED ◄──(même vendeur se reconnecte via /reauth)──── NEEDS_R
 3. eBay renvoie le navigateur vers le callback de la gateway, qui affiche une page « connecté » ou une page d'erreur. **Le client n'est pas prévenu**, sauf s'il a donné une [URL de retour](#url-de-retour).
 4. Le client relit `GET /accounts/:id` jusqu'à voir `status: "CONNECTED"`.
 
-Lien expiré ou perdu : `POST /accounts/:id/reauth` donne un nouveau `authUrl`, pour un compte `PENDING` comme `NEEDS_REAUTH`.
+Lien expiré ou perdu : `POST /accounts/:id/reauth` donne un nouveau `authUrl`, pour un compte `PENDING` comme `NEEDS_REAUTH`, ou `CONNECTED` à qui il manque un scope.
 
 Erreurs possibles au callback (affichées au vendeur, pas au client) : refus du vendeur, lien expiré, vendeur déjà rattaché à un autre compte (`EBAY_ACCOUNT_ALREADY_LINKED`), autre vendeur que celui du compte (`EBAY_ACCOUNT_MISMATCH`). Dans tous les cas, le compte reste dans son statut d'avant.
 
@@ -306,7 +306,7 @@ https://facturation.example/ebay/retour?accountId=3f6c2a1e-8b4d-4c7a-9e2f-1a2b3c
 
 Traiter un `code` inconnu comme un échec générique. L'URL ne porte jamais de token, de message ni de détail eBay. Le compte reste dans son statut d'avant en cas d'erreur.
 
-Les paramètres de query ne sont pas signés : la page de retour doit **relire le compte** (`GET /accounts/:id`) avant d'afficher « connecté ». Lien expiré ou `state` invalide : la gateway ne peut pas faire confiance à l'URL de retour, elle affiche sa page HTML d'erreur.
+Les paramètres de query ne sont pas signés : la page de retour doit **relire le compte** (`GET /accounts/:id`) avant d'afficher « connecté » (et `reconnectRequired` pour un compte qui était déjà `CONNECTED`). Lien expiré ou `state` invalide : la gateway ne peut pas faire confiance à l'URL de retour, elle affiche sa page HTML d'erreur.
 
 ### Reconnexion
 
@@ -318,7 +318,9 @@ Pour reconnecter : `POST /accounts/:id/reauth`, puis même parcours que la conne
 
 La gateway demande à eBay une liste fixe de droits (scopes) : annonces (lecture et écriture), commandes, identité du vendeur et, depuis l'API 1.10.0, ceux des domaines à venir (statistiques, finances, messages, retours, réclamations, annulations, litiges de paiement, notifications, évaluations). Le client ne les voit jamais.
 
-Si une version de la gateway ajoute un scope, les comptes existants ne l'ont pas : leur `reconnectRequired` passe à `true`. Les opérations qui l'exigent répondent `EBAY_AUTH_REQUIRED` (message : reconnecter avec `/reauth`), les autres continuent de marcher. `POST /accounts/:id/reauth` sur un tel compte le passe en `NEEDS_REAUTH` et donne l'`authUrl`. Sur un compte qui a déjà tous ses scopes : `409 ACCOUNT_ALREADY_CONNECTED`.
+Si une version de la gateway ajoute un scope, les comptes existants ne l'ont pas : leur `reconnectRequired` passe à `true`. Les opérations qui l'exigent répondent `EBAY_AUTH_REQUIRED` (message : reconnecter avec `/reauth`), les autres continuent de marcher. `POST /accounts/:id/reauth` sur un tel compte donne l'`authUrl` et ne change rien d'autre (API 1.13.0) : le compte reste `CONNECTED` et sert ses appels pendant le parcours, et après un refus ou un abandon. Même vendeur exigé. Sur un compte qui a déjà tous ses scopes : `409 ACCOUNT_ALREADY_CONNECTED`.
+
+Pour savoir si cette reconnexion a abouti, relire `reconnectRequired` (`false` une fois tous les scopes accordés), pas `status` : il vaut `CONNECTED` avant comme après.
 
 ### Suppression
 
@@ -484,7 +486,7 @@ Réponse : le compte, au format de `GET /accounts` (sans `refreshTokenExpiresAt`
 
 #### `POST /accounts/:id/reauth` — nouveau lien de connexion
 
-Corps facultatif : `{ "returnUrl"?: string }` (voir [URL de retour](#url-de-retour)). Pour un compte `PENDING` ou `NEEDS_REAUTH`, ou `CONNECTED` à qui il manque un scope (il passe alors en `NEEDS_REAUTH`).
+Corps facultatif : `{ "returnUrl"?: string }` (voir [URL de retour](#url-de-retour)). Pour un compte `PENDING` ou `NEEDS_REAUTH`, ou `CONNECTED` à qui il manque un scope (il reste `CONNECTED` et continue de marcher, voir [Scopes](#scopes)).
 
 ```bash
 curl -s -X POST $GW/accounts/$ACCOUNT/reauth -H "$AUTH"

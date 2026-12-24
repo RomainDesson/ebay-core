@@ -103,7 +103,10 @@ export function createEbayClientFactory({
       tokens = await tokenStore.get(accountId);
     } catch (error) {
       if (!(error instanceof UnreadableTokenError)) throw error;
-      if (await accountStore.markNeedsReauth(accountId)) throw authRequired(error);
+      // Only if the row we could not read is still stored: a reconnection wins.
+      if (await accountStore.markNeedsReauth(accountId, error.tokenUpdatedAt)) {
+        throw authRequired(error);
+      }
       return currentTokens(accountId);
     }
     if (tokens) return tokens;

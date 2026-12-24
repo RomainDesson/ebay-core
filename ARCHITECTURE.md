@@ -97,11 +97,11 @@ Une écriture eBay (prix, quantité, fin d'annonce, numéro de suivi) suit toujo
 Tout se passe dans `withAccount` ([src/ebay/ebayClient/index.ts](src/ebay/ebayClient/index.ts)).
 
 1. **Chargement** : compte absent → `NOT_FOUND`. Statut autre que `CONNECTED` → `EBAY_AUTH_REQUIRED`. Scope requis absent → `EBAY_AUTH_REQUIRED`, avant toute lecture de token.
-2. **Lecture des tokens** à chaque appel, jamais au démarrage. Le client `ebay-api` est recréé à chaque fois (pas de cache). Token illisible (clé changée, ligne altérée) → compte `NEEDS_REAUTH` et `EBAY_AUTH_REQUIRED`, pour ce compte seulement.
+2. **Lecture des tokens** à chaque appel, jamais au démarrage. Le client `ebay-api` est recréé à chaque fois (pas de cache). Token illisible (clé changée, ligne altérée) → compte `NEEDS_REAUTH` (seulement si la ligne `Token` n'a pas changé depuis la lecture) et `EBAY_AUTH_REQUIRED`, pour ce compte seulement.
 3. **Refresh préventif** : 5 min avant l'expiration de l'access token.
 4. **Verrou par compte** : une `Map<accountId, Promise>`. Les appels simultanés d'un même compte partagent un seul refresh. L'entrée est retirée à la fin. Sous le verrou, les tokens sont relus : si un autre refresh vient de finir, on les reprend sans appeler eBay.
 5. **Écriture conditionnelle** : `TokenStore.replace(id, accessTokenLu, nouveaux)` n'écrit que si l'access token stocké est encore celui lu au début. Sinon (reconnexion, suppression), on relit l'état : compte supprimé → `NOT_FOUND`, non `CONNECTED` → `EBAY_AUTH_REQUIRED`, sinon les tokens stockés. Une reconnexion gagne toujours sur un refresh.
-6. **Refresh token refusé** (`invalid_grant`) : `markNeedsReauth(id, accessTokenLu)`, conditionnel lui aussi, puis `EBAY_AUTH_REQUIRED` (409).
+6. **Refresh token refusé** (`invalid_grant`) : `markNeedsReauth(id, accessTokenLu)`, conditionnel lui aussi (ligne du compte verrouillée d'abord, pour voir une reconnexion qui vient d'aboutir), puis `EBAY_AUTH_REQUIRED` (409).
 7. **401 eBay** sur un token encore valide (HTTP 401, ou codes Trading 21917053, 21916984, 931, 932) : refresh forcé (même verrou), puis :
    - lecture : rejouée une fois ; second 401 → `EBAY_AUTH_EXPIRED` (502) ;
    - écriture (`write: true`) : jamais rejouée, `EBAY_AUTH_EXPIRED` remonte et le client décide.
@@ -142,9 +142,9 @@ sequenceDiagram
     G-->>V: page HTML « compte connecté »
 ```
 
-- `connect` n'accepte qu'un compte `PENDING`, ou `NEEDS_REAUTH` avec le même vendeur (ou aucun connu). Le contrôle est dans le filtre de l'écriture, jamais lire puis écrire.
+- `connect` n'accepte qu'un compte `PENDING`, ou `NEEDS_REAUTH` avec le même vendeur (ou aucun connu), ou `CONNECTED` à qui il manque un scope, avec le même vendeur. Le contrôle est dans le filtre de l'écriture, jamais lire puis écrire.
 - Un autre vendeur → `EBAY_ACCOUNT_MISMATCH`. Un vendeur déjà rattaché ailleurs → `EBAY_ACCOUNT_ALREADY_LINKED` (index unique sur `ebayUserId`). Compte supprimé entre-temps → `NOT_FOUND`. Dans ces cas, rien n'est écrit.
-- Les scopes enregistrés sont ceux accordés par eBay, sinon ceux demandés. Source unique : `EBAY_SCOPES` ([src/ebay/scopes.ts](src/ebay/scopes.ts)). Ajouter un scope impose `POST /accounts/:id/reauth` sur chaque compte ; d'ici là, son `reconnectRequired` vaut `true` (procédure : [OPERATIONS.md](OPERATIONS.md#ajout-de-scopes-ebay--reconnexion-des-comptes)).
+- Les scopes enregistrés sont ceux accordés par eBay, sinon ceux demandés. Source unique : `EBAY_SCOPES` ([src/ebay/scopes.ts](src/ebay/scopes.ts)). Ajouter un scope impose `POST /accounts/:id/reauth` sur chaque compte, qui reste `CONNECTED` et sert ses appels pendant le parcours ; d'ici là, son `reconnectRequired` vaut `true` (procédure : [OPERATIONS.md](OPERATIONS.md#ajout-de-scopes-ebay--reconnexion-des-comptes)).
 - Les erreurs du callback sont rendues en page HTML (le vendeur est dans son navigateur), texte échappé.
 
 ## Données
