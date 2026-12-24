@@ -32,4 +32,7 @@ export const EBAY_SCOPES: readonly string[] = Object.freeze([
   'https://api.ebay.com/oauth/api_scope/sell.payment.dispute',
   'https://api.ebay.com/oauth/api_scope/commerce.notification.subscription',
   'https://api.ebay.com/oauth/api_scope/commerce.feedback',
+  // Replacements of the Trading listing writes (sell.listing), seller business policies (read only).
+  'https://api.ebay.com/oauth/api_scope/sell.listing',
+  'https://api.ebay.com/oauth/api_scope/sell.account.readonly',
 ]);

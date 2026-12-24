@@ -1,6 +1,7 @@
 import { createEbayOAuthClient, type EbayHttpRequest } from '../../ebay';
 import { EBAY_SCOPES, FULFILLMENT_SCOPE } from '../../ebay/scopes';
 import type { Account, AccountStore } from '../../store/accountStore';
+import { EBAY_CONFIG } from '../../testing/fixtures';
 import { createOAuthStateSigner } from '../oauthState';
 import { AccountService } from '.';
 
@@ -66,5 +67,37 @@ describe('OAuth scopes single source', () => {
     expect(urlScopes).toEqual(EBAY_SCOPES);
     expect(accountStore.create.mock.calls[0][0].scopes).toEqual(urlScopes);
     expect(accountStore.connect.mock.calls[0][1].scopes).toEqual(urlScopes);
+  });
+});
+
+describe('Account connected before sell.listing and sell.account.readonly', () => {
+  it('should stay CONNECTED and be flagged reconnectRequired', async () => {
+    // Given
+    const added = [
+      'https://api.ebay.com/oauth/api_scope/sell.listing',
+      'https://api.ebay.com/oauth/api_scope/sell.account.readonly',
+    ];
+    const account = stored({
+      status: 'CONNECTED',
+      scopes: EBAY_SCOPES.filter((scope) => !added.includes(scope)),
+    });
+    const accountStore = {
+      getDetails: jest.fn().mockResolvedValue({ ...account, refreshTokenExpiresAt: null }),
+    } as unknown as jest.Mocked<AccountStore>;
+    const service = new AccountService({
+      returnUrls: [],
+      accountStore,
+      oauthClient: createEbayOAuthClient(EBAY_CONFIG),
+      ebay: { getSellerIdentity: jest.fn() },
+      stateSigner: createOAuthStateSigner('test-oauth-state-secret-0123456789abcdef'),
+      marketplaceId: 'EBAY_FR',
+    });
+
+    // When
+    const result = await service.getAccount(ACCOUNT_ID);
+
+    // Then
+    expect(result.status).toBe('CONNECTED');
+    expect(result.reconnectRequired).toBe(true);
   });
 });
