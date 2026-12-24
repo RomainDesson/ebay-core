@@ -619,14 +619,16 @@ Annonce active ou terminée. En plus des champs d'une annonce (API 1.11.0) :
 | `description`     | chaîne ou `null`              | Description HTML écrite par le vendeur, décodée par la gateway. `null` sans description. **HTML non fiable : à nettoyer avant affichage** (risque de XSS) |
 | `specifics`       | tableau de `{ name, values }` | Caractéristiques, dans l'ordre d'eBay (ex. `{ "name": "Marque", "values": ["Acme"] }`). La référence fabricant (MPN) en fait partie                       |
 | `compatibilities` | tableau, facultatif           | Avec `include=compatibilities` seulement : véhicules (ou appareils) compatibles, `{ attributes, notes }` ; `[]` si l'annonce n'en a pas                   |
+| `details`         | objet, facultatif             | Avec `include=details` seulement (API 1.14.0) : photos, catégorie, état, TVA, conditions de vente… Voir [le bloc `details`](#bloc-details)                |
 
-Paramètre facultatif `include=compatibilities` : ajoute `compatibilities` (liste lue en entier, sans borne). Toute autre valeur, un `include` vide ou un autre paramètre → `400 VALIDATION_ERROR`, sans appel eBay. Dans `compatibilities[].attributes`, plusieurs valeurs d'un même nom sont jointes par `, ` ; `notes` vaut `null` sans note du vendeur.
+Paramètre facultatif `include` : `compatibilities` (liste lue en entier, sans borne), `details`, ou les deux séparés par une virgule, dans n'importe quel ordre. Un doublon, une valeur vide ou inconnue, ou un autre paramètre → `400 VALIDATION_ERROR`, sans appel eBay. Dans `compatibilities[].attributes`, plusieurs valeurs d'un même nom sont jointes par `, ` ; `notes` vaut `null` sans note du vendeur.
 
 Seul le détail a ces champs : ni la liste, ni les réponses des écritures (`PATCH`, fin d'annonce).
 
 ```bash
 curl -s $GW/accounts/$ACCOUNT/listings/123456789012 -H "$AUTH"
 curl -s "$GW/accounts/$ACCOUNT/listings/123456789012?include=compatibilities" -H "$AUTH"
+curl -s "$GW/accounts/$ACCOUNT/listings/123456789012?include=compatibilities,details" -H "$AUTH"
 ```
 
 ```json
@@ -664,6 +666,59 @@ curl -s "$GW/accounts/$ACCOUNT/listings/123456789012?include=compatibilities" -H
   ]
 }
 ```
+
+##### Bloc `details`
+
+Lu dans le même appel eBay que le reste du détail.
+
+| Champ          | Type                                  | Sens                                                                                                                              |
+| -------------- | ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `photos`       | tableau de chaînes                    | URL de toutes les photos de l'annonce, dans l'ordre d'eBay ; `[]` sans photo                                                      |
+| `category`     | `{ id, name }`                        | Catégorie eBay principale                                                                                                         |
+| `condition`    | `{ id, name, description }` ou `null` | État de l'objet ; `description` : précisions du vendeur, ou `null`                                                                |
+| `vatPercent`   | chaîne ou `null`                      | Taux de TVA, tel qu'eBay l'envoie (ex. `"20.0"`)                                                                                  |
+| `policies`     | `{ payment, shipping, returns }`      | Conditions de vente du vendeur, chacune `{ id, name }` ou `null`                                                                  |
+| `location`     | `{ city, postalCode, country }`       | Lieu de l'objet ; `city` et `postalCode` peuvent valoir `null`                                                                    |
+| `manufacturer` | objet ou `null`                       | Fabricant déclaré (GPSR) : `companyName`, `street1`, `street2`, `city`, `postalCode`, `country`, `phone`, chacun chaîne ou `null` |
+| `dispatchDays` | entier ou `null`                      | Délai d'expédition maximal, en jours ouvrés                                                                                       |
+| `format`       | chaîne                                | Format de vente, tel qu'eBay l'envoie (ex. `FixedPriceItem`)                                                                      |
+| `duration`     | chaîne                                | Durée de l'annonce, telle qu'eBay l'envoie (ex. `GTC` : jusqu'à annulation)                                                       |
+
+```json
+{
+  "details": {
+    "photos": [
+      "https://i.ebayimg.com/images/g/exemple1/s-l1600.jpg",
+      "https://i.ebayimg.com/images/g/exemple2/s-l1600.jpg"
+    ],
+    "category": { "id": "12345", "name": "Vêtements:T-shirts" },
+    "condition": { "id": "3000", "name": "Occasion", "description": "Légère trace au dos" },
+    "vatPercent": "20.0",
+    "policies": {
+      "payment": { "id": "1001", "name": "Paiement immédiat" },
+      "shipping": { "id": "2001", "name": "Envoi suivi" },
+      "returns": { "id": "3001", "name": "Retours 30 jours" }
+    },
+    "location": { "city": "Exempleville", "postalCode": "00000", "country": "FR" },
+    "manufacturer": {
+      "companyName": "Acme",
+      "street1": "1 rue de l'Exemple",
+      "street2": null,
+      "city": "Exempleville",
+      "postalCode": "00000",
+      "country": "FR",
+      "phone": null
+    },
+    "dispatchDays": 3,
+    "format": "FixedPriceItem",
+    "duration": "GTC"
+  }
+}
+```
+
+Marque, MPN et EAN se lisent dans `specifics`, quand le vendeur les a remplis.
+
+Pas encore couverts : offre directe, sous-titre, seconde catégorie, quantité maximale par acheteur, reste du GPSR (personne responsable, documents, consignes de sécurité) et photos de variation.
 
 #### `PATCH /accounts/:id/listings/:itemId` — prix et quantité
 

@@ -68,10 +68,12 @@ export class ListingService {
     const { include } = parseWith(
       getListingQuerySchema,
       query,
-      'Invalid query: include must be "compatibilities", and nothing else',
+      'Invalid query: include must be "compatibilities", "details" or both separated by a comma, and nothing else',
     );
+    const included = include?.split(',') ?? [];
     return this.deps.ebay.getListingContent(accountId, itemId, {
-      includeCompatibilities: include === 'compatibilities',
+      includeCompatibilities: included.includes('compatibilities'),
+      includeDetails: included.includes('details'),
     });
   }
 
