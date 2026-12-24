@@ -33,6 +33,7 @@ mutation ValidateListing($input: CreateListingInput!) {
     }
     ... on CreateListingValidationError {
       errorCode
+      errorMessage
       violations {
         violationCode
         violationDescription

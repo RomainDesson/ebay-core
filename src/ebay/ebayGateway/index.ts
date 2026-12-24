@@ -143,11 +143,6 @@ export interface EbayGateway {
     query: FeedbackQuery,
   ): Promise<{ items: Feedback[]; total: number }>;
   /**
-   * Ids of the account's business policies, by type and exact name. BUSINESS_POLICY_NOT_FOUND
-   * (every missing one in `details.missing`); EBAY_SCOPE_MISSING without the scopes to list items.
-   */
-  findBusinessPolicies(accountId: string, names: BusinessPolicies): Promise<BusinessPolicies>;
-  /**
    * eBay checks a listing before its creation on `accountId`, built from an active listing of the
    * source account; nothing is published and the request is never replayed. Every refusal of the
    * gateway comes before that request; `details.account` tells which account an error is about.
@@ -356,8 +351,6 @@ export function createEbayGateway({ clients }: EbayGatewayDependencies): EbayGat
     async listFeedback(accountId, query) {
       return clients.withAccount(accountId, (client) => fetchFeedback(client, query));
     },
-
-    findBusinessPolicies,
 
     async validateListing(accountId, { source: { accountId: sourceId, itemId }, ...changes }) {
       const { source, policyNames } = await namingAccount('source', async () => {

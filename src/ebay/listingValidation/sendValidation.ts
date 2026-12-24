@@ -32,9 +32,12 @@ type CreateListingAnswer = {
   listing?: { listingId?: unknown } | null;
   listingFees?: GraphqlFee[] | null;
   errorCode?: string;
+  errorMessage?: string | null;
   violations?: GraphqlViolation[] | null;
   warnings?: GraphqlWarning[] | null;
 };
+
+const NO_REASON = 'eBay refused the listing without giving a reason';
 
 /** GraphQL sends null for an absent list. */
 const listOf = <T>(list: T[] | null | undefined): T[] => list ?? [];
@@ -45,7 +48,7 @@ const answerOf = (data: Record<string, unknown>): CreateListingAnswer => Object(
 const assertNothingCreated = (data: Record<string, unknown>): void => {
   const { __typename, listing } = answerOf(data);
   // Digits only: logged and returned, it never carries any text of eBay.
-  const listingId = String(Object(listing).listingId).replace(/\D/g, '');
+  const listingId = String(JSON.stringify(Object(listing).listingId)).replace(/\D/g, '');
   // A validation announces listing 0.
   if (__typename !== 'CreateListingSuccess' && Number(listingId) === 0) return;
   throw new AppError(
@@ -66,14 +69,18 @@ const issueOf = (
   parameters: listOf(additionalInformation).map(({ name, value }) => ({ name, value })),
 });
 
-/** eBay sends the value as a string or a JSON number. */
-const amountOf = (amount: GraphqlAmount | undefined): Amount | null =>
-  amount
-    ? {
-        amount: decimalAmount(String(amount.value), 'fee amount'),
-        currency: required(amount.currency, 'fee currency'),
-      }
-    : null;
+/** Value as a string or a JSON number; null when absent or unreadable: an estimate never costs the verdict. */
+const amountOf = (amount: GraphqlAmount | undefined): Amount | null => {
+  const { value, currency }: NonNullable<GraphqlAmount> = Object(amount);
+  try {
+    return {
+      amount: decimalAmount(String(value), 'fee amount'),
+      currency: required(currency, 'fee currency'),
+    };
+  } catch {
+    return null;
+  }
+};
 
 /** Sends one validation request (call it with `write: true`: never replayed) and reads the verdict. */
 export async function sendValidation(
@@ -94,9 +101,12 @@ export async function sendValidation(
     return { valid: true, errors: [], warnings, fees };
   }
   // Any other answer than a refusal has no error code: unreadable, never a verdict.
-  required(answer.errorCode, 'validation verdict');
+  const code = required(answer.errorCode, 'validation verdict');
   const errors = listOf(answer.violations).map((violation) =>
     issueOf(violation.violationCode, violation.violationDescription, violation),
   );
+  if (errors.length === 0) {
+    errors.push(issueOf(code, answer.errorMessage || NO_REASON, {}));
+  }
   return { valid: false, errors, warnings, fees: [] };
 }

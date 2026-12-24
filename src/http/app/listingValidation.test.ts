@@ -218,6 +218,7 @@ interface Scenario {
 class ValidationPage {
   readonly ebayRequest;
   readonly accountStore: jest.Mocked<AccountStore>;
+  readonly tokenStore: jest.Mocked<TokenStore>;
   readonly idempotencyStore;
   readonly logger = makeTestLogger();
   private readonly app: ReturnType<typeof createApp>;
@@ -257,7 +258,7 @@ class ValidationPage {
       get: jest.fn(async (id: string) => accounts.get(id) ?? null),
       markNeedsReauth: jest.fn(),
     } as unknown as jest.Mocked<AccountStore>;
-    const tokenStore: jest.Mocked<TokenStore> = {
+    this.tokenStore = {
       get: jest.fn(async (id: string) => ({
         accessToken: id === SOURCE_ID ? 'access-source' : 'access-target',
         accessTokenExpiresAt: new Date(Date.now() + 60 * 60 * 1000),
@@ -269,7 +270,7 @@ class ValidationPage {
     const ebay = createEbayGateway({
       clients: createEbayClientFactory({
         config: EBAY_CONFIG,
-        tokenStore,
+        tokenStore: this.tokenStore,
         accountStore: this.accountStore,
         request: this.ebayRequest as unknown as EbayHttpRequest,
       }),
@@ -584,6 +585,106 @@ describe('POST /accounts/:id/listings/validate', () => {
     });
   });
 
+  describe('unreadable fee', () => {
+    it.each<[string, unknown]>([
+      ['three decimals in a string', '0.350'],
+      ['three decimals in a number', 0.355],
+      ['a negative value', '-0.35'],
+    ])('should keep the verdict and answer null for %s', async (_label, value) => {
+      // Given
+      const unreadable = { value, currency: 'EUR' };
+      const readable = { value: '0.35', currency: 'EUR' };
+      const page = new ValidationPage({
+        validation: accepted({
+          listingFees: [
+            { listingFeeType: 'INSERTION', feeAmount: unreadable, promotionalDiscount: readable },
+            { listingFeeType: 'SUBTITLE', feeAmount: readable, promotionalDiscount: unreadable },
+          ],
+        }),
+      });
+
+      // When
+      const res = await page.validate();
+
+      // Then
+      const amount = { amount: '0.35', currency: 'EUR' };
+      expect(res.status).toBe(200);
+      expect(res.body.valid).toBe(true);
+      expect(res.body.fees).toEqual([
+        { type: 'INSERTION', amount: null, discount: amount },
+        { type: 'SUBTITLE', amount, discount: null },
+      ]);
+    });
+  });
+
+  describe('refusal without violation', () => {
+    const refusal = (fields: Record<string, unknown> = {}) =>
+      createListing({
+        __typename: 'CreateListingValidationError',
+        errorCode: 'LSTNG_CREATE_VALIDATION_ERROR',
+        violations: [],
+        warnings: null,
+        ...fields,
+      });
+
+    const errorOf = async (validation: unknown) => {
+      const page = new ValidationPage({ validation });
+      const res = await page.validate();
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ valid: false, fees: [] });
+      expect(res.body.errors).toHaveLength(1);
+      return { error: res.body.errors[0], page };
+    };
+
+    it.each([
+      ['an empty list', []],
+      ['null', null],
+      ['no list', undefined],
+    ])("should give eBay's global code as the error for %s", async (_label, violations) => {
+      // Given
+      const validation = refusal({ violations });
+
+      // When
+      const { error } = await errorOf(validation);
+
+      // Then
+      expect(error).toEqual({
+        code: 'LSTNG_CREATE_VALIDATION_ERROR',
+        message: expect.stringMatching(/^[ -~]+$/),
+        fields: [],
+        parameters: [],
+      });
+    });
+
+    it("should give eBay's message when it sends one, without logging it", async () => {
+      // Given
+      const validation = refusal({ errorMessage: 'Message global.' });
+
+      // When
+      const { error, page } = await errorOf(validation);
+
+      // Then
+      expect(error.message).toBe('Message global.');
+      expect(page.logger.text()).not.toContain('Message global.');
+    });
+
+    it('should use one constant message when eBay sends none', async () => {
+      // Given
+      const validations = [
+        refusal({ errorMessage: null }),
+        refusal({ errorCode: 'EXEMPLE_AUTRE_CODE', errorMessage: '' }),
+      ];
+
+      // When
+      const [first, second] = await Promise.all(validations.map(errorOf));
+
+      // Then
+      expect(second.error.code).toBe('EXEMPLE_AUTRE_CODE');
+      expect(second.error.message).toBe(first.error.message);
+      expect(first.error.message).not.toBe('');
+    });
+  });
+
   describe('answer without a readable verdict', () => {
     it.each([
       ['no data for the mutation', { data: { createListing: null } }],
@@ -664,6 +765,41 @@ describe('POST /accounts/:id/listings/validate', () => {
       expect(page.logLinesContaining('LISTING_UNEXPECTEDLY_CREATED')).toHaveLength(1);
       expect(page.logger.text()).not.toContain(SECRET_BODY_MARKER);
     });
+  });
+
+  describe('listing reported as created with an HTTP error status', () => {
+    const body = {
+      data: {
+        createListing: {
+          __typename: 'CreateListingSuccess',
+          listing: { listingId: '999999999999', trace: SECRET_BODY_MARKER },
+        },
+      },
+      errors: [{ errorId: 1001, message: SECRET_BODY_MARKER }],
+      trace: SECRET_BODY_MARKER,
+    };
+
+    it.each([401, 409, 422, 429, 500, 502])(
+      'should answer 502 and log it once for an HTTP %s, sending a single request',
+      async (status) => {
+        // Given
+        const page = new ValidationPage({ validation: httpError(status, body) });
+
+        // When
+        const res = await page.validate();
+
+        // Then
+        expect(res.status).toBe(502);
+        expect(res.body.error.code).toBe('LISTING_UNEXPECTEDLY_CREATED');
+        expect(res.body.error.details).toMatchObject({ listingId: '999999999999' });
+        expect(page.validationRequests()).toHaveLength(1);
+        expect(page.logLinesContaining('999999999999')).toHaveLength(1);
+        expect(page.logLinesContaining('LISTING_UNEXPECTEDLY_CREATED')).toHaveLength(1);
+        expect(res.text).not.toContain(SECRET_BODY_MARKER);
+        expect(page.logger.text()).not.toContain(SECRET_BODY_MARKER);
+        expect(page.logger.text()).not.toContain('access-target');
+      },
+    );
   });
 
   describe('invalid body', () => {
@@ -825,6 +961,34 @@ describe('POST /accounts/:id/listings/validate', () => {
     });
   });
 
+  describe('refused token on the policy lists', () => {
+    it('should refresh once and read the lists again', async () => {
+      // Given
+      const page = new ValidationPage();
+      const answer = page.ebayRequest.get.getMockImplementation() as (
+        url: string,
+        config?: unknown,
+      ) => Promise<{ data: unknown }>;
+      page.ebayRequest.get.mockImplementation(async (url: string, config?: unknown) => {
+        const { headers } = Object(config) as { headers?: { Authorization?: string } };
+        if (url.includes('/sell/account/') && headers?.Authorization === 'Bearer access-target') {
+          throw refusedToken();
+        }
+        return answer(url, config);
+      });
+
+      // When
+      const res = await page.validate();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.valid).toBe(true);
+      expect(page.ebayRequest.postForm).toHaveBeenCalledTimes(1);
+      expect(page.policyReads()).toHaveLength(6);
+      expect(page.validationRequests()).toHaveLength(1);
+    });
+  });
+
   describe('account errors', () => {
     const needsReauth = (of: Account): Account => ({ ...of, status: 'NEEDS_REAUTH' });
 
@@ -881,6 +1045,10 @@ describe('POST /accounts/:id/listings/validate', () => {
         expect(page.policyReads()).toEqual([]);
         expect(page.validationRequests()).toEqual([]);
         expect(page.accountStore.markNeedsReauth).not.toHaveBeenCalled();
+        expect(page.tokenStore.get).not.toHaveBeenCalledWith(
+          side === 'source' ? SOURCE_ID : TARGET_ID,
+        );
+        expect(page.ebayRequest.postForm).not.toHaveBeenCalled();
       },
     );
 
@@ -948,7 +1116,12 @@ describe('POST /accounts/:id/listings/validate', () => {
     it.each<[string, unknown, number, string]>([
       ['a refused token (401)', refusedToken(), 502, 'EBAY_AUTH_EXPIRED'],
       ['a timeout', httpError(undefined, undefined, 'ECONNABORTED'), 502, 'EBAY_API_ERROR'],
+      ['an HTTP 409', httpError(409), 409, 'EBAY_CONFLICT'],
+      ['an HTTP 422', httpError(422), 502, 'EBAY_API_ERROR'],
+      ['an HTTP 429', httpError(429), 429, 'EBAY_RATE_LIMIT'],
       ['an HTTP 500', httpError(500), 502, 'EBAY_API_ERROR'],
+      ['an HTTP 500 validating listing 0', httpError(500, accepted()), 502, 'EBAY_API_ERROR'],
+      ['an HTTP 502', httpError(502), 502, 'EBAY_API_ERROR'],
       ['an HTTP 503', httpError(503), 502, 'EBAY_API_ERROR'],
       ['the quota', graphqlError('RATE_LIMITED'), 429, 'EBAY_RATE_LIMIT'],
       ['a refused value', graphqlError('BAD_INPUT_VALUE'), 502, 'EBAY_API_ERROR'],

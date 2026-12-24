@@ -64,9 +64,14 @@ const graphqlFailure = (errors: GraphqlError[]): AppError => {
   return new AppError('EBAY_API_ERROR', `eBay GraphQL request failed (${code})`);
 };
 
+const dataOf = (body: unknown): Record<string, unknown> | null => {
+  const { data } = Object(body) as GraphqlAnswer;
+  return typeof data === 'object' ? (data as Record<string, unknown> | null) : null;
+};
+
 /**
  * Sends one operation of the closed list and returns its raw `data`. `inspect` sees any data
- * received, even partial, before the errors are translated: what it throws wins.
+ * received, even partial or with an HTTP error, before the errors are translated: what it throws wins.
  */
 export async function callGraphql(
   client: EbayApiClient,
@@ -82,28 +87,32 @@ export async function callGraphql(
   });
   assertAllowedRequest(body);
 
-  // One attempt here; the caller must use withAccount(…, { write: true }) or a 401 is replayed.
-  const response = await client.req.post(
-    client.config.sandbox ? SANDBOX_URL : PRODUCTION_URL,
-    body,
-    {
-      headers: {
-        Authorization: `Bearer ${client.OAuth2.getUserAccessToken()}`,
-        'X-EBAY-C-MARKETPLACE-ID': client.config.marketplaceId,
-        'Content-Type': 'application/json',
-        'Accept-Language': LANGUAGE,
-        'Content-Language': LANGUAGE,
-      },
-      timeout: TIMEOUT_MS,
-      maxRedirects: 0,
-    },
-  );
+  const inspected = (received: unknown) => {
+    const data = dataOf(received);
+    if (data) inspect?.(data);
+    return data;
+  };
 
-  const answer = Object(response.data) as GraphqlAnswer;
-  const data =
-    typeof answer.data === 'object' ? (answer.data as Record<string, unknown> | null) : null;
-  if (data) inspect?.(data);
-  const errors = [answer.errors ?? []].flat() as GraphqlError[];
+  // One attempt here; the caller must use withAccount(…, { write: true }) or a 401 is replayed.
+  const request = client.req.post(client.config.sandbox ? SANDBOX_URL : PRODUCTION_URL, body, {
+    headers: {
+      Authorization: `Bearer ${client.OAuth2.getUserAccessToken()}`,
+      'X-EBAY-C-MARKETPLACE-ID': client.config.marketplaceId,
+      'Content-Type': 'application/json',
+      'Accept-Language': LANGUAGE,
+      'Content-Language': LANGUAGE,
+    },
+    timeout: TIMEOUT_MS,
+    maxRedirects: 0,
+  });
+
+  const response = await request.catch((error: unknown) => {
+    inspected(Object(Object(error).response).data);
+    throw error;
+  });
+
+  const data = inspected(response.data);
+  const errors = [(Object(response.data) as GraphqlAnswer).errors ?? []].flat() as GraphqlError[];
   if (errors.length > 0) throw graphqlFailure(errors);
   if (!data) throw invalidResponse('no GraphQL data');
   return data;

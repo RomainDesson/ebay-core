@@ -14,6 +14,7 @@ export const GRAPHQL_OPERATIONS = Object.freeze({
     }
     ... on CreateListingValidationError {
       errorCode
+      errorMessage
       violations {
         violationCode
         violationDescription
