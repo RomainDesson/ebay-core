@@ -4,6 +4,10 @@ import { decimalAmount, type EbayApiClient, invalidResponse, required } from '..
 import { isEbayCallError, isTradingQuotaError, tradingErrorCode } from '../ebayErrors';
 import { listingUrl } from '../tradingSites';
 import { decodeXmlStrings, decodeXmlText } from '../xmlText';
+import { type TradingFullDetails, toFullDetails } from './fullDetails';
+import { asArray, count, type OneOrMany, STOCK_IMAGE } from './tradingValues';
+
+export { asArray, count };
 
 export interface ListingPagination {
   page: number;
@@ -20,12 +24,6 @@ export interface EndedListingQuery extends ListingQuery {
   endedSince: string;
 }
 
-/** The XML parser gives one element as an object, several as an array. */
-type OneOrMany<T> = T | T[];
-
-export const asArray = <T>(value: OneOrMany<T> | undefined): T[] =>
-  value === undefined ? [] : Array.isArray(value) ? value : [value];
-
 type TradingPrice = { value?: string; currencyID?: string };
 
 type TradingNameValue = { Name?: string; Value?: OneOrMany<string> };
@@ -39,7 +37,7 @@ interface TradingVariation {
 }
 
 /** Parsed XML (values kept as strings); ebay-api always gives arrays under `*Array` tags. */
-interface TradingItem {
+interface TradingItem extends TradingFullDetails {
   ItemID?: string;
   Title?: string;
   SKU?: string;
@@ -122,20 +120,11 @@ export const callTrading = async <T>(client: EbayApiClient, call: () => Promise<
   }
 };
 
-/** `what` names the listing (and the variation): the item id tells which listing eBay sent wrong. */
-export const count = (value: string | undefined, what: string): number => {
-  if (value === undefined || !/^\d+$/.test(value)) throw invalidResponse(`${what} invalid`);
-  return Number(value);
-};
-
 const LISTING_STATUSES: ReadonlyMap<string | undefined, Listing['status']> = new Map([
   ['Active', 'ACTIVE'],
   ['Ended', 'ENDED'],
   ['Completed', 'ENDED'],
 ]);
-
-/** eBay's placeholder for a listing without photo (e.g. pics.ebaystatic.com/aw/pics/stockimage1.jpg). */
-const STOCK_IMAGE = /^https:\/\/[^/]*ebaystatic\.com\/.*\/stockimage\d*\.\w+$/;
 
 /** GetItem and GetSellerList send no GalleryURL: the first PictureURL is the main photo. */
 const imageOf = ({ PictureDetails: pictures }: TradingItem): string | null =>
@@ -465,14 +454,17 @@ export async function fetchListing(
   return (await fetchItem(client, itemId, sellerUsername, {})).listing;
 }
 
-export type ListingContentOptions = { includeCompatibilities: boolean };
+export type ListingContentOptions = { includeCompatibilities: boolean; includeDetails?: boolean };
 
-/** Same as fetchListing, plus the decoded description, the specifics and, on demand, the compatibilities. */
+/**
+ * Same as fetchListing, plus the decoded description, the specifics and, on demand, the
+ * compatibilities and the details block (read from the same answer, no extra option).
+ */
 export async function fetchListingContent(
   client: EbayApiClient,
   itemId: string,
   sellerUsername: () => Promise<string>,
-  { includeCompatibilities }: ListingContentOptions,
+  { includeCompatibilities, includeDetails }: ListingContentOptions,
 ): Promise<ListingContent> {
   const { item, listing } = await fetchItem(client, itemId, sellerUsername, {
     // eBay only sends Item.Description at this level.
@@ -502,6 +494,7 @@ export async function fetchListingContent(
           ),
         }
       : {}),
+    ...(includeDetails ? { details: toFullDetails(item, listing.id) } : {}),
   };
 }
 
