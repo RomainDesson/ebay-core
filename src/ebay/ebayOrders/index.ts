@@ -66,7 +66,13 @@ interface EbayOrder {
       contactAddress?: EbayAddress;
     };
   };
-  pricingSummary?: { total?: EbayAmount; deliveryCost?: EbayAmount };
+  pricingSummary?: {
+    total?: EbayAmount;
+    deliveryCost?: EbayAmount;
+    /** Negative amounts, sent only when there is a discount. */
+    priceDiscount?: EbayAmount;
+    deliveryDiscount?: EbayAmount;
+  };
   paymentSummary?: {
     payments?: { paymentDate?: string }[];
     refunds?: { amount?: EbayAmount; refundDate?: string; refundStatus?: string }[];
@@ -80,6 +86,7 @@ interface EbayOrder {
     sku?: string;
     quantity?: number;
     lineItemCost?: EbayAmount;
+    discountedLineItemCost?: EbayAmount;
     deliveryCost?: { shippingCost?: EbayAmount };
     ebayCollectAndRemitTaxes?: {
       taxType?: string;
@@ -148,6 +155,22 @@ const optionalAmountPreferring = (
   currency: string,
   what: string,
 ): Amount | null => (amount === undefined ? null : amountPreferring(amount, currency, what));
+
+const withoutMinus = (value: string | undefined) => value?.replace(/^-/, '');
+
+// eBay sends discounts negative: the sign is dropped here only, decimalAmount still refuses it.
+const discountOf = (amount: EbayAmount | undefined, currency: string, what: string): Amount =>
+  amount === undefined
+    ? { amount: '0.00', currency }
+    : amountPreferring(
+        {
+          ...amount,
+          value: withoutMinus(amount.value),
+          convertedFromValue: withoutMinus(amount.convertedFromValue),
+        },
+        currency,
+        what,
+      );
 
 const dateOf = (value: string | undefined, what: string): string => {
   const date = new Date(required(value, what));
@@ -299,6 +322,9 @@ const itemsOf = (
 ): OrderDetails['items'] =>
   lineItemsOf(order).map((line, index) => ({
     ...items[index],
+    discountedLineTotal:
+      optionalAmountPreferring(line.discountedLineItemCost, currency, 'discounted line total') ??
+      items[index].lineTotal,
     deliveryCost: optionalAmountPreferring(
       line.deliveryCost?.shippingCost,
       currency,
@@ -393,6 +419,12 @@ const toOrderDetails = (data: EbayOrderDetails, shippedAt: string | null): Order
       data.pricingSummary?.deliveryCost,
       currency,
       'delivery cost',
+    ),
+    priceDiscount: discountOf(data.pricingSummary?.priceDiscount, currency, 'price discount'),
+    deliveryDiscount: discountOf(
+      data.pricingSummary?.deliveryDiscount,
+      currency,
+      'delivery discount',
     ),
     paidAt: paidAtOf(data),
     shippedAt,

@@ -155,7 +155,7 @@ describe('OpenAPI document', () => {
 
       // Then
       expect(doc.openapi).toBe('3.1.0');
-      expect(get(info, 'version')).toBe('1.15.0');
+      expect(get(info, 'version')).toBe('1.16.0');
       expect(typeof get(info, 'title')).toBe('string');
       expect((get(info, 'title') as string).length).toBeGreaterThan(0);
     });
@@ -886,6 +886,27 @@ describe('OpenAPI document', () => {
         expect(get(line, 'required')).not.toContain(field);
       }
       expect(get(line, 'required')).toContain('lineTotal');
+    });
+
+    it('should require the non-null discounts on the order detail and leave them optional on the list items', () => {
+      // Given
+      const detail = okSchema('GET /accounts/{id}/orders/{orderId}');
+      const listItem = get(props(okSchema(ORDERS)).items, 'items');
+      const detailLine = get(props(detail).items, 'items');
+      const listLine = get(props(listItem).items, 'items');
+
+      // When / Then
+      for (const [schema, list, field] of [
+        [detail, listItem, 'priceDiscount'],
+        [detail, listItem, 'deliveryDiscount'],
+        [detailLine, listLine, 'discountedLineTotal'],
+      ] as const) {
+        expect(get(schema, 'required')).toContain(field);
+        expect(props(list)).toHaveProperty(field);
+        expect(get(list, 'required')).not.toContain(field);
+        expect(JSON.stringify(props(schema)[field])).not.toContain('"null"');
+        expect(Object.keys(props(props(schema)[field])).sort()).toEqual(['amount', 'currency']);
+      }
     });
 
     it('should document an optional include query parameter on the orders, with the single value details', () => {

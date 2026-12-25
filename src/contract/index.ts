@@ -239,7 +239,7 @@ export const orderSchema = z.object({
       title: z.string(),
       sku: z.string().nullable(),
       quantity: z.int(),
-      lineTotal: amountSchema.describe('Price of the line, quantity included'),
+      lineTotal: amountSchema.describe('Price of the line, quantity included, before any discount'),
     }),
   ),
 });
@@ -290,7 +290,14 @@ const ebayCollectedTaxSchema = z.object({
 });
 
 const orderDetailsItemSchema = orderSchema.shape.items.element.extend({
-  deliveryCost: amountSchema.nullable().describe('Shipping cost of the line; null when unknown'),
+  discountedLineTotal: amountSchema.describe(
+    'Price of the line, quantity included, after discount; equal to lineTotal when none',
+  ),
+  deliveryCost: amountSchema
+    .nullable()
+    .describe(
+      "Shipping cost of the line, after any delivery discount (observed in eBay's answers, not documented by eBay); null when unknown",
+    ),
   ebayCollectedTaxes: z.array(ebayCollectedTaxSchema).describe('Empty when eBay collects none'),
 });
 
@@ -323,6 +330,12 @@ export const orderDetailsSchema = orderSchema.extend({
   deliveryCost: amountSchema
     .nullable()
     .describe('Delivery cost of the order, before any delivery discount'),
+  priceDiscount: amountSchema.describe(
+    'Discount on the price of the lines, as a positive amount; 0.00 when none',
+  ),
+  deliveryDiscount: amountSchema.describe(
+    'Discount on the delivery cost of the order, as a positive amount; 0.00 when none',
+  ),
   paidAt: z.string().nullable().describe('ISO 8601, UTC; null while unpaid'),
   shippedAt: z.string().nullable().describe('ISO 8601, UTC, latest shipment; null if not shipped'),
   shippingService: z.string().nullable().describe('eBay shippingServiceCode'),
@@ -350,12 +363,18 @@ export const orderListItemSchema = orderSchema
   .extend({
     buyer: buyerDetailsSchema.partial({ email: true, fullName: true, address: true }),
     items: z.array(
-      orderDetailsItemSchema.partial({ deliveryCost: true, ebayCollectedTaxes: true }),
+      orderDetailsItemSchema.partial({
+        discountedLineTotal: true,
+        deliveryCost: true,
+        ebayCollectedTaxes: true,
+      }),
     ),
     ...orderDetailsSchema
       .pick({
         shipTo: true,
         deliveryCost: true,
+        priceDiscount: true,
+        deliveryDiscount: true,
         paidAt: true,
         shippingService: true,
         refunds: true,
