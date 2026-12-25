@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "ebay-core",
-    "version": "1.15.0",
+    "version": "1.16.0",
     "description": "Gateway for eBay seller accounts. Errors: { \"error\": { \"code\", \"message\", \"details\"? } }."
   },
   "security": [
@@ -7291,7 +7291,25 @@
                                     "currency"
                                   ],
                                   "additionalProperties": false,
-                                  "description": "Price of the line, quantity included"
+                                  "description": "Price of the line, quantity included, before any discount"
+                                },
+                                "discountedLineTotal": {
+                                  "type": "object",
+                                  "properties": {
+                                    "amount": {
+                                      "type": "string",
+                                      "pattern": "^\\d+\\.\\d{2}$"
+                                    },
+                                    "currency": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "amount",
+                                    "currency"
+                                  ],
+                                  "additionalProperties": false,
+                                  "description": "Price of the line, quantity included, after discount; equal to lineTotal when none"
                                 },
                                 "deliveryCost": {
                                   "anyOf": [
@@ -7316,7 +7334,7 @@
                                       "type": "null"
                                     }
                                   ],
-                                  "description": "Shipping cost of the line; null when unknown"
+                                  "description": "Shipping cost of the line, after any delivery discount (observed in eBay's answers, not documented by eBay); null when unknown"
                                 },
                                 "ebayCollectedTaxes": {
                                   "type": "array",
@@ -7461,6 +7479,42 @@
                               }
                             ],
                             "description": "Delivery cost of the order, before any delivery discount"
+                          },
+                          "priceDiscount": {
+                            "type": "object",
+                            "properties": {
+                              "amount": {
+                                "type": "string",
+                                "pattern": "^\\d+\\.\\d{2}$"
+                              },
+                              "currency": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "amount",
+                              "currency"
+                            ],
+                            "additionalProperties": false,
+                            "description": "Discount on the price of the lines, as a positive amount; 0.00 when none"
+                          },
+                          "deliveryDiscount": {
+                            "type": "object",
+                            "properties": {
+                              "amount": {
+                                "type": "string",
+                                "pattern": "^\\d+\\.\\d{2}$"
+                              },
+                              "currency": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "amount",
+                              "currency"
+                            ],
+                            "additionalProperties": false,
+                            "description": "Discount on the delivery cost of the order, as a positive amount; 0.00 when none"
                           },
                           "paidAt": {
                             "description": "ISO 8601, UTC; null while unpaid",
@@ -8121,7 +8175,25 @@
                               "currency"
                             ],
                             "additionalProperties": false,
-                            "description": "Price of the line, quantity included"
+                            "description": "Price of the line, quantity included, before any discount"
+                          },
+                          "discountedLineTotal": {
+                            "type": "object",
+                            "properties": {
+                              "amount": {
+                                "type": "string",
+                                "pattern": "^\\d+\\.\\d{2}$"
+                              },
+                              "currency": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "amount",
+                              "currency"
+                            ],
+                            "additionalProperties": false,
+                            "description": "Price of the line, quantity included, after discount; equal to lineTotal when none"
                           },
                           "deliveryCost": {
                             "anyOf": [
@@ -8146,7 +8218,7 @@
                                 "type": "null"
                               }
                             ],
-                            "description": "Shipping cost of the line; null when unknown"
+                            "description": "Shipping cost of the line, after any delivery discount (observed in eBay's answers, not documented by eBay); null when unknown"
                           },
                           "ebayCollectedTaxes": {
                             "type": "array",
@@ -8198,6 +8270,7 @@
                           "sku",
                           "quantity",
                           "lineTotal",
+                          "discountedLineTotal",
                           "deliveryCost",
                           "ebayCollectedTaxes"
                         ],
@@ -8293,6 +8366,42 @@
                         }
                       ],
                       "description": "Delivery cost of the order, before any delivery discount"
+                    },
+                    "priceDiscount": {
+                      "type": "object",
+                      "properties": {
+                        "amount": {
+                          "type": "string",
+                          "pattern": "^\\d+\\.\\d{2}$"
+                        },
+                        "currency": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "amount",
+                        "currency"
+                      ],
+                      "additionalProperties": false,
+                      "description": "Discount on the price of the lines, as a positive amount; 0.00 when none"
+                    },
+                    "deliveryDiscount": {
+                      "type": "object",
+                      "properties": {
+                        "amount": {
+                          "type": "string",
+                          "pattern": "^\\d+\\.\\d{2}$"
+                        },
+                        "currency": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "amount",
+                        "currency"
+                      ],
+                      "additionalProperties": false,
+                      "description": "Discount on the delivery cost of the order, as a positive amount; 0.00 when none"
                     },
                     "paidAt": {
                       "description": "ISO 8601, UTC; null while unpaid",
@@ -8425,6 +8534,8 @@
                     "items",
                     "shipTo",
                     "deliveryCost",
+                    "priceDiscount",
+                    "deliveryDiscount",
                     "paidAt",
                     "shippedAt",
                     "shippingService",
@@ -8904,7 +9015,7 @@
                               "currency"
                             ],
                             "additionalProperties": false,
-                            "description": "Price of the line, quantity included"
+                            "description": "Price of the line, quantity included, before any discount"
                           }
                         },
                         "required": [

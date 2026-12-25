@@ -161,7 +161,16 @@ const orderDetails = () => ({
   shippingService: null,
   refunds: [],
   refundedTotal: { amount: '0.00', currency: 'EUR' },
-  items: [{ ...order(1).items[0], deliveryCost: null, ebayCollectedTaxes: [] }],
+  priceDiscount: { amount: '0.00', currency: 'EUR' },
+  deliveryDiscount: { amount: '0.00', currency: 'EUR' },
+  items: [
+    {
+      ...order(1).items[0],
+      discountedLineTotal: order(1).items[0].lineTotal,
+      deliveryCost: null,
+      ebayCollectedTaxes: [],
+    },
+  ],
   shipTo: {
     fullName: 'Marie Martin',
     addressLine1: '3 avenue Foch',
@@ -720,6 +729,7 @@ const billedDetails = () => ({
   items: [
     {
       ...order(1).items[0],
+      discountedLineTotal: order(1).items[0].lineTotal,
       deliveryCost: { amount: '4.50', currency: 'EUR' },
       ebayCollectedTaxes: [
         { type: 'VAT', amount: { amount: '2.10', currency: 'EUR' }, method: 'NET' },
@@ -1122,6 +1132,7 @@ describe('GET /accounts/:id/orders/:orderId', () => {
         items: [
           {
             ...order(1).items[0],
+            discountedLineTotal: order(1).items[0].lineTotal,
             deliveryCost: { amount: '4.50', currency: 'EUR' },
             ebayCollectedTaxes: [
               { type: 'VAT', amount: { amount: '2.10', currency: 'EUR' }, method: 'NET' },
@@ -1787,6 +1798,258 @@ describe('GET /accounts/:id/orders/:orderId', () => {
         expect(res.body.error.code).toBe('EBAY_API_ERROR');
       },
     );
+  });
+});
+
+// Discounted orders, invented amounts. eBay sends the discounts negative, only when there is one.
+const eur = (value: string) => ({ value, currency: 'EUR' });
+const euros = (amount: string) => ({ amount, currency: 'EUR' });
+
+const discountLine = (n: number, override: Record<string, unknown>) => ({
+  ...ebayOrder(n).lineItems[0],
+  ...override,
+});
+
+// Delivery discount only, quantity 2: 34.60 + 8.40 - 3.25 = 39.75 = 34.60 + 5.15.
+const deliveryDiscountOrder = () => ({
+  ...ebayOrderDetail(),
+  pricingSummary: {
+    total: eur('39.75'),
+    deliveryCost: eur('8.4'),
+    deliveryDiscount: eur('-3.25'),
+  },
+  lineItems: [
+    discountLine(1, {
+      quantity: 2,
+      lineItemCost: eur('34.6'),
+      deliveryCost: { shippingCost: eur('5.15') },
+    }),
+  ],
+});
+
+// Price discount on the first line only: 52.35 - 6.60 + 7.20 = 52.95 = 33.40 + 12.35 + 4.10 + 3.10.
+const priceDiscountOrder = () => ({
+  ...ebayOrderDetail(),
+  orderId: SECOND_ORDER_ID,
+  pricingSummary: {
+    total: eur('52.95'),
+    deliveryCost: eur('7.2'),
+    priceDiscount: eur('-6.6'),
+  },
+  lineItems: [
+    discountLine(1, {
+      lineItemCost: eur('40.0'),
+      discountedLineItemCost: eur('33.4'),
+      deliveryCost: { shippingCost: eur('4.1') },
+    }),
+    discountLine(2, {
+      lineItemCost: eur('12.35'),
+      deliveryCost: { shippingCost: eur('3.1') },
+    }),
+  ],
+});
+
+// Every amount converted by eBay, EUR being the original: 21.80 - 2.60 + 6.70 - 1.45 = 24.45.
+const convertedDiscountOrder = () => ({
+  ...ebayOrderDetail(),
+  pricingSummary: {
+    total: eur('24.45'),
+    deliveryCost: convertedAmount('7.45', 'USD', '6.70', 'EUR'),
+    priceDiscount: convertedAmount('-2.90', 'USD', '-2.60', 'EUR'),
+    deliveryDiscount: convertedAmount('-1.61', 'USD', '-1.45', 'EUR'),
+  },
+  lineItems: [
+    discountLine(1, {
+      lineItemCost: convertedAmount('24.22', 'USD', '21.80', 'EUR'),
+      discountedLineItemCost: convertedAmount('21.32', 'USD', '19.20', 'EUR'),
+      deliveryCost: { shippingCost: convertedAmount('5.83', 'USD', '5.25', 'EUR') },
+    }),
+  ],
+});
+
+type DiscountedBody = {
+  total: { amount: string };
+  deliveryCost: { amount: string };
+  priceDiscount: { amount: string };
+  deliveryDiscount: { amount: string };
+  items: {
+    lineTotal: { amount: string };
+    discountedLineTotal: { amount: string };
+    deliveryCost: { amount: string };
+  }[];
+};
+
+const cents = ({ amount }: { amount: string }) => Number(amount.replace('.', ''));
+const sumOf = (amounts: { amount: string }[]) => amounts.reduce((sum, a) => sum + cents(a), 0);
+
+/** The two ways of finding the total of an order back, in cents. */
+const rebuiltTotals = (body: DiscountedBody) => [
+  sumOf(body.items.map((item) => item.lineTotal)) -
+    cents(body.priceDiscount) +
+    cents(body.deliveryCost) -
+    cents(body.deliveryDiscount),
+  sumOf(body.items.map((item) => item.discountedLineTotal)) +
+    sumOf(body.items.map((item) => item.deliveryCost)),
+];
+
+const deliveryDiscountAmounts = {
+  total: euros('39.75'),
+  deliveryCost: euros('8.40'),
+  priceDiscount: euros('0.00'),
+  deliveryDiscount: euros('3.25'),
+  items: [
+    {
+      quantity: 2,
+      lineTotal: euros('34.60'),
+      discountedLineTotal: euros('34.60'),
+      deliveryCost: euros('5.15'),
+    },
+  ],
+};
+
+const priceDiscountAmounts = {
+  total: euros('52.95'),
+  deliveryCost: euros('7.20'),
+  priceDiscount: euros('6.60'),
+  deliveryDiscount: euros('0.00'),
+  items: [
+    {
+      lineTotal: euros('40.00'),
+      discountedLineTotal: euros('33.40'),
+      deliveryCost: euros('4.10'),
+    },
+    {
+      lineTotal: euros('12.35'),
+      discountedLineTotal: euros('12.35'),
+      deliveryCost: euros('3.10'),
+    },
+  ],
+};
+
+describe('order discounts', () => {
+  describe('order detail', () => {
+    it('should expose a delivery discount as a positive amount, the other amounts unchanged', async () => {
+      // Given
+      const page = new OrderDetailsPage();
+      page.ebayAnswers(deliveryDiscountOrder());
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject(deliveryDiscountAmounts);
+      expect(rebuiltTotals(res.body)).toEqual([3975, 3975]);
+    });
+
+    it('should expose a price discount and the discounted total of each line', async () => {
+      // Given
+      const page = new OrderDetailsPage();
+      page.ebayAnswers(priceDiscountOrder());
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject(priceDiscountAmounts);
+      expect(rebuiltTotals(res.body)).toEqual([5295, 5295]);
+    });
+
+    it('should answer 0.00 discounts in the currency of the total when there is none', async () => {
+      // Given
+      const page = new OrderDetailsPage();
+      page.ebayAnswers({
+        ...ebayOrderDetail(),
+        pricingSummary: { total: { value: '18.40', currency: 'USD' } },
+        lineItems: [discountLine(1, { lineItemCost: { value: '18.4', currency: 'USD' } })],
+      });
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.priceDiscount).toEqual({ amount: '0.00', currency: 'USD' });
+      expect(res.body.deliveryDiscount).toEqual({ amount: '0.00', currency: 'USD' });
+      expect(res.body.items[0].discountedLineTotal).toEqual({ amount: '18.40', currency: 'USD' });
+    });
+
+    it('should expose the discounts of a converted order with the values of eBay in the currency of the total', async () => {
+      // Given
+      const page = new OrderDetailsPage();
+      page.ebayAnswers(convertedDiscountOrder());
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({
+        priceDiscount: euros('2.60'),
+        deliveryDiscount: euros('1.45'),
+        items: [{ lineTotal: euros('21.80'), discountedLineTotal: euros('19.20') }],
+      });
+      expect(rebuiltTotals(res.body)).toEqual([2445, 2445]);
+    });
+
+    it.each([
+      [
+        'a price discount with 3 decimals',
+        { pricingSummary: { total: eur('39.75'), priceDiscount: eur('-1.234') } },
+      ],
+      [
+        'a delivery discount that is not a number',
+        { pricingSummary: { total: eur('39.75'), deliveryDiscount: eur('free') } },
+      ],
+      [
+        'a discounted line total with 3 decimals',
+        { lineItems: [discountLine(1, { discountedLineItemCost: eur('1.234') })] },
+      ],
+    ])('should answer 502 EBAY_API_ERROR when eBay sends %s', async (_label, override) => {
+      // Given
+      const page = new OrderDetailsPage();
+      page.ebayAnswers({ ...deliveryDiscountOrder(), ...override });
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(502);
+      expect(res.body.error.code).toBe('EBAY_API_ERROR');
+    });
+  });
+
+  describe('order list', () => {
+    it('should expose the same discounts as the detail with include=details', async () => {
+      // Given
+      const page = new OrdersPage();
+      page.ebayAnswersOrders([deliveryDiscountOrder(), priceDiscountOrder()]);
+
+      // When
+      const res = await page.get('?include=details');
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.items).toMatchObject([deliveryDiscountAmounts, priceDiscountAmounts]);
+    });
+
+    it('should leave the list without include free of the discount fields', async () => {
+      // Given
+      const page = new OrdersPage();
+      page.ebayAnswersOrders([deliveryDiscountOrder(), priceDiscountOrder()]);
+
+      // When
+      const res = await page.get();
+
+      // Then
+      expect(res.status).toBe(200);
+      for (const item of res.body.items) {
+        expect(item).not.toHaveProperty('priceDiscount');
+        expect(item).not.toHaveProperty('deliveryDiscount');
+        for (const line of item.items) expect(line).not.toHaveProperty('discountedLineTotal');
+      }
+    });
   });
 });
 

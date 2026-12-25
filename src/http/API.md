@@ -843,20 +843,20 @@ Les conditions de vente (paiement, expédition, retours) sont celles du compte `
 
 Format d'une commande :
 
-| Champ           | Type                                                                | Sens                                                                                                                               |
-| --------------- | ------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `id`            | chaîne                                                              | N° de commande eBay (`12-34567-89012`)                                                                                             |
-| `createdAt`     | date ISO UTC                                                        | Date de la commande                                                                                                                |
-| `status`        | `TO_SHIP`, `PARTIALLY_SHIPPED`, `SHIPPED`, `CANCELLED`              | Statut d'expédition                                                                                                                |
-| `paymentStatus` | `PAID`, `PENDING`, `FAILED`, `PARTIALLY_REFUNDED`, `FULLY_REFUNDED` | Statut de paiement eBay, recopié tel quel. Une commande remboursée garde son `status` d'expédition : seul ce champ le dit          |
-| `buyer`         | `{ username }`                                                      | Pseudo de l'acheteur (ni nom ni adresse)                                                                                           |
-| `total`         | `{ amount, currency }`                                              | Total payé par l'acheteur                                                                                                          |
-| `items`         | tableau                                                             | Lignes : `listingId`, `title`, `sku` (ou `null`), `quantity` (quantité achetée), `lineTotal` (prix de la ligne, quantité comprise) |
-| `shipTo`        | objet ou `null`                                                     | **Détail seulement** (ou liste avec `include=details`) : adresse de livraison                                                      |
+| Champ           | Type                                                                | Sens                                                                                                                                             |
+| --------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `id`            | chaîne                                                              | N° de commande eBay (`12-34567-89012`)                                                                                                           |
+| `createdAt`     | date ISO UTC                                                        | Date de la commande                                                                                                                              |
+| `status`        | `TO_SHIP`, `PARTIALLY_SHIPPED`, `SHIPPED`, `CANCELLED`              | Statut d'expédition                                                                                                                              |
+| `paymentStatus` | `PAID`, `PENDING`, `FAILED`, `PARTIALLY_REFUNDED`, `FULLY_REFUNDED` | Statut de paiement eBay, recopié tel quel. Une commande remboursée garde son `status` d'expédition : seul ce champ le dit                        |
+| `buyer`         | `{ username }`                                                      | Pseudo de l'acheteur (ni nom ni adresse)                                                                                                         |
+| `total`         | `{ amount, currency }`                                              | Total payé par l'acheteur                                                                                                                        |
+| `items`         | tableau                                                             | Lignes : `listingId`, `title`, `sku` (ou `null`), `quantity` (quantité achetée), `lineTotal` (prix de la ligne, quantité comprise, avant remise) |
+| `shipTo`        | objet ou `null`                                                     | **Détail seulement** (ou liste avec `include=details`) : adresse de livraison                                                                    |
 
 Le détail ajoute aussi les champs de facturation (voir plus bas).
 
-Devise des montants : un montant qu'eBay a converti (ex. remboursement payé dans la devise d'un acheteur étranger) est exposé dans la devise de `total`, avec la valeur qu'eBay donne dans cette devise, jamais avec un taux calculé par la gateway. Un remboursement sans valeur dans la devise de `total` → `502 EBAY_API_ERROR`. Une ligne, des frais de port ou une taxe sans valeur dans cette devise sont rendus tels qu'eBay les envoie, dans leur propre devise : vérifier `currency` avant d'additionner.
+Devise des montants : un montant qu'eBay a converti (ex. remboursement payé dans la devise d'un acheteur étranger) est exposé dans la devise de `total`, avec la valeur qu'eBay donne dans cette devise, jamais avec un taux calculé par la gateway. Un remboursement sans valeur dans la devise de `total` → `502 EBAY_API_ERROR`. Une ligne, des frais de port, une remise ou une taxe sans valeur dans cette devise sont rendus tels qu'eBay les envoie, dans leur propre devise : vérifier `currency` avant d'additionner.
 
 Une commande d'un autre vendeur répond `404 NOT_FOUND`, comme une commande inconnue.
 
@@ -913,21 +913,24 @@ curl -s "$GW/accounts/$ACCOUNT/orders?include=details&pageSize=100" -H "$AUTH"
 
 Même format, plus l'adresse de livraison et les champs utiles à une facture. Avec la liste en `include=details`, seule route qui expose le nom, l'e-mail et les adresses de l'acheteur ; jamais son téléphone. ebay-core ne stocke rien.
 
-| Champ                        | Type                                                | Sens                                                                                                                                                                                                               |
-| ---------------------------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `shipTo`                     | objet ou `null`                                     | Adresse de livraison                                                                                                                                                                                               |
-| `buyer.email`                | chaîne ou `null`                                    | Adresse **relais** fournie par eBay, pas la vraie. eBay ne l'envoie plus 14 jours après la commande                                                                                                                |
-| `buyer.fullName`             | chaîne ou `null`                                    | Nom de l'acheteur                                                                                                                                                                                                  |
-| `buyer.address`              | objet ou `null`                                     | Adresse d'inscription eBay de l'acheteur (pas celle de son moyen de paiement), mêmes champs que `shipTo` sans `fullName`. Son `countryCode` est le pays de l'acheteur ; le pays de livraison est celui de `shipTo` |
-| `deliveryCost`               | `{ amount, currency }` ou `null`                    | Frais de port de la commande, avant remise                                                                                                                                                                         |
-| `paidAt`                     | date ISO UTC ou `null`                              | Date du paiement ; `null` tant que la commande n'est pas payée                                                                                                                                                     |
-| `shippedAt`                  | date ISO UTC ou `null`                              | Date de la dernière expédition ; `null` si rien n'est expédié                                                                                                                                                      |
-| `shippingService`            | chaîne ou `null`                                    | Service d'expédition choisi (`shippingServiceCode` d'eBay)                                                                                                                                                         |
-| `shipments`                  | tableau de `{ carrier, trackingNumber, shippedAt }` | Envois de la commande (API 1.12.0), un par envoi eBay, dans l'ordre d'eBay : `carrier` (`shippingCarrierCode` d'eBay), `trackingNumber` (`null` sans numéro), `shippedAt` (ISO UTC) ; `[]` si rien n'est expédié   |
-| `items[].deliveryCost`       | `{ amount, currency }` ou `null`                    | Frais de port de la ligne                                                                                                                                                                                          |
-| `items[].ebayCollectedTaxes` | tableau de `{ type, amount, method }`               | Taxes collectées et reversées par eBay (ex. `VAT`, méthode `NET`) ; `[]` sans taxe                                                                                                                                 |
-| `refunds`                    | tableau de `{ amount, date, status }`               | Remboursements eBay de la commande (`date` ISO UTC ; `status` : `PENDING`, `REFUNDED`, `FAILED`) ; `[]` sans remboursement                                                                                         |
-| `refundedTotal`              | `{ amount, currency }`                              | Somme des remboursements `REFUNDED` seulement, calculée par la gateway ; `"0.00"` sans remboursement. Montant d'un avoir                                                                                           |
+| Champ                         | Type                                                | Sens                                                                                                                                                                                                               |
+| ----------------------------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `shipTo`                      | objet ou `null`                                     | Adresse de livraison                                                                                                                                                                                               |
+| `buyer.email`                 | chaîne ou `null`                                    | Adresse **relais** fournie par eBay, pas la vraie. eBay ne l'envoie plus 14 jours après la commande                                                                                                                |
+| `buyer.fullName`              | chaîne ou `null`                                    | Nom de l'acheteur                                                                                                                                                                                                  |
+| `buyer.address`               | objet ou `null`                                     | Adresse d'inscription eBay de l'acheteur (pas celle de son moyen de paiement), mêmes champs que `shipTo` sans `fullName`. Son `countryCode` est le pays de l'acheteur ; le pays de livraison est celui de `shipTo` |
+| `deliveryCost`                | `{ amount, currency }` ou `null`                    | Frais de port de la commande, avant remise                                                                                                                                                                         |
+| `priceDiscount`               | `{ amount, currency }`                              | Remise sur le prix des lignes (API 1.16.0), montant positif ; `"0.00"` sans remise                                                                                                                                 |
+| `deliveryDiscount`            | `{ amount, currency }`                              | Remise sur les frais de port de la commande (API 1.16.0), montant positif ; `"0.00"` sans remise                                                                                                                   |
+| `paidAt`                      | date ISO UTC ou `null`                              | Date du paiement ; `null` tant que la commande n'est pas payée                                                                                                                                                     |
+| `shippedAt`                   | date ISO UTC ou `null`                              | Date de la dernière expédition ; `null` si rien n'est expédié                                                                                                                                                      |
+| `shippingService`             | chaîne ou `null`                                    | Service d'expédition choisi (`shippingServiceCode` d'eBay)                                                                                                                                                         |
+| `shipments`                   | tableau de `{ carrier, trackingNumber, shippedAt }` | Envois de la commande (API 1.12.0), un par envoi eBay, dans l'ordre d'eBay : `carrier` (`shippingCarrierCode` d'eBay), `trackingNumber` (`null` sans numéro), `shippedAt` (ISO UTC) ; `[]` si rien n'est expédié   |
+| `items[].discountedLineTotal` | `{ amount, currency }`                              | Prix de la ligne après remise, quantité comprise (API 1.16.0) ; égal à `lineTotal` sans remise                                                                                                                     |
+| `items[].deliveryCost`        | `{ amount, currency }` ou `null`                    | Frais de port de la ligne, après remise (voir « Remises et total »)                                                                                                                                                |
+| `items[].ebayCollectedTaxes`  | tableau de `{ type, amount, method }`               | Taxes collectées et reversées par eBay (ex. `VAT`, méthode `NET`) ; `[]` sans taxe                                                                                                                                 |
+| `refunds`                     | tableau de `{ amount, date, status }`               | Remboursements eBay de la commande (`date` ISO UTC ; `status` : `PENDING`, `REFUNDED`, `FAILED`) ; `[]` sans remboursement                                                                                         |
+| `refundedTotal`               | `{ amount, currency }`                              | Somme des remboursements `REFUNDED` seulement, calculée par la gateway ; `"0.00"` sans remboursement. Montant d'un avoir                                                                                           |
 
 ```bash
 curl -s $GW/accounts/$ACCOUNT/orders/12-34567-89012 -H "$AUTH"
@@ -960,11 +963,14 @@ curl -s $GW/accounts/$ACCOUNT/orders/12-34567-89012 -H "$AUTH"
       "sku": "TSHIRT-M-BLEU",
       "quantity": 2,
       "lineTotal": { "amount": "39.80", "currency": "EUR" },
+      "discountedLineTotal": { "amount": "39.80", "currency": "EUR" },
       "deliveryCost": { "amount": "5.00", "currency": "EUR" },
       "ebayCollectedTaxes": []
     }
   ],
   "deliveryCost": { "amount": "5.00", "currency": "EUR" },
+  "priceDiscount": { "amount": "0.00", "currency": "EUR" },
+  "deliveryDiscount": { "amount": "0.00", "currency": "EUR" },
   "paidAt": "2026-11-30T09:16:00.000Z",
   "shippedAt": null,
   "shippingService": "FR_ColiposteColissimo",
@@ -992,6 +998,26 @@ curl -s $GW/accounts/$ACCOUNT/orders/12-34567-89012 -H "$AUTH"
 Chaque champ de `shipTo` et de `buyer.address` peut être `null` ; `shipTo` vaut `null` si eBay n'envoie aucune adresse. eBay cesse d'envoyer certaines données de l'acheteur : l'e-mail 14 jours après la commande, le nom et les lignes de rue de l'adresse (`addressLine1`, `addressLine2`) 90 jours après. Ces champs passent alors à `null`. Source : doc eBay Sell Fulfillment `getOrder`, types `ExtendedContact` (`buyer.buyerRegistrationAddress`, champs `email` et `fullName`) et `Address` (`addressLine1`, `addressLine2`).
 
 Remboursements : `refunds` reprend `paymentSummary.refunds` de `getOrder` (remboursements de toute la commande, pas ceux d'une ligne). Un remboursement `PENDING` ou `FAILED` n'entre pas dans `refundedTotal`. Ce montant suffit pour un avoir, total ou partiel ; `paymentStatus` (`PARTIALLY_REFUNDED`, `FULLY_REFUNDED`) dit s'il y en a un. La liste des commandes n'a ni `refunds` ni `refundedTotal`, sauf avec `include=details`.
+
+##### Remises et total
+
+| Montant                                               | Remise       |
+| ----------------------------------------------------- | ------------ |
+| `items[].lineTotal`, `deliveryCost` de la commande    | Avant remise |
+| `items[].discountedLineTotal`, `items[].deliveryCost` | Après remise |
+
+Pour `items[].deliveryCost`, « après remise » est constaté sur les réponses d'eBay ; eBay ne le documente pas.
+
+Deux calculs redonnent `total` :
+
+- `total` = somme des `lineTotal` − `priceDiscount` + `deliveryCost` − `deliveryDiscount`
+- `total` = somme des `discountedLineTotal` + somme des `items[].deliveryCost`
+
+Exemple inventé : une ligne à `50.00`, `priceDiscount` `5.00`, `deliveryCost` `8.00`, `deliveryDiscount` `3.00`. `total` = 50 − 5 + 8 − 3 = `50.00`. Côté ligne : `discountedLineTotal` `45.00` + `deliveryCost` `5.00` = `50.00`.
+
+- Calculer en centimes entiers, et compter un `deliveryCost` à `null` comme zéro.
+- Ne pas ajouter `ebayCollectedTaxes`, ni soustraire `refundedTotal`.
+- `adjustment` d'eBay (ajustement du montant de la commande) n'est pas exposé : garder un contrôle du résultat contre `total`.
 
 **Conséquence pour un client de facturation** : lire le détail de la commande peu après la vente, dans les 14 jours pour avoir l'e-mail, et garder de son côté ce dont la facture a besoin. ebay-core ne stocke rien et ne pourra pas les rendre plus tard.
 

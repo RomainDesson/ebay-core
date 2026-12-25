@@ -52,6 +52,12 @@ Ce que l'outil ne voit pas (sens d'un champ, nouvelle règle métier sur une mê
 - **Périmètre `listings:write` pour les clés à périmètres** : une entrée de `GATEWAY_SCOPED_KEYS` peut recevoir `listings:write`. Il n'ouvre que `PATCH /accounts/{id}/listings/{itemId}` et `PATCH /accounts/{id}/listings/{itemId}/variations/{sku}` (prix et quantité). Fin d'annonce, expédition et routes de comptes restent fermées à ce périmètre (`403 API_KEY_SCOPE_MISSING`). La version de l'API ne monte pas : ni route, ni corps, ni réponse ne changent. À donner avec `read`, pour relire l'annonce après une erreur d'écriture. Réglage : [OPERATIONS.md](OPERATIONS.md) ; routes : [API.md](src/http/API.md).
 - **Deux autorisations eBay de plus** : la connexion d'un compte demande aussi `sell.listing` et `sell.account.readonly`. `POST /accounts/{id}/listings/validate` (1.15.0) est la première route à les exiger. Les comptes déjà connectés passent à `reconnectRequired: true` et continuent de fonctionner. Pour les accorder : `POST /accounts/{id}/reauth`, une fois par compte. La version de l'API ne monte pas : ni route, ni corps, ni réponse ne changent. Procédure : [OPERATIONS.md](OPERATIONS.md#ajout-de-scopes-ebay--reconnexion-des-comptes).
 
+## 1.16.0
+
+Ajout, non cassant.
+
+- **Remises d'une commande** : le détail (`GET /accounts/{id}/orders/{orderId}`) et la liste en `include=details` ajoutent `priceDiscount` et `deliveryDiscount` (montants positifs, `"0.00"` sans remise) et, par ligne, `discountedLineTotal` (après remise, égal à `lineTotal` sans remise). Le client retrouve ainsi `total` au centime. `lineTotal` et `deliveryCost` gardent leur sens. La liste sans `include` et la réponse de l'envoi du suivi ne changent pas. Calcul : [API.md, « Remises et total »](src/http/API.md#remises-et-total).
+
 ## 1.15.0
 
 Ajout, non cassant.
