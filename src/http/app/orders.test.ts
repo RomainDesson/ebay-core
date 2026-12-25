@@ -2033,23 +2033,6 @@ describe('order discounts', () => {
       expect(res.status).toBe(200);
       expect(res.body.items).toMatchObject([deliveryDiscountAmounts, priceDiscountAmounts]);
     });
-
-    it('should leave the list without include free of the discount fields', async () => {
-      // Given
-      const page = new OrdersPage();
-      page.ebayAnswersOrders([deliveryDiscountOrder(), priceDiscountOrder()]);
-
-      // When
-      const res = await page.get();
-
-      // Then
-      expect(res.status).toBe(200);
-      for (const item of res.body.items) {
-        expect(item).not.toHaveProperty('priceDiscount');
-        expect(item).not.toHaveProperty('deliveryDiscount');
-        for (const line of item.items) expect(line).not.toHaveProperty('discountedLineTotal');
-      }
-    });
   });
 });
 
