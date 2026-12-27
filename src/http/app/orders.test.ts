@@ -646,6 +646,100 @@ describe('GET /accounts/:id/orders', () => {
     );
   });
 
+  describe('modifiedSince filter', () => {
+    const NOW = Date.parse('2026-12-27T12:00:00.000Z');
+    const DAY_MS = 24 * 60 * 60 * 1000;
+    const RECENT = '2026-12-15T00:00:00Z';
+    const at = (time: number) => new Date(time).toISOString();
+
+    beforeEach(() => {
+      jest.spyOn(Date, 'now').mockReturnValue(NOW);
+    });
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    it.each([
+      [
+        'alone, its offset converted to UTC',
+        'modifiedSince=2026-12-15T01:00:00%2B01:00',
+        'lastmodifieddate:[2026-12-15T00:00:00.000Z..]',
+      ],
+      [
+        'with status=shipped',
+        `modifiedSince=${RECENT}&status=shipped`,
+        'lastmodifieddate:[2026-12-15T00:00:00.000Z..],orderfulfillmentstatus:{FULFILLED|IN_PROGRESS}',
+      ],
+    ])('should send the lastmodifieddate filter %s', async (_label, query, filter) => {
+      // Given
+      const page = new OrdersPage();
+      page.ebayAnswers(0);
+
+      // When
+      await page.get(`?${query}`);
+
+      // Then
+      expect(page.ebayParams.filter).toBe(filter);
+    });
+
+    it('should keep status=to_ship, pagination and include=details with modifiedSince', async () => {
+      // Given
+      const page = new OrdersPage();
+      page.ebayAnswersOrders([ebayOrderDetail()], 25);
+
+      // When
+      const res = await page.get(
+        `?include=details&status=to_ship&modifiedSince=${RECENT}&page=3&pageSize=10`,
+      );
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ page: 3, pageSize: 10, total: 25 });
+      expect(res.body.items[0]).toHaveProperty('shipTo');
+      expect(page.ebayParams).toMatchObject({
+        filter:
+          'lastmodifieddate:[2026-12-15T00:00:00.000Z..],orderfulfillmentstatus:{NOT_STARTED|IN_PROGRESS}',
+        offset: 20,
+        limit: 10,
+      });
+    });
+
+    it('should accept a modifiedSince exactly 90 days back', async () => {
+      // Given
+      const page = new OrdersPage();
+      page.ebayAnswers(0);
+
+      // When
+      const res = await page.get(`?modifiedSince=${at(NOW - 90 * DAY_MS)}`);
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(page.ebayParams.filter).toBe(`lastmodifieddate:[${at(NOW - 90 * DAY_MS)}..]`);
+    });
+
+    it.each([
+      ['not an ISO 8601 date', 'modifiedSince=yesterday'],
+      ['in the future', `modifiedSince=${at(NOW + 1000)}`],
+      ['1 ms beyond 90 days', `modifiedSince=${at(NOW - 90 * DAY_MS - 1)}`],
+      ['sent together with since', `modifiedSince=${RECENT}&since=${RECENT}`],
+    ])(
+      'should answer 400 VALIDATION_ERROR for a modifiedSince %s, without calling eBay',
+      async (_label, query) => {
+        // Given
+        const page = new OrdersPage();
+
+        // When
+        const res = await page.get(`?${query}`);
+
+        // Then
+        expect(res.status).toBe(400);
+        expect(res.body.error.code).toBe('VALIDATION_ERROR');
+        expect(page.ebayRequest.get).not.toHaveBeenCalled();
+      },
+    );
+  });
+
   describe('account', () => {
     it('should answer 409 EBAY_AUTH_REQUIRED, without calling eBay, when the account lacks the fulfillment scope', async () => {
       // Given

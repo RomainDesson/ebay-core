@@ -22,10 +22,13 @@ export interface Shipment {
   shippedAt: string;
 }
 
-/** Filters already validated (orderService schemas): `since` is an ISO 8601 date in the past. */
+/** Filters already validated (orderService schemas): ISO 8601 dates in the past, never both. */
 export interface OrderQuery {
   status?: 'to_ship' | 'shipped';
+  /** Created since. */
   since?: string;
+  /** Modified since. */
+  modifiedSince?: string;
   /** Each order in the detail format (OrderDetails), from the same single getOrders call. */
   include?: 'details';
   page: number;
@@ -118,9 +121,13 @@ const FULFILLMENT_STATUSES: Partial<Record<string, Order['status']>> = {
 };
 
 // Built from validated values only: a fixed string per status, a re-serialized date.
-const filterOf = ({ status, since }: OrderQuery): string | undefined => {
+// One date filter only: with both, eBay silently ignores one.
+const filterOf = ({ status, since, modifiedSince }: OrderQuery): string | undefined => {
   const parts = [
     since === undefined ? undefined : `creationdate:[${new Date(since).toISOString()}..]`,
+    modifiedSince === undefined
+      ? undefined
+      : `lastmodifieddate:[${new Date(modifiedSince).toISOString()}..]`,
     status === undefined ? undefined : FULFILLMENT_FILTERS[status],
   ].filter((part) => part !== undefined);
   return parts.length > 0 ? parts.join(',') : undefined;
@@ -259,9 +266,10 @@ const fetchOrdersPage = async (
 
 /**
  * Orders of the seller named `sellerUsername` (Sell Fulfillment getOrders), one page. Without
- * `since`, eBay only returns the orders of the last 90 days. With include=details, each order is
- * in the detail format from the same call (eBay sends the same Order object as getOrder), shippedAt
- * null and no shipments: they would cost one getShippingFulfillments per order.
+ * `since` or `modifiedSince`, eBay only returns the orders of the last 90 days. With
+ * include=details, each order is in the detail format from the same call (eBay sends the same Order
+ * object as getOrder), shippedAt null and no shipments: they would cost one getShippingFulfillments
+ * per order.
  */
 export async function fetchOrders(
   client: EbayApiClient,

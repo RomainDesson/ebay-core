@@ -1,24 +1,46 @@
 import { z } from 'zod';
 import { paginationSchema } from '../pagination';
 
+/** How far back `modifiedSince` may go: 90 days. */
+const MODIFIED_SINCE_MAX_MS = 90 * 24 * 60 * 60 * 1000;
+
 /**
- * `status`: to_ship or shipped (absent: all); `since`: ISO 8601 date, not in the future;
+ * `status`: to_ship or shipped (absent: all); `since` (creation) or `modifiedSince` (last
+ * change, at most 90 days back), never both: ISO 8601 date, not in the future;
  * `include=details`: each order in the detail format.
  */
-export const listOrdersQuerySchema = paginationSchema.extend({
-  status: z.enum(['to_ship', 'shipped']).describe('Absent: all orders').optional(),
-  since: z.iso
-    .datetime({ offset: true })
-    .refine((since) => Date.parse(since) <= Date.now(), 'since must not be in the future')
-    .describe('ISO 8601 date, not in the future; absent: the last 90 days')
-    .optional(),
-  include: z
-    .enum(['details'])
-    .describe(
-      'details: each order with the fields of the order detail (buyer, addresses, billing), shippedAt always null',
-    )
-    .optional(),
-});
+export const listOrdersQuerySchema = paginationSchema
+  .extend({
+    status: z.enum(['to_ship', 'shipped']).describe('Absent: all orders').optional(),
+    since: z.iso
+      .datetime({ offset: true })
+      .refine((since) => Date.parse(since) <= Date.now(), 'since must not be in the future')
+      .describe(
+        'Orders created since: ISO 8601 date, not in the future; absent: the last 90 days; not with modifiedSince',
+      )
+      .optional(),
+    modifiedSince: z.iso
+      .datetime({ offset: true })
+      .refine((since) => Date.parse(since) <= Date.now(), 'modifiedSince must not be in the future')
+      .refine(
+        (since) => Date.parse(since) >= Date.now() - MODIFIED_SINCE_MAX_MS,
+        'modifiedSince must be at most 90 days back',
+      )
+      .describe(
+        'Orders modified since, shipping or any other change: ISO 8601 date, at most 90 days back, not in the future; not with since',
+      )
+      .optional(),
+    include: z
+      .enum(['details'])
+      .describe(
+        'details: each order with the fields of the order detail (buyer, addresses, billing), shippedAt always null',
+      )
+      .optional(),
+  })
+  .refine((query) => query.since === undefined || query.modifiedSince === undefined, {
+    path: ['modifiedSince'],
+    message: 'modifiedSince cannot be combined with since',
+  });
 
 /**
  * eBay order ids: 27-12345-67890. Anything else, the legacy itemId-transactionId included

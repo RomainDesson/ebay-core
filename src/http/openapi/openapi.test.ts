@@ -155,7 +155,7 @@ describe('OpenAPI document', () => {
 
       // Then
       expect(doc.openapi).toBe('3.1.0');
-      expect(get(info, 'version')).toBe('1.16.0');
+      expect(get(info, 'version')).toBe('1.17.0');
       expect(typeof get(info, 'title')).toBe('string');
       expect((get(info, 'title') as string).length).toBeGreaterThan(0);
     });
@@ -683,6 +683,18 @@ describe('OpenAPI document', () => {
       expect(get(parameter(ORDERS, 'status'), 'schema', 'enum')).toEqual(['to_ship', 'shipped']);
       expect(get(since, 'schema', 'format')).toBe('date-time');
       expect(JSON.stringify(since)).toContain('future');
+    });
+
+    it('should accept an optional modifiedSince date-time on the orders', () => {
+      // Given
+      const modifiedSince = parameter(ORDERS, 'modifiedSince');
+
+      // When / Then
+      expect(modifiedSince.in).toBe('query');
+      expect(modifiedSince.required).not.toBe(true);
+      expect(get(modifiedSince, 'schema')).toMatchObject({ type: 'string', format: 'date-time' });
+      expect(JSON.stringify(modifiedSince)).toContain('future');
+      expect(JSON.stringify(modifiedSince)).toContain('90 days');
     });
   });
 
