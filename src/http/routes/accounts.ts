@@ -131,7 +131,7 @@ export function accountsRouter(
     }),
   );
 
-  // Seller orders, one page: ?status=to_ship|shipped&since=&page=&pageSize= (validated by the service).
+  // Seller orders, one page: ?status=&since=|modifiedSince=&include=&page=&pageSize= (validated by the service).
   router.get(
     '/accounts/:id/orders',
     asyncHandler(async (req, res) => {

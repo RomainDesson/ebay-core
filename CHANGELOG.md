@@ -63,6 +63,12 @@ Ajout, non cassant.
 
 Règles et relances : [API.md, « Messages »](src/http/API.md#messages).
 
+## 1.17.0
+
+Ajout, non cassant.
+
+- **Commandes modifiées depuis une date** : `GET /accounts/{id}/orders` accepte `modifiedSince` (ISO 8601, pas dans le futur, 90 jours en arrière au plus). `since` porte sur la date de création ; `modifiedSince` porte sur la dernière modification et retrouve une commande ancienne expédiée récemment. Compatible avec `status` et `include=details` ; avec `since` → `400 VALIDATION_ERROR`. Sans `modifiedSince`, rien ne change. Une commande revient aussi pour d'autres raisons que son expédition. Règles de lecture : [API.md, « Commandes modifiées »](src/http/API.md#commandes-modifiées).
+
 ## 1.16.0
 
 Ajout, non cassant.
