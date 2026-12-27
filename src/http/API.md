@@ -864,11 +864,16 @@ Une commande d'un autre vendeur répond `404 NOT_FOUND`, comme une commande inco
 
 Paginé. Filtres facultatifs :
 
-| Paramètre | Valeurs                                                                                      | Défaut            |
-| --------- | -------------------------------------------------------------------------------------------- | ----------------- |
-| `status`  | `to_ship` (pas ou partiellement expédiées) ou `shipped` (expédiées, y compris partiellement) | toutes            |
-| `since`   | date ISO 8601, pas dans le futur                                                             | 90 derniers jours |
-| `include` | `details` : chaque commande au format du détail (voir plus bas)                              | format `Order`    |
+| Paramètre       | Valeurs                                                                                                     | Défaut            |
+| --------------- | ----------------------------------------------------------------------------------------------------------- | ----------------- |
+| `status`        | `to_ship` (pas ou partiellement expédiées) ou `shipped` (expédiées, y compris partiellement)                | toutes            |
+| `since`         | commandes **créées** depuis : date ISO 8601, pas dans le futur                                              | 90 derniers jours |
+| `modifiedSince` | commandes **modifiées** depuis (API 1.17.0) : date ISO 8601, pas dans le futur, 90 jours en arrière au plus | pas de filtre     |
+| `include`       | `details` : chaque commande au format du détail (voir plus bas)                                             | format `Order`    |
+
+`since` et `modifiedSince` ensemble → `400 VALIDATION_ERROR`.
+
+Pour remonter au plus loin avec `modifiedSince`, passer maintenant − 89 jours : une date à la limite des 90 jours peut être refusée à l'arrivée de la requête, ou au milieu d'une lecture page par page.
 
 Une commande partiellement expédiée apparaît dans `to_ship` et dans `shipped` : eBay n'accepte pas d'autre filtre.
 
@@ -908,6 +913,19 @@ curl -s "$GW/accounts/$ACCOUNT/orders?status=to_ship&since=2026-11-01T00:00:00Z"
 ```bash
 curl -s "$GW/accounts/$ACCOUNT/orders?include=details&pageSize=100" -H "$AUTH"
 ```
+
+##### Commandes modifiées
+
+`modifiedSince` retrouve une commande ancienne expédiée récemment, que `since` (date de création) manquerait : l'expédition change la date de modification chez eBay.
+
+```bash
+curl -s "$GW/accounts/$ACCOUNT/orders?status=shipped&modifiedSince=2026-12-01T00:00:00Z" -H "$AUTH"
+```
+
+- **Une commande revient aussi pour d'autres raisons** que son expédition. Pour savoir si elle vient d'être expédiée, lire `shippedAt` dans son détail (`GET /accounts/:id/orders/:orderId`) : il vaut toujours `null` dans la liste en `include=details`.
+- `total` et la pagination portent sur les commandes modifiées depuis cette date (et du `status` demandé), pas sur toutes les commandes.
+- Une commande modifiée entre la lecture de deux pages peut être sautée ou répétée. Dédoublonner par `id`, et faire se recouvrir les passages : partir d'un peu avant le début du passage précédent.
+- Un numéro de suivi ajouté après l'expédition ne fait pas forcément revenir la commande : ce cas n'est pas garanti.
 
 #### `GET /accounts/:id/orders/:orderId` — détail d'une commande
 
