@@ -377,12 +377,24 @@ describe('parseConfig', () => {
         'accounts:connect',
         'listings:write',
         'listings:validate',
+        'messages:send',
       ]);
     });
 
     it('should accept the listings:validate scope', () => {
       // Given
       const scopes = ['listings:validate'];
+
+      // When
+      const config = parseConfig(envWith([entry({ scopes })]));
+
+      // Then
+      expect(config.http.scopedApiKeys).toEqual([{ name: 'facturbay', sha256: HASH, scopes }]);
+    });
+
+    it('should accept the messages:send scope', () => {
+      // Given
+      const scopes = ['messages:send'];
 
       // When
       const config = parseConfig(envWith([entry({ scopes })]));

@@ -52,6 +52,17 @@ Ce que l'outil ne voit pas (sens d'un champ, nouvelle règle métier sur une mê
 - **Périmètre `listings:write` pour les clés à périmètres** : une entrée de `GATEWAY_SCOPED_KEYS` peut recevoir `listings:write`. Il n'ouvre que `PATCH /accounts/{id}/listings/{itemId}` et `PATCH /accounts/{id}/listings/{itemId}/variations/{sku}` (prix et quantité). Fin d'annonce, expédition et routes de comptes restent fermées à ce périmètre (`403 API_KEY_SCOPE_MISSING`). La version de l'API ne monte pas : ni route, ni corps, ni réponse ne changent. À donner avec `read`, pour relire l'annonce après une erreur d'écriture. Réglage : [OPERATIONS.md](OPERATIONS.md) ; routes : [API.md](src/http/API.md).
 - **Deux autorisations eBay de plus** : la connexion d'un compte demande aussi `sell.listing` et `sell.account.readonly`. `POST /accounts/{id}/listings/validate` (1.15.0) est la première route à les exiger. Les comptes déjà connectés passent à `reconnectRequired: true` et continuent de fonctionner. Pour les accorder : `POST /accounts/{id}/reauth`, une fois par compte. La version de l'API ne monte pas : ni route, ni corps, ni réponse ne changent. Procédure : [OPERATIONS.md](OPERATIONS.md#ajout-de-scopes-ebay--reconnexion-des-comptes).
 
+## 1.18.0
+
+Ajout, non cassant.
+
+- **Écrire à l'acheteur d'une commande** : `POST /accounts/{id}/messages`, corps `{ orderId, text }`, répond `{ "status": "SENT" }`. Le destinataire est l'acheteur de la commande : le pseudo ne se donne pas. Texte de 1 à 2 000 caractères, sans lien, e-mail ni HTML.
+- **`Idempotency-Key` obligatoire** sur cette route, la première dans ce cas. Un message n'est jamais renvoyé par la gateway.
+- **Deux codes d'erreur** : `422 MESSAGE_CONTENT_REJECTED` (rien n'est parti) et `502 MESSAGE_DELIVERY_UNKNOWN` (le message est peut-être parti, ne pas renvoyer). `EBAY_SCOPE_MISSING` peut aussi sortir ici.
+- **Périmètre de clé `messages:send`** : il n'ouvre que cette route. Réglage : [OPERATIONS.md](OPERATIONS.md).
+
+Règles et relances : [API.md, « Messages »](src/http/API.md#messages).
+
 ## 1.16.0
 
 Ajout, non cassant.

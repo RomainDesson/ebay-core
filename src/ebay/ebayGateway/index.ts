@@ -26,8 +26,10 @@ import {
   type ListingRevision,
   reviseInventoryStatus,
 } from '../ebayListings';
+import { sendBuyerMessage } from '../ebayMessages';
 import {
   createShippingFulfillment,
+  fetchBuyerUsername,
   fetchLinesToShip,
   fetchOrder,
   fetchOrderSummary,
@@ -48,6 +50,7 @@ import {
   INVENTORY_READ_SCOPE,
   INVENTORY_SCOPE,
   LISTING_SCOPE,
+  MESSAGE_SCOPE,
 } from '../scopes';
 
 export type {
@@ -137,6 +140,16 @@ export interface EbayGateway {
     shipment: Shipment,
     onWritten?: () => void,
   ): Promise<Order>;
+  /**
+   * Username of the buyer of an order of the account's seller, to write to; NOT_FOUND when
+   * unknown. EBAY_SCOPE_MISSING unless the account can also send, before any read.
+   */
+  getOrderRecipient(accountId: string, orderId: string): Promise<string>;
+  /**
+   * Sends one message, never replayed. Once the send is attempted, only EBAY_REQUEST_REJECTED
+   * (not sent) or MESSAGE_DELIVERY_UNKNOWN; any other error means that nothing was sent.
+   */
+  sendMessage(accountId: string, username: string, text: string): Promise<void>;
   /** Feedback received by the account's seller, newest first, with the order id of each line; no scope needed. */
   listFeedback(
     accountId: string,
@@ -346,6 +359,25 @@ export function createEbayGateway({ clients }: EbayGatewayDependencies): EbayGat
       );
       onWritten?.();
       return readAfterWrite(() => getOrderSummary(accountId, orderId));
+    },
+
+    async getOrderRecipient(accountId, orderId) {
+      return clients.withAccount(
+        accountId,
+        (client) => fetchBuyerUsername(client, orderId, sellerUsernameOf(client)),
+        {
+          requiredScopes: [FULFILLMENT_SCOPE, MESSAGE_SCOPE],
+          missingScopeCode: 'EBAY_SCOPE_MISSING',
+        },
+      );
+    },
+
+    async sendMessage(accountId, username, text) {
+      await clients.withAccount(accountId, (client) => sendBuyerMessage(client, username, text), {
+        requiredScopes: [MESSAGE_SCOPE],
+        missingScopeCode: 'EBAY_SCOPE_MISSING',
+        write: true,
+      });
     },
 
     async listFeedback(accountId, query) {

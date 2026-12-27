@@ -19,12 +19,22 @@ const ORDER: Order = {
 
 const setup = () => {
   const ebay: jest.Mocked<
-    Pick<EbayGateway, 'listOrders' | 'getOrder' | 'shipOrder' | 'getOrderSummary'>
+    Pick<
+      EbayGateway,
+      | 'listOrders'
+      | 'getOrder'
+      | 'shipOrder'
+      | 'getOrderSummary'
+      | 'getOrderRecipient'
+      | 'sendMessage'
+    >
   > = {
     listOrders: jest.fn(),
     getOrder: jest.fn(),
     shipOrder: jest.fn().mockResolvedValue(ORDER),
     getOrderSummary: jest.fn().mockResolvedValue({ ...ORDER, status: 'SHIPPED' }),
+    getOrderRecipient: jest.fn(),
+    sendMessage: jest.fn(),
   };
   const { store } = createInMemoryIdempotencyStore();
   const service = new OrderService({ ebay, idempotency: new IdempotencyGuard({ store }) });

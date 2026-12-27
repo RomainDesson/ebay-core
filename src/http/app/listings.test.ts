@@ -224,7 +224,12 @@ const setup = (account: Account | null = connectedAccount(), config = EBAY_CONFI
         marketplaceId: 'EBAY_FR',
       }),
       listingService: new ListingService({ ebay, idempotency }),
-      orderService: { listOrders: jest.fn(), getOrder: jest.fn(), shipOrder: jest.fn() },
+      orderService: {
+        listOrders: jest.fn(),
+        getOrder: jest.fn(),
+        shipOrder: jest.fn(),
+        sendMessage: jest.fn(),
+      },
       feedbackService: { listFeedback: jest.fn() },
     },
     http: HTTP,

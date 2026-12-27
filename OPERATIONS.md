@@ -68,6 +68,16 @@ Rotation suite à une fuite : changer d'abord la clé qui a fuité (`GATEWAY_API
 
 Après un délai dépassé ou un `EBAY_API_ERROR` sur cette route, la réponse d'eBay est inconnue : en cas de doute, vérifier aussi les annonces actives du compte.
 
+## `MESSAGE_DELIVERY_UNKNOWN` : message peut-être parti
+
+`POST /accounts/:id/messages` répond `502 MESSAGE_DELIVERY_UNKNOWN` quand l'envoi a été tenté sans réponse claire d'eBay. La gateway ne renvoie jamais.
+
+1. Ne pas renvoyer, ni changer de clé d'idempotence.
+2. Regarder la messagerie eBay du vendeur : le message y est ou non.
+3. Absent : attendre et regarder encore avant de décider d'un nouvel envoi, avec une nouvelle clé.
+
+La ligne de log `request failed` porte le status HTTP d'eBay s'il a répondu, jamais le texte ni le pseudo. Si la base tombe juste après l'envoi, le client reçoit quand même le bon résultat et la clé reste « en cours » jusqu'à 24 h ; cette panne n'est pas loguée par la route.
+
 ## Ajout de scopes eBay : reconnexion des comptes
 
 La liste des scopes demandés à eBay est unique (`EBAY_SCOPES`, `src/ebay/scopes.ts`). Une version qui en ajoute impose de reconnecter chaque compte, une fois.
@@ -498,6 +508,7 @@ But : l'app de facturation connecte elle-même des comptes eBay (bouton « Conne
    ```
    (Pour que l'app modifie aussi prix et quantité des annonces, ajouter `"listings:write"` à `scopes`, avec `"read"` : sans lui, l'app ne peut pas relire l'annonce après une erreur d'écriture, voir « Relire avant de relancer » dans [src/http/API.md](src/http/API.md).)
    (Pour qu'un client fasse contrôler une annonce avant sa création, ajouter `"listings:validate"` : il n'ouvre que `POST /accounts/:id/listings/validate`, séparément de `"listings:write"`. Rien n'est publié.)
+   (Pour qu'un client écrive aux acheteurs, ajouter `"messages:send"` : il n'ouvre que `POST /accounts/:id/messages`. Ne le donner qu'au client qui en a besoin : un message parti ne se rappelle pas.)
    `name` : minuscules, chiffres et `-`. Limite propre à la clé (facultatif) : ajouter `"rateLimitMax":<entier > 0>` dans son objet (requêtes par fenêtre `RATE_LIMIT_WINDOW_MS`, sinon `RATE_LIMIT_MAX`). Plusieurs clés : plusieurs objets dans le tableau, noms et empreintes différents. Plusieurs URL de retour : séparées par des virgules, `https://` seulement, sans `#`. Le client doit envoyer l'URL **à l'identique** (même chemin, même `/` final). Une erreur de format arrête le démarrage avec la variable en cause (jamais sa valeur).
 3. **Recréer l'instance** (un conteneur ne relit son fichier d'environnement qu'à sa création ; la version reste celle de `.env`) :
    ```bash

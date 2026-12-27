@@ -26,6 +26,23 @@ export const listOrdersQuerySchema = paginationSchema.extend({
  */
 export const orderIdSchema = z.string().regex(/^\d{2}-\d{5}-\d{5}$/);
 
+/** Message to the buyer of an order: the recipient is never in the request. */
+export const sendMessageSchema = z.strictObject({
+  orderId: z
+    .string()
+    .describe(
+      'eBay order id (12-34567-89012), whose buyer gets the message; malformed → NOT_FOUND',
+    ),
+  text: z
+    .string()
+    .trim()
+    .min(1)
+    .max(2000)
+    .describe(
+      'Plain text, trimmed, then 1 to 2000 characters; a link, an e-mail address or HTML → MESSAGE_CONTENT_REJECTED',
+    ),
+});
+
 /**
  * Shipping a whole order: `carrier` is eBay's shippingCarrierCode (eBay validates the code
  * itself: no closed list here), `shippedAt` an ISO 8601 UTC date not in the future.

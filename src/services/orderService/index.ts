@@ -1,12 +1,28 @@
+import type { MessageSent } from '../../contract';
 import type { EbayGateway, Order, OrderDetails, OrderListDetails } from '../../ebay';
 import { parseAccountId, parseId, parseWith } from '../../validation';
 import type { IdempotencyGuard } from '../idempotency';
+import { idempotencyKeySchema } from '../idempotency/schemas';
 import type { Page } from '../pagination';
-import { listOrdersQuerySchema, orderIdSchema, shipOrderSchema } from './schemas';
+import { assertAllowedContent } from './messageContent';
+import {
+  listOrdersQuerySchema,
+  orderIdSchema,
+  sendMessageSchema,
+  shipOrderSchema,
+} from './schemas';
 
 export interface OrderServiceDependencies {
-  ebay: Pick<EbayGateway, 'listOrders' | 'getOrder' | 'getOrderSummary' | 'shipOrder'>;
-  idempotency: Pick<IdempotencyGuard, 'run'>;
+  ebay: Pick<
+    EbayGateway,
+    | 'listOrders'
+    | 'getOrder'
+    | 'getOrderSummary'
+    | 'shipOrder'
+    | 'getOrderRecipient'
+    | 'sendMessage'
+  >;
+  idempotency: Pick<IdempotencyGuard, 'run' | 'send'>;
 }
 
 /** Order use cases, per account; eBay is called on each request (no cache). */
@@ -73,5 +89,36 @@ export class OrderService {
         ),
       () => this.deps.ebay.getOrderSummary(accountId, orderId),
     );
+  }
+
+  /**
+   * Sends a message to the buyer of an order, at most once per Idempotency-Key (mandatory). The
+   * order is read before the key is reserved: a failed read sends nothing and leaves the key free.
+   */
+  async sendMessage(
+    accountId: string,
+    body: unknown,
+    idempotencyKey: string | undefined,
+  ): Promise<MessageSent> {
+    parseAccountId(accountId);
+    const message = parseWith(
+      sendMessageSchema,
+      body,
+      'Invalid body: orderId, text (1 to 2000 characters), and nothing else',
+    );
+    const key = parseWith(
+      idempotencyKeySchema,
+      idempotencyKey,
+      'Idempotency-Key header required: 1 to 255 printable ASCII characters',
+    );
+    parseId(orderIdSchema, message.orderId, 'Order not found');
+    assertAllowedContent(message.text);
+
+    const recipient = await this.deps.ebay.getOrderRecipient(accountId, message.orderId);
+    await this.deps.idempotency.send(
+      { accountId, key, route: `POST /accounts/${accountId}/messages`, body: message },
+      () => this.deps.ebay.sendMessage(accountId, recipient, message.text),
+    );
+    return { status: 'SENT' };
   }
 }
