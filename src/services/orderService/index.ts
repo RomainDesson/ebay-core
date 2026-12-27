@@ -100,6 +100,7 @@ export class OrderService {
     body: unknown,
     idempotencyKey: string | undefined,
   ): Promise<MessageSent> {
+    const startedAt = performance.now();
     parseAccountId(accountId);
     const message = parseWith(
       sendMessageSchema,
@@ -117,7 +118,7 @@ export class OrderService {
     const recipient = await this.deps.ebay.getOrderRecipient(accountId, message.orderId);
     await this.deps.idempotency.send(
       { accountId, key, route: `POST /accounts/${accountId}/messages`, body: message },
-      () => this.deps.ebay.sendMessage(accountId, recipient, message.text),
+      () => this.deps.ebay.sendMessage(accountId, recipient, message.text, startedAt),
     );
     return { status: 'SENT' };
   }

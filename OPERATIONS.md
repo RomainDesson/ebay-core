@@ -70,7 +70,7 @@ Après un délai dépassé ou un `EBAY_API_ERROR` sur cette route, la réponse d
 
 ## `MESSAGE_DELIVERY_UNKNOWN` : message peut-être parti
 
-`POST /accounts/:id/messages` répond `502 MESSAGE_DELIVERY_UNKNOWN` quand l'envoi a été tenté sans réponse claire d'eBay. La gateway ne renvoie jamais.
+`POST /accounts/:id/messages` répond `502 MESSAGE_DELIVERY_UNKNOWN` quand l'envoi a été tenté sans réponse claire d'eBay (30 s au plus). La gateway ne renvoie jamais.
 
 1. Ne pas renvoyer, ni changer de clé d'idempotence.
 2. Regarder la messagerie eBay du vendeur : le message y est ou non.

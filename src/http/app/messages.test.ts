@@ -1,4 +1,4 @@
-import { AxiosError, AxiosHeaders, type InternalAxiosRequestConfig } from 'axios';
+import { AxiosError, AxiosHeaders, CanceledError, type InternalAxiosRequestConfig } from 'axios';
 import request from 'supertest';
 import {
   createEbayClientFactory,
@@ -49,7 +49,7 @@ const ORDER = {
   ],
 };
 
-const httpError = (status?: number, errorId?: number, code = 'ERR_BAD_RESPONSE') => {
+const httpError = (status?: number, errorId?: unknown, code = 'ERR_BAD_RESPONSE') => {
   const config = {
     method: 'post',
     url: SEND_URL,
@@ -530,6 +530,28 @@ describe('POST /accounts/:id/messages', () => {
     });
   });
 
+  describe('refusal with an unexpected errorId', () => {
+    it.each<[string, unknown]>([
+      ['null', null],
+      ['an object', { id: 355006 }],
+      ['an object that has no string form', { toString: null }],
+    ])('should answer 422 without ebayErrorCode when errorId is %s', async (_name, errorId) => {
+      // Given
+      const page = new MessagesPage({ sends: [httpError(400, errorId), SENT] });
+
+      // When
+      const refused = await page.send();
+      const retried = await page.send();
+
+      // Then
+      expect(refused.status).toBe(422);
+      expect(refused.body.error.code).toBe('EBAY_REQUEST_REJECTED');
+      expect(refused.body.error.details?.ebayErrorCode).toBeUndefined();
+      expect(retried.status).toBe(200);
+      expect(page.sends()).toHaveLength(2);
+    });
+  });
+
   describe('unknown delivery', () => {
     it.each<[string, Error]>([
       ['eBay 302', httpError(302)],
@@ -621,6 +643,129 @@ describe('POST /accounts/:id/messages', () => {
       expect(res.body.error.code).toBe('EBAY_REQUEST_REJECTED');
       expect(retried.status).toBe(409);
       expect(retried.body.error.code).toBe('IDEMPOTENCY_IN_PROGRESS');
+      expect(page.sends()).toHaveLength(1);
+    });
+  });
+
+  describe('no late send', () => {
+    // Only the clock is faked (Date, performance, hrtime): timers and I/O stay real.
+    beforeEach(() => {
+      jest.useFakeTimers({
+        doNotFake: [
+          'nextTick',
+          'queueMicrotask',
+          'setImmediate',
+          'clearImmediate',
+          'setTimeout',
+          'clearTimeout',
+          'setInterval',
+          'clearInterval',
+        ],
+      });
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    /** The first order read takes `ms`. */
+    const slowRead = (page: MessagesPage, ms: number) => {
+      const read = page.ebayRequest.get.getMockImplementation() as typeof page.ebayRequest.get;
+      let slow = true;
+      page.ebayRequest.get.mockImplementation(async (url, config) => {
+        if (slow && url.includes('/sell/fulfillment/')) {
+          slow = false;
+          jest.advanceTimersByTime(ms);
+        }
+        return read(url, config);
+      });
+    };
+
+    /** The token expires after the order read: the send refreshes it first, in `ms`. */
+    const slowRefresh = (page: MessagesPage, ms: number) => {
+      const tokens = (expiresInMs: number) => ({
+        accessToken: 'access',
+        accessTokenExpiresAt: new Date(Date.now() + expiresInMs),
+        refreshToken: 'refresh-token',
+        refreshTokenExpiresAt: null,
+      });
+      page.tokenStore.get
+        .mockResolvedValueOnce(tokens(60 * 60 * 1000))
+        .mockResolvedValueOnce(tokens(0))
+        .mockResolvedValueOnce(tokens(0));
+      page.ebayRequest.postForm.mockImplementationOnce(async () => {
+        jest.advanceTimersByTime(ms);
+        return { data: { access_token: 'new-access', expires_in: 7200 } };
+      });
+    };
+
+    it.each<[string, (page: MessagesPage) => void]>([
+      ['the order read takes 20 s', (page) => slowRead(page, 20_000)],
+      [
+        'the order read (12 s) and a refresh after the reservation (9 s) add up',
+        (page) => {
+          slowRead(page, 12_000);
+          slowRefresh(page, 9_000);
+        },
+      ],
+    ])('should send nothing when %s, and free the key', async (_name, slowDown) => {
+      // Given
+      const page = new MessagesPage();
+      slowDown(page);
+
+      // When
+      const late = await page.send();
+      const sentLate = page.sends().length;
+      const retried = await page.send();
+
+      // Then
+      expect(late.status).toBe(502);
+      expect(late.body.error.code).toBe('EBAY_API_ERROR');
+      expect(sentLate).toBe(0);
+      expect(retried.status).toBe(200);
+      expect(page.sends()).toHaveLength(1);
+    });
+
+    it('should still send just under 20 s', async () => {
+      // Given
+      const page = new MessagesPage();
+      slowRead(page, 19_999);
+
+      // When
+      const res = await page.send();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(page.sends()).toHaveLength(1);
+    });
+  });
+
+  describe('total duration of the send', () => {
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    it('should abort the send after 30 s overall, and keep the key', async () => {
+      // Given: axios' `timeout` only bounds inactivity, a trickling answer never trips it.
+      const deadline = new AbortController();
+      const timeout = jest.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+      const page = new MessagesPage();
+      page.ebayRequest.post.mockImplementationOnce(async (_url, _body, config) => {
+        // The deadline passes while eBay is still answering.
+        deadline.abort();
+        if ((config as { signal?: AbortSignal }).signal?.aborted) throw new CanceledError();
+        return SENT;
+      });
+
+      // When
+      const res = await page.send();
+      const retried = await page.send();
+
+      // Then
+      expect(res.status).toBe(502);
+      expect(res.body.error.code).toBe('MESSAGE_DELIVERY_UNKNOWN');
+      expect(timeout).toHaveBeenCalledWith(30_000);
+      expect(retried.status).toBe(409);
       expect(page.sends()).toHaveLength(1);
     });
   });

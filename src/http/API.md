@@ -919,6 +919,8 @@ curl -s "$GW/accounts/$ACCOUNT/orders?status=to_ship&since=2026-11-01T00:00:00Z"
 curl -s "$GW/accounts/$ACCOUNT/orders?include=details&pageSize=100" -H "$AUTH"
 ```
 
+**`status=shipped` peut renvoyer une commande `CANCELLED`** : le filtre d'eBay porte sur l'expédition, pas sur l'annulation. Relire le `status` de chaque commande avant d'agir, par exemple avant d'[écrire à l'acheteur](#messages).
+
 ##### Commandes modifiées
 
 `modifiedSince` retrouve une commande ancienne expédiée récemment, que `since` (date de création) manquerait : l'expédition change la date de modification chez eBay.
@@ -1092,7 +1094,9 @@ curl -s -X POST $GW/accounts/$ACCOUNT/messages -H "$AUTH" \
 
 `SENT` : eBay a accepté le message. La réponse est la même à la relance.
 
-La gateway n'exclut aucune commande de ce vendeur : une commande annulée ou remboursée reçoit aussi le message. Ce choix appartient au client. Délai d'attente du client : plus de 60 s.
+La gateway n'exclut aucune commande de ce vendeur : une commande annulée ou remboursée reçoit aussi le message. Ce choix appartient au client : relire le `status` de la commande avant d'écrire.
+
+**Durée** : la gateway n'envoie plus rien 20 s après le début de la demande (`502 EBAY_API_ERROR`, clé libérée), et l'envoi lui-même dure 30 s au plus. Un message part donc dans les 20 s, et son issue est connue en 50 s environ. Si eBay traîne avant l'envoi, la réponse d'erreur peut arriver plus tard, mais rien ne part. Le client attend **au moins 60 s**. S'il coupe avant, le résultat est inconnu.
 
 ##### Contenu refusé
 

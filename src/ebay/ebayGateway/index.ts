@@ -148,8 +148,9 @@ export interface EbayGateway {
   /**
    * Sends one message, never replayed. Once the send is attempted, only EBAY_REQUEST_REJECTED
    * (not sent) or MESSAGE_DELIVERY_UNKNOWN; any other error means that nothing was sent.
+   * `startedAt`: performance.now() at the start of the request; 20 s later, nothing is sent.
    */
-  sendMessage(accountId: string, username: string, text: string): Promise<void>;
+  sendMessage(accountId: string, username: string, text: string, startedAt: number): Promise<void>;
   /** Feedback received by the account's seller, newest first, with the order id of each line; no scope needed. */
   listFeedback(
     accountId: string,
@@ -372,12 +373,16 @@ export function createEbayGateway({ clients }: EbayGatewayDependencies): EbayGat
       );
     },
 
-    async sendMessage(accountId, username, text) {
-      await clients.withAccount(accountId, (client) => sendBuyerMessage(client, username, text), {
-        requiredScopes: [MESSAGE_SCOPE],
-        missingScopeCode: 'EBAY_SCOPE_MISSING',
-        write: true,
-      });
+    async sendMessage(accountId, username, text, startedAt) {
+      await clients.withAccount(
+        accountId,
+        (client) => sendBuyerMessage(client, username, text, startedAt),
+        {
+          requiredScopes: [MESSAGE_SCOPE],
+          missingScopeCode: 'EBAY_SCOPE_MISSING',
+          write: true,
+        },
+      );
     },
 
     async listFeedback(accountId, query) {
