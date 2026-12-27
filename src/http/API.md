@@ -873,6 +873,8 @@ Paginé. Filtres facultatifs :
 
 `since` et `modifiedSince` ensemble → `400 VALIDATION_ERROR`.
 
+Pour remonter au plus loin avec `modifiedSince`, passer maintenant − 89 jours : une date à la limite des 90 jours peut être refusée à l'arrivée de la requête, ou au milieu d'une lecture page par page.
+
 Une commande partiellement expédiée apparaît dans `to_ship` et dans `shipped` : eBay n'accepte pas d'autre filtre.
 
 ```bash
