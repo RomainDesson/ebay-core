@@ -39,7 +39,14 @@ const buildStack = () =>
         'endListing',
         'validateListing',
       ),
-      orderService: fns('listOrders', 'getOrder', 'shipOrder', 'sendMessage'),
+      orderService: fns(
+        'listOrders',
+        'getOrder',
+        'shipOrder',
+        'sendMessage',
+        'listConversations',
+        'getConversation',
+      ),
       feedbackService: fns('listFeedback'),
     } as unknown as Parameters<typeof createApp>[0]['services'],
     http: httpConfig('key'),
@@ -155,7 +162,7 @@ describe('OpenAPI document', () => {
 
       // Then
       expect(doc.openapi).toBe('3.1.0');
-      expect(get(info, 'version')).toBe('1.18.0');
+      expect(get(info, 'version')).toBe('1.19.0');
       expect(typeof get(info, 'title')).toBe('string');
       expect((get(info, 'title') as string).length).toBeGreaterThan(0);
     });
@@ -1075,6 +1082,80 @@ describe('OpenAPI document', () => {
       expect(errorCodes(find(FEEDBACK))).toEqual(
         expect.arrayContaining(['EBAY_AUTH_REQUIRED', 'EBAY_API_ERROR', 'EBAY_RATE_LIMIT']),
       );
+    });
+  });
+
+  describe('conversations', () => {
+    const LIST = 'GET /accounts/{id}/conversations';
+    const ONE = 'GET /accounts/{id}/conversations/{conversationId}';
+
+    it('should document since and a pageSize of 50 at most on the list', () => {
+      // Given / When
+      const pageSize = get(parameter(LIST, 'pageSize'), 'schema');
+
+      // Then
+      expect(pageSize).toMatchObject({ maximum: 50, default: 25 });
+      expect(get(parameter(LIST, 'since'), 'schema', 'format')).toBe('date-time');
+      expect(parameter(LIST, 'page').in).toBe('query');
+    });
+
+    it('should describe a page of conversations without creation date, the excerpt marked untrusted', () => {
+      // Given / When
+      const entry = get(props(okSchema(LIST)).items, 'items');
+      const lastMessage = props(entry).lastMessage;
+
+      // Then
+      expect(Object.keys(props(entry)).sort()).toEqual(['buyer', 'id', 'lastMessage', 'listingId']);
+      expect(Object.keys(props(lastMessage)).sort()).toEqual(['createdAt', 'excerpt', 'from']);
+      expect(get(props(lastMessage).from, 'enum')).toEqual(['SELLER', 'BUYER']);
+      expect(String(get(props(lastMessage).excerpt, 'description'))).toMatch(
+        /non fiable|untrusted/i,
+      );
+    });
+
+    it('should describe the messages and attachments of one conversation, the text marked untrusted', () => {
+      // Given / When
+      const schema = okSchema(ONE);
+      const entry = get(props(schema).messages, 'items');
+      const attachment = get(props(entry).attachments, 'items');
+
+      // Then
+      expect(Object.keys(props(schema)).sort()).toEqual(['buyer', 'id', 'messages']);
+      expect(Object.keys(props(entry)).sort()).toEqual([
+        'attachments',
+        'createdAt',
+        'from',
+        'id',
+        'text',
+      ]);
+      expect(String(get(props(entry).text, 'description'))).toMatch(/non fiable|untrusted/i);
+      expect(get(props(attachment).type, 'enum')).toEqual(['IMAGE', 'PDF', 'DOC', 'TXT', 'OTHER']);
+      expect(JSON.stringify(props(attachment).url)).toContain('null');
+      expect(parameter(ONE, 'conversationId').in).toBe('path');
+    });
+
+    it.each([LIST, ONE])('should list the eBay and scope codes on %s', (label) => {
+      // Given / When
+      const codes = errorCodes(find(label));
+
+      // Then
+      expect(codes).toEqual(
+        expect.arrayContaining([
+          'NOT_FOUND',
+          'EBAY_SCOPE_MISSING',
+          'EBAY_AUTH_REQUIRED',
+          'EBAY_API_ERROR',
+          'EBAY_RATE_LIMIT',
+        ]),
+      );
+    });
+
+    it('should list CONVERSATION_TOO_LARGE under 422 on one conversation', () => {
+      // Given / When
+      const [, response] = responsesOf(find(ONE)).find(([status]) => status === '422') ?? [];
+
+      // Then
+      expect(get(response, 'x-error-codes')).toContain('CONVERSATION_TOO_LARGE');
     });
   });
 });

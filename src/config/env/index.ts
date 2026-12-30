@@ -70,6 +70,7 @@ export const API_KEY_SCOPES = [
   'listings:write',
   'listings:validate',
   'messages:send',
+  'messages:read',
 ] as const;
 export type ApiKeyScope = (typeof API_KEY_SCOPES)[number];
 

@@ -52,7 +52,7 @@ Ce que l'outil ne voit pas (sens d'un champ, nouvelle règle métier sur une mê
 - **Périmètre `listings:write` pour les clés à périmètres** : une entrée de `GATEWAY_SCOPED_KEYS` peut recevoir `listings:write`. Il n'ouvre que `PATCH /accounts/{id}/listings/{itemId}` et `PATCH /accounts/{id}/listings/{itemId}/variations/{sku}` (prix et quantité). Fin d'annonce, expédition et routes de comptes restent fermées à ce périmètre (`403 API_KEY_SCOPE_MISSING`). La version de l'API ne monte pas : ni route, ni corps, ni réponse ne changent. À donner avec `read`, pour relire l'annonce après une erreur d'écriture. Réglage : [OPERATIONS.md](OPERATIONS.md) ; routes : [API.md](src/http/API.md).
 - **Deux autorisations eBay de plus** : la connexion d'un compte demande aussi `sell.listing` et `sell.account.readonly`. `POST /accounts/{id}/listings/validate` (1.15.0) est la première route à les exiger. Les comptes déjà connectés passent à `reconnectRequired: true` et continuent de fonctionner. Pour les accorder : `POST /accounts/{id}/reauth`, une fois par compte. La version de l'API ne monte pas : ni route, ni corps, ni réponse ne changent. Procédure : [OPERATIONS.md](OPERATIONS.md#ajout-de-scopes-ebay--reconnexion-des-comptes).
 
-## 1.18.0
+## 1.19.0
 
 Ajout, non cassant.
 
@@ -62,6 +62,17 @@ Ajout, non cassant.
 - **Périmètre de clé `messages:send`** : il n'ouvre que cette route. Réglage : [OPERATIONS.md](OPERATIONS.md).
 
 Règles et relances : [API.md, « Messages »](src/http/API.md#messages).
+
+## 1.18.0
+
+Ajout, non cassant.
+
+- **Lister les conversations avec les acheteurs** : `GET /accounts/{id}/conversations`, paginé (`pageSize` 50 au plus), filtre `since`. Chaque conversation porte l'autre membre, l'annonce et le dernier message (auteur, date, extrait).
+- **Lire une conversation** : `GET /accounts/{id}/conversations/{conversationId}`, tous les messages du plus ancien au plus récent, avec les photos hébergées par eBay.
+- **Périmètre de clé `messages:read`** : il n'ouvre que ces deux routes. Le périmètre `read` et la clé en lecture seule ne les ouvrent pas (`403 API_KEY_SCOPE_MISSING`). Leurs autres lectures ne changent pas. Réglage : [OPERATIONS.md](OPERATIONS.md).
+- **Code d'erreur** `422 CONVERSATION_TOO_LARGE` : plus de 500 messages. `EBAY_SCOPE_MISSING` peut aussi sortir sur ces routes.
+
+Limites et précautions (texte non fiable) : [API.md, « Messages »](src/http/API.md#messages).
 
 ## 1.17.0
 

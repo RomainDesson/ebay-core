@@ -149,6 +149,8 @@ describe('OAuth state replay', () => {
             getOrder: jest.fn(),
             shipOrder: jest.fn(),
             sendMessage: jest.fn(),
+            listConversations: jest.fn(),
+            getConversation: jest.fn(),
           },
           feedbackService: { listFeedback: jest.fn() },
         },

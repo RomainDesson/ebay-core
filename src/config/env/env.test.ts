@@ -378,6 +378,7 @@ describe('parseConfig', () => {
         'listings:write',
         'listings:validate',
         'messages:send',
+        'messages:read',
       ]);
     });
 

@@ -229,6 +229,8 @@ const setup = (account: Account | null = connectedAccount(), config = EBAY_CONFI
         getOrder: jest.fn(),
         shipOrder: jest.fn(),
         sendMessage: jest.fn(),
+        listConversations: jest.fn(),
+        getConversation: jest.fn(),
       },
       feedbackService: { listFeedback: jest.fn() },
     },

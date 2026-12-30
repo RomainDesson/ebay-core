@@ -3,6 +3,9 @@ export type { EbayHttpRequest } from './ebayApi';
 export { createEbayClientFactory, type EbayClientFactory } from './ebayClient';
 export { redactEbayError } from './ebayErrors';
 export {
+  type Conversation,
+  type ConversationDetails,
+  type ConversationQuery,
   createEbayGateway,
   type EbayGateway,
   type Feedback,

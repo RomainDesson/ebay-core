@@ -31,7 +31,7 @@ export type ListingServicePort = Pick<
 /** Order use cases exposed over HTTP. */
 export type OrderServicePort = Pick<
   OrderService,
-  'listOrders' | 'getOrder' | 'shipOrder' | 'sendMessage'
+  'listOrders' | 'getOrder' | 'shipOrder' | 'sendMessage' | 'listConversations' | 'getConversation'
 >;
 
 /** Feedback use cases exposed over HTTP. */

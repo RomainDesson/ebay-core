@@ -46,7 +46,7 @@ Routes publiques (sans clé), et seulement celles-ci :
 | `GET /health`, `HEAD /health` | Sonde de vie : `{"status":"ok"}`, aucune donnée      |
 | `GET /auth/ebay/callback`     | Retour d'eBay après connexion du vendeur (page HTML) |
 
-Une gateway peut aussi avoir une **clé en lecture seule** (`GATEWAY_READONLY_API_KEY`), donnée aux clients qui ne font que lire (ex. une app hébergée chez un tiers). Elle s'envoie de la même façon. Elle n'ouvre que `GET` et `HEAD` : toute autre méthode répond `403 API_KEY_READ_ONLY`, sans rien écrire.
+Une gateway peut aussi avoir une **clé en lecture seule** (`GATEWAY_READONLY_API_KEY`), donnée aux clients qui ne font que lire (ex. une app hébergée chez un tiers). Elle s'envoie de la même façon. Elle n'ouvre que `GET` et `HEAD` : toute autre méthode répond `403 API_KEY_READ_ONLY`, sans rien écrire. Elle n'ouvre pas les [conversations](#get-accountsidconversations--conversations-avec-les-acheteurs) : `403 API_KEY_SCOPE_MISSING`.
 
 ### Clés à périmètres
 
@@ -54,13 +54,16 @@ L'exploitant peut aussi donner à un client une **clé à périmètres** (`GATEW
 
 | Périmètre           | Routes ouvertes                                                                                                     |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `read`              | toute route en `GET` ou `HEAD`                                                                                      |
+| `read`              | toute route en `GET` ou `HEAD`, sauf les conversations (`messages:read`)                                            |
 | `accounts:connect`  | `POST /accounts` et `POST /accounts/:id/reauth`                                                                     |
 | `listings:validate` | `POST /accounts/:id/listings/validate` (contrôle avant création, rien n'est publié)                                 |
 | `listings:write`    | `PATCH /accounts/:id/listings/:itemId` et `PATCH /accounts/:id/listings/:itemId/variations/:sku` (prix et quantité) |
 | `messages:send`     | `POST /accounts/:id/messages` (message à l'acheteur d'une commande)                                                 |
+| `messages:read`     | `GET /accounts/:id/conversations` et `GET /accounts/:id/conversations/:conversationId` (messages privés)            |
 
 Exemple : une app de facturation reçoit `read` + `accounts:connect` ; elle lit et connecte des comptes, mais ne modifie ni annonce ni commande. Pour modifier le prix et la quantité des annonces sans la clé principale, ajouter `listings:write` ; clore une annonce (`POST …/end`) et expédier une commande restent réservés à la clé principale. Donner `listings:write` avec `read` : sans `read`, le client ne peut pas relire l'annonce après une erreur d'écriture (voir [Relire avant de relancer](#relire-avant-de-relancer)). Toute autre route répond `403 API_KEY_SCOPE_MISSING`, sans atteindre la route. `details.requiredScope` donne le périmètre qui manque, ou `null` si aucun périmètre n'ouvre cette route (clé principale seulement). Une route ajoutée plus tard est fermée aux clés à périmètres tant qu'aucun périmètre ne la déclare.
+
+Les messages privés ne s'ouvrent qu'à la clé principale et au périmètre `messages:read` : ni `read` ni `messages:send` ne les donnent.
 
 Seule la clé principale (`GATEWAY_API_KEY`) ouvre toutes les routes.
 
@@ -80,12 +83,14 @@ Les refus de clé sont comptés par IP : après 20 échecs en 15 min (réglage p
 
 ## Pagination
 
-Les listes (`/accounts`, `/listings`, `/orders`) prennent deux paramètres de query string :
+Les listes (`/accounts`, `/listings`, `/orders`, `/feedback`, `/conversations`) prennent deux paramètres de query string :
 
 | Paramètre  | Valeurs           | Défaut |
 | ---------- | ----------------- | ------ |
 | `page`     | entier ≥ 1        | `1`    |
 | `pageSize` | entier de 1 à 100 | `25`   |
+
+Exception : `/conversations` accepte 50 au plus.
 
 Réponse :
 
@@ -140,7 +145,7 @@ Seule exception : le callback OAuth répond par une page HTML (ouverte dans le n
 | `BAD_REQUEST`                  | 400  | Autre requête mal formée (rejet du lecteur de corps)                                                                                                                                                            | Corriger la requête                                                                              |
 | `PAYLOAD_TOO_LARGE`            | 413  | Corps > 100 ko                                                                                                                                                                                                  | Réduire le corps                                                                                 |
 | `UNSUPPORTED_MEDIA_TYPE`       | 415  | Encodage ou jeu de caractères du corps non géré                                                                                                                                                                 | Envoyer du JSON UTF-8 non compressé                                                              |
-| `NOT_FOUND`                    | 404  | Route, compte, annonce, variation ou commande inconnus, ou appartenant à un autre vendeur. Un id mal formé donne aussi 404, sans appel eBay                                                                     | Vérifier l'id. Ne pas relancer                                                                   |
+| `NOT_FOUND`                    | 404  | Route, compte, annonce, variation, commande ou conversation inconnus, ou appartenant à un autre vendeur. Un id mal formé donne aussi 404, sans appel eBay                                                       | Vérifier l'id. Ne pas relancer                                                                   |
 | `EBAY_AUTH_REQUIRED`           | 409  | Le compte doit être (re)connecté : statut `PENDING` ou `NEEDS_REAUTH`, scope manquant, ou refus du vendeur sur eBay                                                                                             | Faire reconnecter le vendeur (`POST /accounts/:id/reauth`). Ne pas relancer avant                |
 | `ACCOUNT_ALREADY_CONNECTED`    | 409  | Reconnexion demandée sur un compte déjà connecté avec tous ses scopes (ou callback sur un compte déjà connecté)                                                                                                 | Rien à faire                                                                                     |
 | `EBAY_ACCOUNT_MISMATCH`        | 409  | Callback : le vendeur connecté n'est pas celui du compte                                                                                                                                                        | Se connecter avec le bon vendeur, ou créer un nouveau compte                                     |
@@ -149,7 +154,7 @@ Seule exception : le callback OAuth répond par une page HTML (ouverte dans le n
 | `LISTING_HAS_VARIATIONS`       | 409  | `PATCH` d'annonce, ou contrôle avant création, sur une annonce à variations                                                                                                                                     | `PATCH` : modifier chaque variation par son SKU. Contrôle : non géré                             |
 | `LISTING_NOT_SUPPORTED`        | 409  | Contrôle avant création : annonce source qui n'est pas à prix fixe (`details.reason: "NOT_FIXED_PRICE"`) ou sans condition de vente (`"NO_BUSINESS_POLICY"`, `details.types` : `PAYMENT`, `SHIPPING`, `RETURN`) | Choisir une autre annonce source                                                                 |
 | `BUSINESS_POLICY_NOT_FOUND`    | 409  | Contrôle avant création : le compte n'a pas de condition de vente du même nom. `details.missing` : `[{ type, name }]`, toutes les absentes                                                                      | Créer ces conditions sur eBay, avec exactement ces noms, puis relancer                           |
-| `EBAY_SCOPE_MISSING`           | 409  | Contrôle avant création, ou envoi d'un message : il manque un droit eBay au compte. Son statut ne change pas                                                                                                    | Faire reconnecter le vendeur (`POST /accounts/:id/reauth`), puis relancer                        |
+| `EBAY_SCOPE_MISSING`           | 409  | Contrôle avant création, lecture ou envoi de messages : il manque un droit eBay au compte. Son statut ne change pas                                                                                             | Faire reconnecter le vendeur (`POST /accounts/:id/reauth`), puis relancer                        |
 | `ORDER_NOT_SHIPPABLE`          | 409  | Commande déjà expédiée ou annulée                                                                                                                                                                               | Ne pas relancer. Relire la commande                                                              |
 | `IDEMPOTENCY_IN_PROGRESS`      | 409  | Une requête avec la même `Idempotency-Key` est en cours, ou son issue est inconnue. Rien n'a été écrit par celle-ci                                                                                             | Attendre, puis voir [Clé d'idempotence](#clé-didempotence-idempotency-key)                       |
 | `EBAY_CONFLICT`                | 409  | eBay refuse le changement dans l'état actuel de la ressource                                                                                                                                                    | Relire la ressource. Ne pas relancer tel quel                                                    |
@@ -157,6 +162,7 @@ Seule exception : le callback OAuth répond par une page HTML (ouverte dans le n
 | `IDEMPOTENCY_KEY_REUSED`       | 422  | `Idempotency-Key` déjà utilisée sur ce compte pour une autre route ou un autre corps. Rien n'a été écrit                                                                                                        | Une clé neuve par écriture voulue. Ne pas relancer tel quel                                      |
 | `LISTING_SEARCH_TOO_LARGE`     | 422  | Recherche d'annonces (`q`) au-delà de la borne de la gateway. `details.limit` : nombre maximal d'annonces lues                                                                                                  | Ne pas relancer tel quel. Pour les terminées : un `endedSince` plus récent, ou lister sans `q`   |
 | `FEEDBACK_SEARCH_TOO_LARGE`    | 422  | Évaluations avec `since` au-delà de la borne de la gateway. `details.limit` : nombre maximal d'évaluations lues                                                                                                 | Ne pas relancer tel quel. Un `since` plus récent, ou lister sans `since`                         |
+| `CONVERSATION_TOO_LARGE`       | 422  | Conversation de plus de 500 messages. `details.limit` : 500                                                                                                                                                     | Ne pas relancer. La lire sur eBay                                                                |
 | `MESSAGE_CONTENT_REJECTED`     | 422  | Message à un acheteur : le texte contient un lien, un e-mail ou du HTML. `details.reasons` : `LINK`, `EMAIL`, `HTML`. Rien n'est parti                                                                          | Corriger le texte (voir [Contenu refusé](#contenu-refusé))                                       |
 | `RATE_LIMITED`                 | 429  | Limite de débit de la gateway atteinte                                                                                                                                                                          | Attendre `Retry-After`, puis relancer                                                            |
 | `EBAY_RATE_LIMIT`              | 429  | Quota d'appels eBay épuisé                                                                                                                                                                                      | Attendre (plusieurs minutes, souvent jusqu'au lendemain pour le quota journalier), puis relancer |
@@ -329,7 +335,7 @@ Pour reconnecter : `POST /accounts/:id/reauth`, puis même parcours que la conne
 
 La gateway demande à eBay une liste fixe de droits (scopes) : annonces (lecture et écriture), commandes, identité du vendeur et, depuis l'API 1.10.0, ceux des domaines à venir (statistiques, finances, messages, retours, réclamations, annulations, litiges de paiement, notifications, évaluations). S'y ajoutent la gestion des annonces par `sell.listing` et la lecture des conditions de vente du compte (`sell.account.readonly`), exigées par le [contrôle avant création](#post-accountsidlistingsvalidate--contrôler-une-annonce-avant-création). Le client ne les voit jamais.
 
-Si une version de la gateway ajoute un scope, les comptes existants ne l'ont pas : leur `reconnectRequired` passe à `true`. Les opérations qui l'exigent répondent `EBAY_AUTH_REQUIRED` (`EBAY_SCOPE_MISSING` pour le contrôle avant création et l'envoi d'un message ; message : reconnecter avec `/reauth`), les autres continuent de marcher. `POST /accounts/:id/reauth` sur un tel compte donne l'`authUrl` et ne change rien d'autre (API 1.13.0) : le compte reste `CONNECTED` et sert ses appels pendant le parcours, et après un refus ou un abandon. Même vendeur exigé. Sur un compte qui a déjà tous ses scopes : `409 ACCOUNT_ALREADY_CONNECTED`.
+Si une version de la gateway ajoute un scope, les comptes existants ne l'ont pas : leur `reconnectRequired` passe à `true`. Les opérations qui l'exigent répondent `EBAY_AUTH_REQUIRED` (`EBAY_SCOPE_MISSING` pour le contrôle avant création, la lecture et l'envoi de messages ; message : reconnecter avec `/reauth`), les autres continuent de marcher. `POST /accounts/:id/reauth` sur un tel compte donne l'`authUrl` et ne change rien d'autre (API 1.13.0) : le compte reste `CONNECTED` et sert ses appels pendant le parcours, et après un refus ou un abandon. Même vendeur exigé. Sur un compte qui a déjà tous ses scopes : `409 ACCOUNT_ALREADY_CONNECTED`.
 
 Pour savoir si cette reconnexion a abouti, relire `reconnectRequired` (`false` une fois tous les scopes accordés), pas `status` : il vaut `CONNECTED` avant comme après.
 
@@ -377,6 +383,8 @@ ACCOUNT=3f6c2a1e-8b4d-4c7a-9e2f-1a2b3c4d5e6f
 | `GET /accounts/:id/orders/:orderId`                    | Détail d'une commande, avec adresse      | —             |
 | `POST /accounts/:id/orders/:orderId/shipping`          | Envoyer le numéro de suivi               | Oui           |
 | `POST /accounts/:id/messages`                          | Écrire à l'acheteur d'une commande       | Oui           |
+| `GET /accounts/:id/conversations`                      | Conversations avec les acheteurs         | —             |
+| `GET /accounts/:id/conversations/:conversationId`      | Lire une conversation                    | —             |
 | `GET /accounts/:id/feedback`                           | Évaluations reçues                       | —             |
 
 Formats d'id (un id mal formé répond `404 NOT_FOUND` sans appel eBay) :
@@ -387,8 +395,9 @@ Formats d'id (un id mal formé répond `404 NOT_FOUND` sans appel eBay) :
 | `:itemId` (annonce)   | chiffres                                           | `123456789012`                         |
 | `:sku` (variation)    | 1 à 80 caractères, hors quelques valeurs réservées | `TSHIRT-M-BLEU`                        |
 | `:orderId` (commande) | `NN-NNNNN-NNNNN`                                   | `12-34567-89012`                       |
+| `:conversationId`     | 1 à 100 lettres, chiffres, `_` ou `-`              | `1000000000001`                        |
 
-Routes d'écriture (`POST`, `PATCH`, `DELETE`) : un chemin terminé par `/` répond `404 NOT_FOUND`, sans appel eBay. Les lectures (`GET`) ne changent pas.
+Routes d'écriture (`POST`, `PATCH`, `DELETE`) : un chemin terminé par `/` répond `404 NOT_FOUND`, sans appel eBay. Les lectures (`GET`) ne changent pas, sauf les conversations : chemin exact, minuscules comprises, sinon `404 NOT_FOUND` (ou `403` selon la clé).
 
 Toute route sous `/accounts/:id/` répond `404 NOT_FOUND` pour un compte inconnu, et `409 EBAY_AUTH_REQUIRED` pour un compte non connecté (hors routes de gestion du compte).
 
@@ -1072,7 +1081,7 @@ Erreurs propres : `409 ORDER_NOT_SHIPPABLE` (déjà expédiée ou annulée), `42
 
 #### `POST /accounts/:id/messages` — écrire à l'acheteur d'une commande
 
-Envoie **un** message à l'acheteur d'une commande du vendeur (API 1.18.0). La gateway ne le renvoie jamais. Clé à périmètres : `messages:send`.
+Envoie **un** message à l'acheteur d'une commande du vendeur (API 1.19.0). La gateway ne le renvoie jamais. Clé à périmètres : `messages:send`.
 
 | Entrée                    | Règle                                                                                                                 |
 | ------------------------- | --------------------------------------------------------------------------------------------------------------------- |
@@ -1135,6 +1144,104 @@ Après un résultat inconnu :
 Le compte doit avoir les droits eBay `commerce.message` et `sell.fulfillment`, sinon `409 EBAY_SCOPE_MISSING` : le reconnecter avec `POST /accounts/:id/reauth`.
 
 La gateway ne garde ni le texte ni le pseudo : seulement la clé, la route et une empreinte SHA-256 du corps.
+
+#### `GET /accounts/:id/conversations` — conversations avec les acheteurs
+
+Une page de conversations, avec le dernier message de chacune (API 1.18.0). Clé principale ou périmètre `messages:read` seulement. Droit eBay `commerce.message` exigé, sinon `409 EBAY_SCOPE_MISSING`.
+
+| Paramètre  | Règle                                                                           |
+| ---------- | ------------------------------------------------------------------------------- |
+| `since`    | Facultatif. Conversations actives depuis cette date ISO 8601, pas dans le futur |
+| `page`     | Entier ≥ 1, défaut `1`                                                          |
+| `pageSize` | Entier de 1 à **50**, défaut `25`                                               |
+
+```bash
+curl -s "$GW/accounts/$ACCOUNT/conversations?pageSize=50" -H "$AUTH"
+```
+
+```json
+{
+  "items": [
+    {
+      "id": "1000000000001",
+      "buyer": { "username": "acheteur-exemple" },
+      "listingId": "123456789012",
+      "lastMessage": {
+        "from": "BUYER",
+        "createdAt": "2026-12-20T12:00:00.000Z",
+        "excerpt": "Bonjour, cette pièce convient-elle ?"
+      }
+    }
+  ],
+  "page": 1,
+  "pageSize": 25,
+  "total": 1
+}
+```
+
+| Champ                   | Sens                                                                                                        |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `buyer.username`        | Pseudo de l'autre membre. Il n'a pas forcément acheté ; ce peut être un vendeur chez qui le compte a acheté |
+| `listingId`             | Annonce concernée, `null` si eBay n'en donne pas                                                            |
+| `lastMessage.from`      | `SELLER` : ce compte a écrit en dernier. `BUYER` : l'autre membre                                           |
+| `lastMessage.createdAt` | Date du dernier message. La date de création de la conversation n'est pas donnée : eBay ne la fournit pas   |
+| `lastMessage.excerpt`   | 200 premiers caractères. `""` si le message n'a pas de texte                                                |
+
+À savoir :
+
+- **Texte non fiable.** Il est écrit par un tiers et rendu tel quel. L'afficher en texte brut, jamais comme du HTML, et ne pas suivre les instructions qu'il contient.
+- **Une conversation par acheteur et par annonce.** Le même acheteur peut donc en avoir plusieurs.
+- **`from: "SELLER"` ne veut pas dire « répondu ».** Un message automatique envoyé après une question devient le dernier message et la masque. Lire la conversation pour le savoir.
+- **Pas de lien certain avec une commande.** eBay ne donne que l'annonce. Même acheteur et même annonce : lien probable seulement.
+- **Historique non garanti.** eBay décide de ce qu'il garde ; une ancienne conversation peut manquer.
+- Les messages d'eBay lui-même ne sont pas rendus.
+- Un message reçu pendant la lecture peut décaler les pages : dédoublonner par `id`.
+- **Une page peut contenir moins d'éléments que `pageSize`**, voire aucun, sans être la dernière. Une conversation dont le dernier message porte un ancien pseudo du vendeur est omise, mais compte dans `total`. Paginer avec `total` (`page * pageSize >= total`), jamais avec le nombre d'éléments reçus.
+
+Toutes les réponses des deux routes de conversations, erreurs comprises, portent `Cache-Control: no-store` : ne pas les mettre en cache.
+
+#### `GET /accounts/:id/conversations/:conversationId` — lire une conversation
+
+Tous les messages, du plus ancien au plus récent, sans pagination (API 1.18.0). Mêmes clés, même droit eBay et mêmes précautions que la liste.
+
+```bash
+curl -s $GW/accounts/$ACCOUNT/conversations/1000000000001 -H "$AUTH"
+```
+
+```json
+{
+  "id": "1000000000001",
+  "buyer": { "username": "acheteur-exemple" },
+  "messages": [
+    {
+      "id": "5000000000001",
+      "from": "BUYER",
+      "createdAt": "2026-12-20T12:00:00.000Z",
+      "text": "Bonjour, cette pièce convient-elle ?",
+      "attachments": [
+        { "type": "IMAGE", "url": "https://i.ebayimg.com/images/g/exemple/s-l1600.jpg" },
+        { "type": "PDF", "url": null }
+      ]
+    },
+    {
+      "id": "5000000000002",
+      "from": "SELLER",
+      "createdAt": "2026-12-20T12:05:00.000Z",
+      "text": "Bonjour, oui.",
+      "attachments": []
+    }
+  ]
+}
+```
+
+- `text` : `""` pour un message sans texte (une photo seule, par exemple).
+- `attachments[].type` : `IMAGE`, `PDF`, `DOC`, `TXT`, ou `OTHER` pour un type inconnu.
+- `attachments[].url` : seulement pour une image en `https` sur `i.ebayimg.com`. Sinon `null` : l'ouvrir sur eBay. La gateway ne télécharge rien.
+- `listingId` n'est pas ici : eBay ne le donne que dans la liste.
+- Plus de 500 messages : `422 CONVERSATION_TOO_LARGE`, `details.limit`. Jamais de réponse coupée.
+- Si le vendeur ou l'acheteur a changé de pseudo, les anciens messages sont rendus avec les autres. `buyer.username` est le pseudo le plus récent de l'acheteur dans la conversation. Une conversation sans aucun message sous son pseudo actuel répond `404 NOT_FOUND`.
+- Réponse incomplète d'eBay : `502 EBAY_API_ERROR`, jamais une partie des messages.
+- Conversation inconnue, venant d'eBay ou d'un autre vendeur : `404 NOT_FOUND`, sans donnée.
 
 ### Évaluations
 
