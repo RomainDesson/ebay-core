@@ -1239,7 +1239,7 @@ curl -s $GW/accounts/$ACCOUNT/conversations/1000000000001 -H "$AUTH"
 - `attachments[].url` : seulement pour une image en `https` sur `i.ebayimg.com`. Sinon `null` : l'ouvrir sur eBay. La gateway ne télécharge rien.
 - `listingId` n'est pas ici : eBay ne le donne que dans la liste.
 - Plus de 500 messages : `422 CONVERSATION_TOO_LARGE`, `details.limit`. Jamais de réponse coupée.
-- Si le vendeur a changé de pseudo, ses anciens messages sont rendus avec les autres. Une conversation sans aucun message sous son pseudo actuel répond `404 NOT_FOUND`.
+- Si le vendeur ou l'acheteur a changé de pseudo, les anciens messages sont rendus avec les autres. `buyer.username` est le pseudo le plus récent de l'acheteur dans la conversation. Une conversation sans aucun message sous son pseudo actuel répond `404 NOT_FOUND`.
 - Réponse incomplète d'eBay : `502 EBAY_API_ERROR`, jamais une partie des messages.
 - Conversation inconnue, venant d'eBay ou d'un autre vendeur : `404 NOT_FOUND`, sans donnée.
 

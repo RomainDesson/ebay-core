@@ -577,6 +577,34 @@ describe('GET /accounts/:id/conversations/:conversationId', () => {
     });
   });
 
+  describe('buyer renamed during the exchange', () => {
+    it('should give every message with its author, under the latest username', async () => {
+      // Given: the buyer wrote and was written to as `formerBuyer`, then as BUYER.
+      const formerBuyer = 'former_buyer_example';
+      const page = new ConversationsPage({
+        messages: [
+          message(3, fromSeller),
+          message(2),
+          message(1, { senderUsername: SELLER, recipientUsername: formerBuyer }),
+          message(0, { senderUsername: formerBuyer }),
+        ],
+      });
+
+      // When
+      const res = await page.read();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.buyer).toEqual({ username: BUYER });
+      expect(res.body.messages.map(({ id, from }: Record<string, string>) => [id, from])).toEqual([
+        [message(0).messageId, 'BUYER'],
+        [message(1).messageId, 'SELLER'],
+        [message(2).messageId, 'BUYER'],
+        [message(3).messageId, 'SELLER'],
+      ]);
+    });
+  });
+
   describe('former username of the seller', () => {
     const former = 'former_seller_example';
 
@@ -806,16 +834,6 @@ describe('GET /accounts/:id/conversations/:conversationId', () => {
               senderUsername: 'stranger_example',
               recipientUsername: 'former_seller_example',
             }),
-          ],
-        },
-      ],
-      [
-        'with a message between the account and someone else than the buyer',
-        {
-          messages: [
-            message(2),
-            message(1, fromSeller),
-            message(0, { senderUsername: 'stranger_example' }),
           ],
         },
       ],

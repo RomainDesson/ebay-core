@@ -177,41 +177,50 @@ const fetchAllMessages = async (
   return messages;
 };
 
+/** Told by the account when the message names it, else by the buyer (seller renamed since). */
+const authorOf = (message: EbayMessage, username: string, buyer: string): Message['from'] => {
+  const seller = sideOf(message, username);
+  if (seller !== null) return seller.isSender ? 'SELLER' : 'BUYER';
+  const other = sideOf(message, buyer);
+  if (other === null) throw conversationNotFound();
+  return other.isSender ? 'BUYER' : 'SELLER';
+};
+
 /**
  * Every message of one conversation, oldest first (Message API getConversation, which gives the
- * newest first, by 50). The buyer is the other member of a message carrying the seller's current
- * username; the messages from before a rename of the seller are recognised by the buyer. NOT_FOUND
- * without such a message, or if one message does not involve the buyer; CONVERSATION_TOO_LARGE
- * above 500 messages.
+ * newest first, by 50). Either side may have been renamed: the buyer is the other member of the
+ * latest message naming the seller's current username, and each message must name one of the two.
+ * NOT_FOUND otherwise; CONVERSATION_TOO_LARGE above 500 messages.
  */
 export async function fetchConversation(
   client: EbayApiClient,
   conversationId: string,
   sellerUsername: () => Promise<string>,
 ): Promise<ConversationDetails> {
-  const messages = [...(await fetchAllMessages(client, conversationId))];
+  const newestFirst = [...(await fetchAllMessages(client, conversationId))]
+    .map(([id, message]) => ({
+      id,
+      message,
+      createdAt: isoDate(message.createdDate, 'message date'),
+    }))
+    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
   const username = await sellerUsername();
-  const buyer = messages
-    .map(([, message]) => sideOf(message, username)?.other)
+  const buyer = newestFirst
+    .map(({ message }) => sideOf(message, username)?.other)
     .find((other) => other !== undefined);
   if (buyer === undefined) throw conversationNotFound();
 
   return {
     id: conversationId,
     buyer: { username: buyer },
-    messages: messages
-      .map(([id, message]): Message => {
-        const side = sideOf(message, buyer);
-        if (side === null) throw conversationNotFound();
-        return {
-          id,
-          from: side.isSender ? 'BUYER' : 'SELLER',
-          createdAt: isoDate(message.createdDate, 'message date'),
-          text: textOf(message),
-          attachments: attachmentsOf(message),
-        };
-      })
-      .reverse()
-      .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt)),
+    messages: newestFirst
+      .map(({ id, message, createdAt }) => ({
+        id,
+        from: authorOf(message, username, buyer),
+        createdAt,
+        text: textOf(message),
+        attachments: attachmentsOf(message),
+      }))
+      .reverse(),
   };
 }
