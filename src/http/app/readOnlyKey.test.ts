@@ -14,6 +14,8 @@ import { describeRoute, enumerateRoutes, type RouteEntry, urlFor } from './testR
 const API_KEY = 'test-gateway-api-key-0123456789abcdef';
 const READONLY_API_KEY = 'test-readonly-api-key-0123456789abcd';
 
+const MESSAGING_ROUTE = /conversations|messages/i;
+
 const HTTP: AppConfig['http'] = {
   apiKey: API_KEY,
   readOnlyApiKey: READONLY_API_KEY,
@@ -48,6 +50,8 @@ const makeOrderService = (): jest.Mocked<OrderServicePort> => ({
   listOrders: jest.fn(),
   getOrder: jest.fn(),
   shipOrder: jest.fn(),
+  listConversations: jest.fn(),
+  getConversation: jest.fn(),
 });
 
 const makeFeedbackService = (): jest.Mocked<FeedbackServicePort> => ({
@@ -175,10 +179,10 @@ describe('read-only API key at the app level', () => {
   });
 
   describe('read routes', () => {
-    it('should let the read-only key reach every GET route', async () => {
+    it('should let the read-only key reach every GET route outside the messaging', async () => {
       // Given
       const page = new ReadOnlyKeyPage();
-      const reads = page.readRoutes;
+      const reads = page.readRoutes.filter((route) => !MESSAGING_ROUTE.test(route.path));
 
       // When
       const statuses = await Promise.all(
@@ -190,6 +194,27 @@ describe('read-only API key at the app level', () => {
       for (const status of statuses) {
         expect([401, 403]).not.toContain(status);
       }
+    });
+
+    it('should keep every messaging GET route closed to the read-only key', async () => {
+      // Given
+      const page = new ReadOnlyKeyPage();
+      const reads = page.readRoutes.filter((route) => MESSAGING_ROUTE.test(route.path));
+
+      // When
+      const answers = await Promise.all(
+        reads.map(async (route) => {
+          const res = await page.call(route, READONLY_API_KEY);
+          return [res.status, res.body.error?.details?.requiredScope];
+        }),
+      );
+
+      // Then
+      expect(answers).toEqual([
+        [403, 'messages:read'],
+        [403, 'messages:read'],
+      ]);
+      expect(page.serviceCalls()).toEqual([]);
     });
 
     it('should serve GET /accounts to the read-only key', async () => {

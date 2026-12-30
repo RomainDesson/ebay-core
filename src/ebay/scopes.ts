@@ -13,6 +13,9 @@ export const LISTING_SCOPE = 'https://api.ebay.com/oauth/api_scope/sell.listing'
 /** Seller business policies, read only (Account API). */
 export const ACCOUNT_READ_SCOPE = 'https://api.ebay.com/oauth/api_scope/sell.account.readonly';
 
+/** Messages between the seller and buyers (Message API). */
+export const MESSAGE_SCOPE = 'https://api.ebay.com/oauth/api_scope/commerce.message';
+
 /**
  * The single list of OAuth scopes requested when connecting a seller account: listings
  * (sell.inventory), orders (sell.fulfillment) and the seller identity (commerce.identity, read by
@@ -30,7 +33,7 @@ export const EBAY_SCOPES: readonly string[] = Object.freeze([
   // Traffic report, seller standards, customer service metrics.
   'https://api.ebay.com/oauth/api_scope/sell.analytics.readonly',
   'https://api.ebay.com/oauth/api_scope/sell.finances',
-  'https://api.ebay.com/oauth/api_scope/commerce.message',
+  MESSAGE_SCOPE,
   // Returns, item-not-received inquiries, cancellations: the write scope also opens the reads.
   'https://api.ebay.com/oauth/api_scope/sell.return',
   'https://api.ebay.com/oauth/api_scope/sell.inquiry',

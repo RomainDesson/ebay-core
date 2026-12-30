@@ -29,7 +29,10 @@ export type ListingServicePort = Pick<
 >;
 
 /** Order use cases exposed over HTTP. */
-export type OrderServicePort = Pick<OrderService, 'listOrders' | 'getOrder' | 'shipOrder'>;
+export type OrderServicePort = Pick<
+  OrderService,
+  'listOrders' | 'getOrder' | 'shipOrder' | 'listConversations' | 'getConversation'
+>;
 
 /** Feedback use cases exposed over HTTP. */
 export type FeedbackServicePort = Pick<FeedbackService, 'listFeedback'>;

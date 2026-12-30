@@ -1,11 +1,32 @@
-import type { EbayGateway, Order, OrderDetails, OrderListDetails } from '../../ebay';
+import type {
+  Conversation,
+  ConversationDetails,
+  EbayGateway,
+  Order,
+  OrderDetails,
+  OrderListDetails,
+} from '../../ebay';
 import { parseAccountId, parseId, parseWith } from '../../validation';
 import type { IdempotencyGuard } from '../idempotency';
 import type { Page } from '../pagination';
-import { listOrdersQuerySchema, orderIdSchema, shipOrderSchema } from './schemas';
+import {
+  conversationIdSchema,
+  listConversationsQuerySchema,
+  listOrdersQuerySchema,
+  orderIdSchema,
+  shipOrderSchema,
+} from './schemas';
 
 export interface OrderServiceDependencies {
-  ebay: Pick<EbayGateway, 'listOrders' | 'getOrder' | 'getOrderSummary' | 'shipOrder'>;
+  ebay: Pick<
+    EbayGateway,
+    | 'listOrders'
+    | 'getOrder'
+    | 'getOrderSummary'
+    | 'shipOrder'
+    | 'listConversations'
+    | 'getConversation'
+  >;
   idempotency: Pick<IdempotencyGuard, 'run'>;
 }
 
@@ -73,5 +94,24 @@ export class OrderService {
         ),
       () => this.deps.ebay.getOrderSummary(accountId, orderId),
     );
+  }
+
+  /** One page of the seller's conversations with other members; bad input first, without eBay call. */
+  async listConversations(accountId: string, query: unknown): Promise<Page<Conversation>> {
+    parseAccountId(accountId);
+    const parsed = parseWith(
+      listConversationsQuerySchema,
+      query,
+      'Invalid query: since must be an ISO 8601 date not in the future, page an integer from 1, pageSize an integer from 1 to 50',
+    );
+    const { items, total } = await this.deps.ebay.listConversations(accountId, parsed);
+    return { items, page: parsed.page, pageSize: parsed.pageSize, total };
+  }
+
+  /** NOT_FOUND for a malformed account or conversation id, without calling eBay. */
+  async getConversation(accountId: string, conversationId: string): Promise<ConversationDetails> {
+    parseAccountId(accountId);
+    parseId(conversationIdSchema, conversationId, 'Conversation not found');
+    return this.deps.ebay.getConversation(accountId, conversationId);
   }
 }

@@ -7,6 +7,7 @@ import { type PublicRoute, requireApiKey, type ScopeRoutes } from '../middleware
 import { createCors, createRateLimiters, helmet } from '../middleware/security';
 import { accountsRouter } from '../routes/accounts';
 import { authRouter } from '../routes/auth';
+import { conversationsRouter, noStoreConversations } from '../routes/conversations';
 import { healthRouter } from '../routes/health';
 import type {
   AccountServicePort,
@@ -41,8 +42,8 @@ export const PUBLIC_ROUTES: readonly PublicRoute[] = [
 ];
 
 /**
- * Routes opened by each scope of a scoped key (`read` opens GET and HEAD). A route listed
- * nowhere stays closed to every scoped key: only the main key reaches it.
+ * Routes opened by each scope of a scoped key. `read` opens GET and HEAD, except the reads listed
+ * here: those need their own scope, for the read-only key too. A write listed nowhere stays closed to every scoped key: only the main key reaches it.
  */
 export const SCOPE_ROUTES: ScopeRoutes = {
   'accounts:connect': [
@@ -54,6 +55,11 @@ export const SCOPE_ROUTES: ScopeRoutes = {
     { method: 'PATCH', path: '/accounts/:id/listings/:itemId/variations/:sku' },
   ],
   'listings:validate': [{ method: 'POST', path: '/accounts/:id/listings/validate' }],
+  // Private messages: each of these routes also checks the scope itself (conversationsRouter).
+  'messages:read': [
+    { method: 'GET', path: '/accounts/:id/conversations' },
+    { method: 'GET', path: '/accounts/:id/conversations/:conversationId' },
+  ],
 };
 
 const JSON_BODY_LIMIT = '100kb';
@@ -71,6 +77,7 @@ export function createApp({ services, http, logger, logSerializer }: AppDependen
   // First, so that rejected requests (401, 429) are logged too.
   app.use(requestLogger(logger));
   app.use(helmet());
+  app.use(noStoreConversations);
   app.use(createCors(http.corsOrigins));
   app.use(
     requireApiKey({
@@ -89,6 +96,7 @@ export function createApp({ services, http, logger, logSerializer }: AppDependen
   app.use(express.json({ limit: JSON_BODY_LIMIT }));
 
   app.use(authRouter(accountService));
+  app.use(conversationsRouter(orderService));
   app.use(accountsRouter(accountService, listingService, orderService, feedbackService));
 
   app.use(notFoundHandler);

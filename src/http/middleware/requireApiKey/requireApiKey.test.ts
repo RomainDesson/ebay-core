@@ -32,6 +32,7 @@ const SCOPE_ROUTES: ScopeRoutes = {
     { method: 'PATCH', path: '/accounts/:id/listings/:itemId/variations/:sku' },
   ],
   'listings:validate': [{ method: 'POST', path: '/accounts/:id/listings/validate' }],
+  'messages:read': [],
 };
 
 const PUBLIC: readonly PublicRoute[] = [

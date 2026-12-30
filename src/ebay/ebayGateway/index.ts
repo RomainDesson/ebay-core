@@ -1,4 +1,6 @@
 import type {
+  Conversation,
+  ConversationDetails,
   Feedback,
   ListingContent,
   ListingDetails,
@@ -11,6 +13,11 @@ import type {
 import { AppError, toAppError } from '../../errors';
 import { type EbayApiClient, type EbayUser, fetchEbayUser, invalidResponse } from '../ebayApi';
 import type { EbayClientFactory, ForAccountOptions } from '../ebayClient';
+import {
+  type ConversationQuery,
+  fetchConversation,
+  fetchConversations,
+} from '../ebayConversations';
 import { type FeedbackQuery, fetchFeedback } from '../ebayFeedback';
 import {
   type EndedListingQuery,
@@ -48,9 +55,12 @@ import {
   INVENTORY_READ_SCOPE,
   INVENTORY_SCOPE,
   LISTING_SCOPE,
+  MESSAGE_SCOPE,
 } from '../scopes';
 
 export type {
+  Conversation,
+  ConversationDetails,
   Feedback,
   Listing,
   ListingContent,
@@ -62,6 +72,7 @@ export type {
   OrderListDetails,
   SellerIdentity,
 } from '../../contract';
+export type { ConversationQuery } from '../ebayConversations';
 export type { FeedbackQuery } from '../ebayFeedback';
 export type { ListingContentOptions } from '../ebayListings';
 export type { OrderQuery, Shipment } from '../ebayOrders';
@@ -137,6 +148,20 @@ export interface EbayGateway {
     shipment: Shipment,
     onWritten?: () => void,
   ): Promise<Order>;
+  /**
+   * Conversations of the account's seller with other members, one page, with their last message (left out
+   * when it lacks the seller's current username);
+   * EBAY_SCOPE_MISSING without commerce.message.
+   */
+  listConversations(
+    accountId: string,
+    query: ConversationQuery,
+  ): Promise<{ items: Conversation[]; total: number }>;
+  /**
+   * Every message of one conversation, oldest first; NOT_FOUND when unknown, another seller's or
+   * from eBay, CONVERSATION_TOO_LARGE above 500 messages. Same scope.
+   */
+  getConversation(accountId: string, conversationId: string): Promise<ConversationDetails>;
   /** Feedback received by the account's seller, newest first, with the order id of each line; no scope needed. */
   listFeedback(
     accountId: string,
@@ -189,6 +214,12 @@ const namingAccount = async <T>(account: 'source' | 'target', run: () => Promise
     const { code, message, cause, details } = toAppError(error);
     throw new AppError(code, message, { cause, details: { ...Object(details), account } });
   }
+};
+
+/** What reading the messages of an account needs. */
+const MESSAGE_READ_SCOPES: ForAccountOptions = {
+  requiredScopes: [MESSAGE_SCOPE],
+  missingScopeCode: 'EBAY_SCOPE_MISSING',
 };
 
 /** What a listing request needs on the account it is checked for. */
@@ -346,6 +377,22 @@ export function createEbayGateway({ clients }: EbayGatewayDependencies): EbayGat
       );
       onWritten?.();
       return readAfterWrite(() => getOrderSummary(accountId, orderId));
+    },
+
+    async listConversations(accountId, query) {
+      return clients.withAccount(
+        accountId,
+        (client) => fetchConversations(client, query, sellerUsernameOf(client)),
+        MESSAGE_READ_SCOPES,
+      );
+    },
+
+    async getConversation(accountId, conversationId) {
+      return clients.withAccount(
+        accountId,
+        (client) => fetchConversation(client, conversationId, sellerUsernameOf(client)),
+        MESSAGE_READ_SCOPES,
+      );
     },
 
     async listFeedback(accountId, query) {
