@@ -370,20 +370,52 @@ const EBAY_ORDER_DETAIL = {
 /** getOrders answer read with include=details: the mapped fields are clean, the markers sit in the unmapped ones. */
 const EBAY_ORDERS_FOR_DETAILS = { ...EBAY_ORDERS, orders: [EBAY_ORDER_DETAIL] };
 
+/** Message API answers: markers in the fields the gateway does not map. */
+const EBAY_MESSAGE = {
+  messageId: '5000000000001',
+  messageBody: 'Bonjour',
+  senderUsername: 'buyer_one',
+  recipientUsername: 'seller',
+  createdDate: '2026-11-02T10:15:30.000Z',
+  subject: ACCESS_TOKEN,
+};
+
+const conversationAnswer = (url: string) =>
+  /\/conversation\/[^/?]+/.test(url)
+    ? {
+        conversationType: 'FROM_MEMBERS',
+        conversationTitle: REFRESH_TOKEN,
+        total: 1,
+        messages: [EBAY_MESSAGE],
+      }
+    : {
+        total: 1,
+        conversations: [
+          {
+            conversationId: '1000000000001',
+            conversationType: 'FROM_MEMBERS',
+            conversationTitle: CERT_ID,
+            latestMessage: EBAY_MESSAGE,
+          },
+        ],
+      };
+
 const getAnswer = (url: string, ordersAnswer: typeof EBAY_ORDERS) =>
-  url.includes('/sell/account/')
-    ? policiesAnswer(url)
-    : url.includes('/sell/fulfillment/v1/order/')
-      ? EBAY_ORDER_DETAIL
-      : url.includes('/sell/fulfillment/')
-        ? ordersAnswer
-        : {
-            userId: 'ebay-user-1',
-            username: 'seller',
-            accountType: 'INDIVIDUAL',
-            registrationMarketplaceId: 'EBAY_FR',
-            email: ACCESS_TOKEN,
-          };
+  url.includes('/commerce/message/')
+    ? conversationAnswer(url)
+    : url.includes('/sell/account/')
+      ? policiesAnswer(url)
+      : url.includes('/sell/fulfillment/v1/order/')
+        ? EBAY_ORDER_DETAIL
+        : url.includes('/sell/fulfillment/')
+          ? ordersAnswer
+          : {
+              userId: 'ebay-user-1',
+              username: 'seller',
+              accountType: 'INDIVIDUAL',
+              registrationMarketplaceId: 'EBAY_FR',
+              email: ACCESS_TOKEN,
+            };
 
 const makeEbayRequest = (failure: Failure, ordersAnswer: typeof EBAY_ORDERS) => {
   const fail = () =>
@@ -709,6 +741,24 @@ describe('no secret in any response of any route', () => {
     expect(res.body.items[0].buyer.email).toBe('jean.dupont@example.com');
     assertNoLeak(res);
   });
+
+  it.each(['', '/1000000000001'])(
+    'should answer GET /accounts/:id/conversations%s with a real 200 and no marker',
+    async (suffix) => {
+      // Given
+      const { app } = makeStack();
+
+      // When
+      const res = await request(app)
+        .get(`/accounts/${UUID}/conversations${suffix}`)
+        .set('Authorization', `Bearer ${API_KEY}`);
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.buyer ?? res.body.items[0].buyer).toEqual({ username: 'buyer_one' });
+      assertNoLeak(res);
+    },
+  );
 
   it('should answer GET /accounts/:id/feedback with a real 200, the matched order and no marker', async () => {
     // Given

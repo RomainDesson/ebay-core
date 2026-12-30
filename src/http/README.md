@@ -26,25 +26,26 @@ Les services sont reçus par des **ports** ([routes/types.ts](routes/types.ts)) 
 
 ## Fichiers clés
 
-| Fichier                                                       | Rôle                                                                                                |
-| ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| [app/index.ts](app/index.ts)                                  | `createApp`, ordre des middleware, `PUBLIC_ROUTES`                                                  |
-| [routes/accounts.ts](routes/accounts.ts)                      | Comptes, annonces, commandes (`/accounts/...`)                                                      |
-| [routes/auth.ts](routes/auth.ts)                              | Callback OAuth `GET /auth/ebay/callback`, rendu HTML                                                |
-| [routes/health.ts](routes/health.ts)                          | `GET /health` → `{ status: 'ok' }`                                                                  |
-| [routes/types.ts](routes/types.ts)                            | Ports des services                                                                                  |
-| [middleware/requireApiKey](middleware/requireApiKey/index.ts) | Clé `Bearer` en temps constant (SHA-256) ; clé en lecture seule : `GET`/`HEAD`, sinon 403           |
-| [middleware/security.ts](middleware/security.ts)              | Rate limit (par clé, par IP, sur rejet), CORS, helmet                                               |
-| [middleware/requestLogger](middleware/requestLogger/index.ts) | Une ligne de log par requête                                                                        |
-| [middleware/errorHandler](middleware/errorHandler/index.ts)   | Format `{ error: { code, message, details? } }`, log des 5xx, page HTML du callback                 |
-| [errorStatus.ts](errorStatus.ts)                              | `HTTP_STATUS_BY_CODE` : seule table code → status                                                   |
-| [asyncHandler.ts](asyncHandler.ts)                            | Passe les promesses rejetées à `next` (Express 4 ne le fait pas)                                    |
-| [logger.ts](logger.ts)                                        | Type `HttpLogger` : un logger pino convient, sans importer pino                                     |
-| [pages/htmlPage.ts](pages/htmlPage.ts)                        | Petite page HTML, texte échappé                                                                     |
-| [openapi/index.ts](openapi/index.ts)                          | Générateur du contrat : une `RouteSpec` par route, schémas zod d'entrée et de `contract/`           |
-| [openapi.json](openapi.json)                                  | Contrat OpenAPI 3.1 généré par `npm run openapi` : seul fichier ni `.ts` ni `.md` admis dans `src/` |
+| Fichier                                                       | Rôle                                                                                                                      |
+| ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| [app/index.ts](app/index.ts)                                  | `createApp`, ordre des middleware, `PUBLIC_ROUTES`                                                                        |
+| [routes/accounts.ts](routes/accounts.ts)                      | Comptes, annonces, commandes (`/accounts/...`)                                                                            |
+| [routes/conversations.ts](routes/conversations.ts)            | Messages privés : routeur exact, `requireScope('messages:read')`, `no-store`                                              |
+| [routes/auth.ts](routes/auth.ts)                              | Callback OAuth `GET /auth/ebay/callback`, rendu HTML                                                                      |
+| [routes/health.ts](routes/health.ts)                          | `GET /health` → `{ status: 'ok' }`                                                                                        |
+| [routes/types.ts](routes/types.ts)                            | Ports des services                                                                                                        |
+| [middleware/requireApiKey](middleware/requireApiKey/index.ts) | Clé `Bearer` en temps constant (SHA-256) ; clé en lecture seule : `GET`/`HEAD`, sinon 403 ; `requireScope` pour une route |
+| [middleware/security.ts](middleware/security.ts)              | Rate limit (par clé, par IP, sur rejet), CORS, helmet                                                                     |
+| [middleware/requestLogger](middleware/requestLogger/index.ts) | Une ligne de log par requête                                                                                              |
+| [middleware/errorHandler](middleware/errorHandler/index.ts)   | Format `{ error: { code, message, details? } }`, log des 5xx, page HTML du callback                                       |
+| [errorStatus.ts](errorStatus.ts)                              | `HTTP_STATUS_BY_CODE` : seule table code → status                                                                         |
+| [asyncHandler.ts](asyncHandler.ts)                            | Passe les promesses rejetées à `next` (Express 4 ne le fait pas)                                                          |
+| [logger.ts](logger.ts)                                        | Type `HttpLogger` : un logger pino convient, sans importer pino                                                           |
+| [pages/htmlPage.ts](pages/htmlPage.ts)                        | Petite page HTML, texte échappé                                                                                           |
+| [openapi/index.ts](openapi/index.ts)                          | Générateur du contrat : une `RouteSpec` par route, schémas zod d'entrée et de `contract/`                                 |
+| [openapi.json](openapi.json)                                  | Contrat OpenAPI 3.1 généré par `npm run openapi` : seul fichier ni `.ts` ni `.md` admis dans `src/`                       |
 
-Ordre dans `createApp` : `requestLogger` → helmet → CORS → `requireApiKey` → `/health` → limiteurs (`byRejection`, `byKey`, `byIp`) → `express.json` (100 ko) → routes → 404 → middleware d'erreurs.
+Ordre dans `createApp` : `requestLogger` → helmet → `noStoreConversations` → CORS → `requireApiKey` → `/health` → limiteurs (`byRejection`, `byKey`, `byIp`) → `express.json` (100 ko) → routes → 404 → middleware d'erreurs.
 
 ## Pièges
 

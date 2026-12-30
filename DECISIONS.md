@@ -30,6 +30,7 @@ Ajouter une entrée quand une décision est prise. Ne jamais réécrire une entr
 22. [L'API de production est joignable depuis Internet](#22-lapi-de-production-est-joignable-depuis-internet)
 23. [Un compte connecté se reconnecte sans coupure](#23-un-compte-connecté-se-reconnecte-sans-coupure)
 24. [Contrôle d'une annonce avant création, sans publication](#24-contrôle-dune-annonce-avant-création-sans-publication)
+25. [Lire les messages privés derrière un périmètre à part](#25-lire-les-messages-privés-derrière-un-périmètre-à-part)
 
 ---
 
@@ -201,3 +202,11 @@ Ajouter une entrée quand une décision est prise. Ne jamais réécrire une entr
 - **Choix** : amende la décision 13 sur ce seul point. `POST /accounts/:id/listings/validate` fait contrôler une annonce par eBay et rend ses erreurs, ses avertissements et les frais estimés. Le mode est fixé par le code : aucun paramètre ne le change, un champ en plus est refusé. Le texte exact de la demande est vérifié avant l'envoi. Un seul envoi, jamais rejoué, après tous les contrôles de la gateway. Un refus d'eBay est une réponse 200 (`valid: false`). Périmètre de clé séparé : `listings:validate`. Publier une annonce reste hors périmètre.
 - **Pourquoi** : connaître les refus d'eBay avant de créer une annonce, sans rien risquer sur le compte. Si eBay annonce malgré tout une création, la gateway le dit (`502 LISTING_UNEXPECTEDLY_CREATED`) et le logue, sans rien terminer d'elle-même : c'est à l'exploitant de vérifier.
 - **Source** : #220, #221, #222, #223 (2026-12-24).
+
+## 25. Lire les messages privés derrière un périmètre à part
+
+- **Contexte** : un client doit pouvoir lister et lire les conversations avec les acheteurs. Le périmètre `read` et la clé en lecture seule ouvraient tous les `GET` : une nouvelle lecture leur aurait donné les messages privés sans que personne ne le demande.
+- **Choix** : complète la décision 20. Les deux lectures de conversations ne s'ouvrent qu'à la clé principale et à `messages:read`. Le contrôle est fait deux fois : par `requireApiKey` d'après le chemin, puis par la route atteinte elle-même (`requireScope`). Un chemin écrit autrement ne contourne donc rien. Réponses en `Cache-Control: no-store`, rien n'est stocké.
+- **Texte et photos** : le texte est rendu tel quel et marqué non fiable, car le nettoyer l'abîmerait. L'adresse d'une photo n'est rendue que sur l'hôte d'images d'eBay. La gateway ne relaie aucun fichier.
+- **Pourquoi** : ces messages sont privés, et une clé donnée pour lire des commandes ne doit pas les ouvrir.
+- **Source** : #155, #156.

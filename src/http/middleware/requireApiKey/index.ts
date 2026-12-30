@@ -12,12 +12,12 @@ export interface PublicRoute {
 /** A route opened by a scope: method exact, path in Express form (`:param` = one segment). */
 export type ScopedRoute = { method: string; path: string };
 
-/** Routes of each scope but `read` (which opens GET and HEAD). Every scope must declare its routes. */
+/** Routes of each scope but `read` (which opens the other GET and HEAD). Every scope must declare its routes. */
 export type ScopeRoutes = Record<Exclude<ApiKeyScope, 'read'>, readonly ScopedRoute[]>;
 
 export interface RequireApiKeyOptions {
   apiKey: string;
-  /** Optional second key that opens GET and HEAD only. */
+  /** Optional second key: GET and HEAD only, except the reads that have their own scope. */
   readOnlyApiKey?: string;
   /** Keys that open the routes of their scopes only (SHA-256 fingerprints). */
   scopedKeys: readonly ScopedApiKey[];
@@ -43,6 +43,28 @@ const pathPattern = (path: string): RegExp =>
       .join('/')}$`,
   );
 
+/** What the key of the request opens: everything (main key), or the routes of these scopes. */
+type KeyAccess = 'all' | ReadonlySet<ApiKeyScope>;
+
+const READ_ONLY_ACCESS: KeyAccess = new Set<ApiKeyScope>(['read']);
+
+/** API_KEY_SCOPE_MISSING unless the key opens `scope`; null: a route of the main key only. */
+const scopeError = (access: KeyAccess, scope: ApiKeyScope | null): AppError | undefined =>
+  access === 'all' || (scope !== null && access.has(scope))
+    ? undefined
+    : new AppError('API_KEY_SCOPE_MISSING', 'This API key lacks the scope required by this route', {
+        details: { requiredScope: scope },
+      });
+
+/**
+ * Checks `scope` on the route itself, whatever path led to it. Needs requireApiKey before it:
+ * without the access it sets, this throws (500), never lets the request through.
+ */
+export const requireScope =
+  (scope: ApiKeyScope): RequestHandler =>
+  (_req, res, next) =>
+    next(scopeError(res.locals.apiKeyAccess as KeyAccess, scope));
+
 type CompiledScopedKey = {
   digest: Buffer;
   scopes: ReadonlySet<ApiKeyScope>;
@@ -51,9 +73,9 @@ type CompiledScopedKey = {
 
 /**
  * Requires `Authorization: Bearer <key>` on every route except the explicit public ones.
- * The main key opens everything, the read-only key GET and HEAD, a scoped key the routes of its
- * scopes. Never logs the received or expected key. Must be mounted before the routes and the
- * errorHandler.
+ * The main key opens everything, the read-only key GET and HEAD (but not the reads that have
+ * their own scope), a scoped key the routes of its scopes. Never logs the received or expected
+ * key. Must be mounted before the routes and the errorHandler.
  */
 export function requireApiKey({
   apiKey,
@@ -75,13 +97,14 @@ export function requireApiKey({
     routes.map((route) => ({ scope, method: route.method, pattern: pathPattern(route.path) })),
   );
 
-  /** `read` for GET/HEAD, else the scope declaring this route, else null (main key only). */
+  /** The scope declaring this route, else `read` for GET/HEAD, else null (main key only). */
   const requiredScope = (method: string, path: string): ApiKeyScope | null => {
-    if (READ_METHODS.has(method)) return 'read';
-    return (
-      routesByScope.find((route) => route.method === method && route.pattern.test(path))?.scope ??
-      null
+    // Express answers HEAD with the GET route.
+    const routeMethod = method === 'HEAD' ? 'GET' : method;
+    const declared = routesByScope.find(
+      (route) => route.method === routeMethod && route.pattern.test(path),
     );
+    return declared?.scope ?? (READ_METHODS.has(method) ? 'read' : null);
   };
 
   /** Scans every entry (no early exit) and compares in constant time. */
@@ -114,29 +137,12 @@ export function requireApiKey({
         res.locals.apiKeyFingerprint = received.toString('hex').slice(0, 16);
         // Own limit of a scoped key, read by the per-key limiter (absent → the common max).
         res.locals.apiKeyRateLimitMax = scopedKey?.rateLimitMax;
-        if (isMain) {
-          next();
-          return;
-        }
-        if (isReadOnly) {
-          next(
-            READ_METHODS.has(req.method)
-              ? undefined
-              : new AppError('API_KEY_READ_ONLY', 'This API key is read-only: GET and HEAD only'),
-          );
-          return;
-        }
-        const scope = requiredScope(req.method, req.path);
-        if (scope !== null && scopedKey?.scopes.has(scope)) {
-          next();
-          return;
-        }
+        const access: KeyAccess = isMain ? 'all' : (scopedKey?.scopes ?? READ_ONLY_ACCESS);
+        res.locals.apiKeyAccess = access;
         next(
-          new AppError(
-            'API_KEY_SCOPE_MISSING',
-            'This API key lacks the scope required by this route',
-            { details: { requiredScope: scope } },
-          ),
+          isReadOnly && !READ_METHODS.has(req.method)
+            ? new AppError('API_KEY_READ_ONLY', 'This API key is read-only: GET and HEAD only')
+            : scopeError(access, requiredScope(req.method, req.path)),
         );
         return;
       }

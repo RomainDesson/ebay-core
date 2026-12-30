@@ -65,6 +65,13 @@ export const required = (value: string | null | undefined, what: string): string
   return value;
 };
 
+/** A mandatory eBay date, as ISO 8601 UTC. */
+export const isoDate = (value: string | undefined, what: string): string => {
+  const time = Date.parse(required(value, what));
+  if (Number.isNaN(time)) throw invalidResponse(`${what} invalid`);
+  return new Date(time).toISOString();
+};
+
 /** An eBay amount with two decimals, by string handling ("13.5" → "13.50"), never a float. */
 export const decimalAmount = (value: string | undefined, what: string): string => {
   const match = /^(\d+)(?:\.(\d{1,2}))?$/.exec(required(value, what));
@@ -96,7 +103,9 @@ export interface EbayUser {
   registrationMarketplaceId: string | null;
 }
 
-const optionalString = (value: unknown): string | null => (isFilledString(value) ? value : null);
+/** An optional eBay text: null when absent or empty. */
+export const optionalString = (value: unknown): string | null =>
+  isFilledString(value) ? value : null;
 
 export async function fetchEbayUser(client: EbayApiClient): Promise<EbayUser> {
   // Errors go up raw: withAccount translates them.

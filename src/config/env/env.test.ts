@@ -377,6 +377,7 @@ describe('parseConfig', () => {
         'accounts:connect',
         'listings:write',
         'listings:validate',
+        'messages:read',
       ]);
     });
 
