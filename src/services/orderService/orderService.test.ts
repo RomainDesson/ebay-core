@@ -25,6 +25,8 @@ const setup = () => {
       | 'getOrder'
       | 'shipOrder'
       | 'getOrderSummary'
+      | 'getOrderRecipient'
+      | 'sendMessage'
       | 'listConversations'
       | 'getConversation'
     >
@@ -33,6 +35,8 @@ const setup = () => {
     getOrder: jest.fn(),
     shipOrder: jest.fn().mockResolvedValue(ORDER),
     getOrderSummary: jest.fn().mockResolvedValue({ ...ORDER, status: 'SHIPPED' }),
+    getOrderRecipient: jest.fn(),
+    sendMessage: jest.fn(),
     listConversations: jest.fn(),
     getConversation: jest.fn(),
   };

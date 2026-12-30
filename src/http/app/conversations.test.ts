@@ -21,6 +21,7 @@ const API_KEY = 'conversations-test-gateway-api-key-012345';
 const READONLY_KEY = 'conversations-test-readonly-api-key-0123';
 const READ_KEY = 'conversations-test-scoped-read-key-01234';
 const MESSAGES_READ_KEY = 'conversations-test-scoped-msg-read-key-01';
+const MESSAGES_SEND_KEY = 'conversations-test-scoped-msg-send-key-01';
 const OTHER_SCOPES_KEY = 'conversations-test-scoped-other-key-0123';
 
 const MESSAGE_SCOPE = 'https://api.ebay.com/oauth/api_scope/commerce.message';
@@ -44,10 +45,11 @@ const HTTP: AppConfig['http'] = {
   scopedApiKeys: [
     { name: 'reader', sha256: sha256(READ_KEY), scopes: ['read'] },
     { name: 'message-reader', sha256: sha256(MESSAGES_READ_KEY), scopes: ['messages:read'] },
+    { name: 'message-sender', sha256: sha256(MESSAGES_SEND_KEY), scopes: ['messages:send'] },
     {
       name: 'other-scopes',
       sha256: sha256(OTHER_SCOPES_KEY),
-      scopes: ['read', 'accounts:connect', 'listings:write', 'listings:validate'],
+      scopes: ['read', 'accounts:connect', 'listings:write', 'listings:validate', 'messages:send'],
     },
   ],
 };
@@ -987,6 +989,7 @@ describe('both conversation reads', () => {
     const CLOSED_KEYS = [
       ['the read scope', READ_KEY],
       ['the read-only key', READONLY_KEY],
+      ['messages:send', MESSAGES_SEND_KEY],
       ['every other scope', OTHER_SCOPES_KEY],
     ] as const;
 

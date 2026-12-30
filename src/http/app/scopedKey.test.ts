@@ -19,6 +19,9 @@ const LISTINGS_KEY = 'test-scoped-listings-key-0123456789a';
 const BOTH_KEY = 'test-scoped-both-key-0123456789abcde';
 const READ_LISTINGS_KEY = 'test-scoped-read-listings-key-012345';
 const VALIDATE_KEY = 'test-scoped-validate-key-0123456789a';
+const MESSAGES_KEY = 'test-scoped-messages-key-0123456789a';
+const MESSAGES_ROUTE = 'POST /accounts/:id/messages';
+const MESSAGES_PATH = '/accounts/acc-1/messages';
 const ALL_BUT_MESSAGES_KEY = 'test-scoped-all-but-messages-key-012';
 const MESSAGES_READ_KEY = 'test-scoped-messages-read-key-012345';
 const MESSAGING_ROUTE = /conversations|messages/i;
@@ -46,6 +49,7 @@ const SCOPED: ScopedApiKey[] = [
     scopes: ['read', 'listings:write'],
   },
   { name: 'validator', sha256: sha256(VALIDATE_KEY), scopes: ['listings:validate'] },
+  { name: 'messenger', sha256: sha256(MESSAGES_KEY), scopes: ['messages:send'] },
   { name: 'message-reader', sha256: sha256(MESSAGES_READ_KEY), scopes: ['messages:read'] },
   {
     name: 'all-but-messages',
@@ -87,6 +91,7 @@ const makeOrderService = (): jest.Mocked<OrderServicePort> => ({
   listOrders: jest.fn(),
   getOrder: jest.fn(),
   shipOrder: jest.fn(),
+  sendMessage: jest.fn(),
   listConversations: jest.fn(),
   getConversation: jest.fn(),
 });
@@ -181,9 +186,14 @@ const connectCases = casesOf('accounts:connect');
 const listingsCases = casesOf('listings:write');
 const scopedWriteCases = [...connectCases, ...listingsCases];
 const validateCases = writeCases.filter(([name]) => name === VALIDATE_ROUTE);
+const messageCases = writeCases.filter(([name]) => name === MESSAGES_ROUTE);
 const otherWriteCases = writeCases.filter(
-  ([name]) => name !== VALIDATE_ROUTE && !scopedWriteCases.some(([n]) => n === name),
+  ([name]) =>
+    name !== VALIDATE_ROUTE &&
+    name !== MESSAGES_ROUTE &&
+    !scopedWriteCases.some(([n]) => n === name),
 );
+const notMessageCases = writeCases.filter(([name]) => name !== MESSAGES_ROUTE);
 const notValidateCases = writeCases.filter(([name]) => name !== VALIDATE_ROUTE);
 const notConnectCases = writeCases.filter(([name]) => !connectCases.some(([n]) => n === name));
 const notListingsCases = writeCases.filter(([name]) => !listingsCases.some(([n]) => n === name));
@@ -302,7 +312,8 @@ describe('scoped API keys at the app level', () => {
       expect(connectCases).toHaveLength(SCOPE_ROUTES['accounts:connect'].length);
       expect(listingsCases).toHaveLength(SCOPE_ROUTES['listings:write'].length);
       expect(validateCases).toHaveLength(SCOPE_ROUTES['listings:validate'].length);
-      expect(scopedWriteCases.length + validateCases.length).toBe(declared);
+      expect(messageCases).toHaveLength(1);
+      expect(scopedWriteCases.length + validateCases.length + messageCases.length).toBe(declared);
       expect(otherWriteCases).not.toHaveLength(0);
     });
 
@@ -530,11 +541,79 @@ describe('scoped API keys at the app level', () => {
     );
   });
 
+  describe('key with messages:send only', () => {
+    it('should reach the message route', async () => {
+      // Given
+      const page = new ScopedKeyPage();
+
+      // When
+      const res = await request(page.app)
+        .post(MESSAGES_PATH)
+        .set('Authorization', `Bearer ${MESSAGES_KEY}`)
+        .send({});
+
+      // Then
+      expect(res.status).not.toBe(401);
+      expect(res.status).not.toBe(403);
+      expect(page.orderService.sendMessage).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(notMessageCases)(
+      '%s: should answer 403 API_KEY_SCOPE_MISSING with the scope that opens it, or null',
+      async (_name, route) => {
+        // Given
+        const page = new ScopedKeyPage();
+
+        // When
+        const res = await page.call(route, MESSAGES_KEY);
+
+        // Then
+        expect(res.status).toBe(403);
+        expect(res.body.error.code).toBe('API_KEY_SCOPE_MISSING');
+        expect(res.body.error.details).toEqual({ requiredScope: page.scopeOf(route) });
+        expect(page.serviceCalls()).toEqual([]);
+      },
+    );
+
+    it.each(readCases)(
+      '%s: should answer 403 API_KEY_SCOPE_MISSING with the scope of this read',
+      async (_name, route) => {
+        // Given
+        const page = new ScopedKeyPage();
+
+        // When
+        const res = await page.call(route, MESSAGES_KEY);
+
+        // Then
+        expect(res.status).toBe(403);
+        expect(res.body.error.details).toEqual({ requiredScope: page.scopeOf(route) ?? 'read' });
+        expect(page.serviceCalls()).toEqual([]);
+      },
+    );
+
+    it('should keep the message route closed to a key with every other scope', async () => {
+      // Given
+      const page = new ScopedKeyPage();
+
+      // When
+      const res = await request(page.app)
+        .post(MESSAGES_PATH)
+        .set('Authorization', `Bearer ${ALL_BUT_MESSAGES_KEY}`)
+        .send({});
+
+      // Then
+      expect(res.status).toBe(403);
+      expect(res.body.error.details).toEqual({ requiredScope: 'messages:send' });
+      expect(page.serviceCalls()).toEqual([]);
+    });
+  });
+
   describe('messaging reads', () => {
     it.each([
       ['the read scope', READ_KEY],
       ['every scope but the message ones', ALL_BUT_MESSAGES_KEY],
       ['read and listings:write', READ_LISTINGS_KEY],
+      ['messages:send', MESSAGES_KEY],
     ])('should keep every messaging GET route closed to %s', async (_name, key) => {
       // Given
       const page = new ScopedKeyPage();

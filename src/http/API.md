@@ -58,11 +58,12 @@ L'exploitant peut aussi donner à un client une **clé à périmètres** (`GATEW
 | `accounts:connect`  | `POST /accounts` et `POST /accounts/:id/reauth`                                                                     |
 | `listings:validate` | `POST /accounts/:id/listings/validate` (contrôle avant création, rien n'est publié)                                 |
 | `listings:write`    | `PATCH /accounts/:id/listings/:itemId` et `PATCH /accounts/:id/listings/:itemId/variations/:sku` (prix et quantité) |
+| `messages:send`     | `POST /accounts/:id/messages` (message à l'acheteur d'une commande)                                                 |
 | `messages:read`     | `GET /accounts/:id/conversations` et `GET /accounts/:id/conversations/:conversationId` (messages privés)            |
 
 Exemple : une app de facturation reçoit `read` + `accounts:connect` ; elle lit et connecte des comptes, mais ne modifie ni annonce ni commande. Pour modifier le prix et la quantité des annonces sans la clé principale, ajouter `listings:write` ; clore une annonce (`POST …/end`) et expédier une commande restent réservés à la clé principale. Donner `listings:write` avec `read` : sans `read`, le client ne peut pas relire l'annonce après une erreur d'écriture (voir [Relire avant de relancer](#relire-avant-de-relancer)). Toute autre route répond `403 API_KEY_SCOPE_MISSING`, sans atteindre la route. `details.requiredScope` donne le périmètre qui manque, ou `null` si aucun périmètre n'ouvre cette route (clé principale seulement). Une route ajoutée plus tard est fermée aux clés à périmètres tant qu'aucun périmètre ne la déclare.
 
-Les messages privés ne s'ouvrent qu'à la clé principale et au périmètre `messages:read` : `read` ne les donne pas.
+Les messages privés ne s'ouvrent qu'à la clé principale et au périmètre `messages:read` : ni `read` ni `messages:send` ne les donnent.
 
 Seule la clé principale (`GATEWAY_API_KEY`) ouvre toutes les routes.
 
@@ -153,7 +154,7 @@ Seule exception : le callback OAuth répond par une page HTML (ouverte dans le n
 | `LISTING_HAS_VARIATIONS`       | 409  | `PATCH` d'annonce, ou contrôle avant création, sur une annonce à variations                                                                                                                                     | `PATCH` : modifier chaque variation par son SKU. Contrôle : non géré                             |
 | `LISTING_NOT_SUPPORTED`        | 409  | Contrôle avant création : annonce source qui n'est pas à prix fixe (`details.reason: "NOT_FIXED_PRICE"`) ou sans condition de vente (`"NO_BUSINESS_POLICY"`, `details.types` : `PAYMENT`, `SHIPPING`, `RETURN`) | Choisir une autre annonce source                                                                 |
 | `BUSINESS_POLICY_NOT_FOUND`    | 409  | Contrôle avant création : le compte n'a pas de condition de vente du même nom. `details.missing` : `[{ type, name }]`, toutes les absentes                                                                      | Créer ces conditions sur eBay, avec exactement ces noms, puis relancer                           |
-| `EBAY_SCOPE_MISSING`           | 409  | Contrôle avant création, ou lecture des messages : il manque un droit eBay au compte. Son statut ne change pas                                                                                                  | Faire reconnecter le vendeur (`POST /accounts/:id/reauth`), puis relancer                        |
+| `EBAY_SCOPE_MISSING`           | 409  | Contrôle avant création, lecture ou envoi de messages : il manque un droit eBay au compte. Son statut ne change pas                                                                                             | Faire reconnecter le vendeur (`POST /accounts/:id/reauth`), puis relancer                        |
 | `ORDER_NOT_SHIPPABLE`          | 409  | Commande déjà expédiée ou annulée                                                                                                                                                                               | Ne pas relancer. Relire la commande                                                              |
 | `IDEMPOTENCY_IN_PROGRESS`      | 409  | Une requête avec la même `Idempotency-Key` est en cours, ou son issue est inconnue. Rien n'a été écrit par celle-ci                                                                                             | Attendre, puis voir [Clé d'idempotence](#clé-didempotence-idempotency-key)                       |
 | `EBAY_CONFLICT`                | 409  | eBay refuse le changement dans l'état actuel de la ressource                                                                                                                                                    | Relire la ressource. Ne pas relancer tel quel                                                    |
@@ -162,11 +163,13 @@ Seule exception : le callback OAuth répond par une page HTML (ouverte dans le n
 | `LISTING_SEARCH_TOO_LARGE`     | 422  | Recherche d'annonces (`q`) au-delà de la borne de la gateway. `details.limit` : nombre maximal d'annonces lues                                                                                                  | Ne pas relancer tel quel. Pour les terminées : un `endedSince` plus récent, ou lister sans `q`   |
 | `FEEDBACK_SEARCH_TOO_LARGE`    | 422  | Évaluations avec `since` au-delà de la borne de la gateway. `details.limit` : nombre maximal d'évaluations lues                                                                                                 | Ne pas relancer tel quel. Un `since` plus récent, ou lister sans `since`                         |
 | `CONVERSATION_TOO_LARGE`       | 422  | Conversation de plus de 500 messages. `details.limit` : 500                                                                                                                                                     | Ne pas relancer. La lire sur eBay                                                                |
+| `MESSAGE_CONTENT_REJECTED`     | 422  | Message à un acheteur : le texte contient un lien, un e-mail ou du HTML. `details.reasons` : `LINK`, `EMAIL`, `HTML`. Rien n'est parti                                                                          | Corriger le texte (voir [Contenu refusé](#contenu-refusé))                                       |
 | `RATE_LIMITED`                 | 429  | Limite de débit de la gateway atteinte                                                                                                                                                                          | Attendre `Retry-After`, puis relancer                                                            |
 | `EBAY_RATE_LIMIT`              | 429  | Quota d'appels eBay épuisé                                                                                                                                                                                      | Attendre (plusieurs minutes, souvent jusqu'au lendemain pour le quota journalier), puis relancer |
 | `EBAY_AUTH_EXPIRED`            | 502  | eBay refuse le token même après un rafraîchissement forcé                                                                                                                                                       | Lecture : relancer plus tard. Écriture : voir [ci-dessous](#ebay_auth_expired-sur-une-écriture)  |
 | `EBAY_API_ERROR`               | 502  | eBay en panne, injoignable, ou réponse inattendue                                                                                                                                                               | Lecture : relancer avec délai. Écriture : relire d'abord                                         |
 | `LISTING_UNEXPECTEDLY_CREATED` | 502  | Contrôle avant création : eBay annonce une annonce créée alors que seul un contrôle était demandé. `details.listingId` : son numéro (vide si eBay ne le donne pas)                                              | **Ne pas relancer.** Vérifier les annonces actives du compte et prévenir l'exploitant            |
+| `MESSAGE_DELIVERY_UNKNOWN`     | 502  | Message à un acheteur : envoi tenté, issue inconnue. Il est peut-être parti                                                                                                                                     | **Ne pas renvoyer.** Voir [Parti ou non ?](#parti-ou-non)                                        |
 | `INTERNAL_ERROR`               | 500  | Erreur imprévue de la gateway                                                                                                                                                                                   | Lecture : relancer une fois. Écriture : relire d'abord. Si ça persiste, prévenir l'exploitant    |
 
 ## Relances et sûreté des écritures
@@ -195,13 +198,14 @@ Les écritures sont :
 | `PATCH /accounts/:id/listings/:itemId`                 | Non : `quantityAvailable` est une valeur absolue, rejouée après une vente elle recrédite l'unité vendue. **Oui avec `Idempotency-Key`** |
 | `PATCH /accounts/:id/listings/:itemId/variations/:sku` | Non : même raison. **Oui avec `Idempotency-Key`**                                                                                       |
 | `POST /accounts/:id/orders/:orderId/shipping`          | **Non** : chaque appel qui passe crée un envoi chez eBay. **Oui avec `Idempotency-Key`**                                                |
+| `POST /accounts/:id/messages`                          | Non, mais `Idempotency-Key` y est **obligatoire**. Règles à part : [Messages](#messages)                                                |
 | `POST /accounts`                                       | Non : chaque appel crée un compte `PENDING`                                                                                             |
 | `PATCH /accounts/:id`                                  | Oui (renommage)                                                                                                                         |
 | `DELETE /accounts/:id`                                 | Oui en pratique : le second appel répond `404`, à traiter comme un succès                                                               |
 
 `POST /accounts/:id/listings/validate` n'est pas dans cette table : il n'écrit rien chez eBay. Ses relances sont décrites [avec la route](#post-accountsidlistingsvalidate--contrôler-une-annonce-avant-création).
 
-Après une erreur sur une écriture, le client suit cette règle. Une erreur survenue **après** une écriture acceptée par eBay (à la relecture de la réponse) sort toujours en `502 EBAY_API_ERROR` : un code de refus ci-dessous signifie donc bien que rien n'a été écrit.
+Après une erreur sur une écriture (hors `POST /accounts/:id/messages`, qui a [son propre tableau](#parti-ou-non)), le client suit cette règle. Une erreur survenue **après** une écriture acceptée par eBay (à la relecture de la réponse) sort toujours en `502 EBAY_API_ERROR` : un code de refus ci-dessous signifie donc bien que rien n'a été écrit.
 
 | Code reçu                                                                                                       | L'écriture a-t-elle eu lieu ?                      | Que faire                                                                        |
 | --------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- | -------------------------------------------------------------------------------- |
@@ -213,7 +217,7 @@ Après une erreur sur une écriture, le client suit cette règle. Une erreur sur
 
 ### Clé d'idempotence (`Idempotency-Key`)
 
-Les trois écritures non idempotentes acceptent un en-tête facultatif `Idempotency-Key` : `PATCH /accounts/:id/listings/:itemId`, `PATCH /accounts/:id/listings/:itemId/variations/:sku` et `POST /accounts/:id/orders/:orderId/shipping`. Avec lui, une relance ne peut pas écrire deux fois.
+Les trois écritures non idempotentes acceptent un en-tête facultatif `Idempotency-Key` : `PATCH /accounts/:id/listings/:itemId`, `PATCH /accounts/:id/listings/:itemId/variations/:sku` et `POST /accounts/:id/orders/:orderId/shipping`. Avec lui, une relance ne peut pas écrire deux fois. `POST /accounts/:id/messages` l'exige, avec des règles de relance propres : voir [Messages](#messages).
 
 ```bash
 curl -s -X POST $GW/accounts/$ACCOUNT/orders/12-34567-89012/shipping -H "$AUTH" \
@@ -331,7 +335,7 @@ Pour reconnecter : `POST /accounts/:id/reauth`, puis même parcours que la conne
 
 La gateway demande à eBay une liste fixe de droits (scopes) : annonces (lecture et écriture), commandes, identité du vendeur et, depuis l'API 1.10.0, ceux des domaines à venir (statistiques, finances, messages, retours, réclamations, annulations, litiges de paiement, notifications, évaluations). S'y ajoutent la gestion des annonces par `sell.listing` et la lecture des conditions de vente du compte (`sell.account.readonly`), exigées par le [contrôle avant création](#post-accountsidlistingsvalidate--contrôler-une-annonce-avant-création). Le client ne les voit jamais.
 
-Si une version de la gateway ajoute un scope, les comptes existants ne l'ont pas : leur `reconnectRequired` passe à `true`. Les opérations qui l'exigent répondent `EBAY_AUTH_REQUIRED` (`EBAY_SCOPE_MISSING` pour le contrôle avant création et la lecture des messages ; message : reconnecter avec `/reauth`), les autres continuent de marcher. `POST /accounts/:id/reauth` sur un tel compte donne l'`authUrl` et ne change rien d'autre (API 1.13.0) : le compte reste `CONNECTED` et sert ses appels pendant le parcours, et après un refus ou un abandon. Même vendeur exigé. Sur un compte qui a déjà tous ses scopes : `409 ACCOUNT_ALREADY_CONNECTED`.
+Si une version de la gateway ajoute un scope, les comptes existants ne l'ont pas : leur `reconnectRequired` passe à `true`. Les opérations qui l'exigent répondent `EBAY_AUTH_REQUIRED` (`EBAY_SCOPE_MISSING` pour le contrôle avant création, la lecture et l'envoi de messages ; message : reconnecter avec `/reauth`), les autres continuent de marcher. `POST /accounts/:id/reauth` sur un tel compte donne l'`authUrl` et ne change rien d'autre (API 1.13.0) : le compte reste `CONNECTED` et sert ses appels pendant le parcours, et après un refus ou un abandon. Même vendeur exigé. Sur un compte qui a déjà tous ses scopes : `409 ACCOUNT_ALREADY_CONNECTED`.
 
 Pour savoir si cette reconnexion a abouti, relire `reconnectRequired` (`false` une fois tous les scopes accordés), pas `status` : il vaut `CONNECTED` avant comme après.
 
@@ -378,6 +382,7 @@ ACCOUNT=3f6c2a1e-8b4d-4c7a-9e2f-1a2b3c4d5e6f
 | `GET /accounts/:id/orders`                             | Commandes                                | —             |
 | `GET /accounts/:id/orders/:orderId`                    | Détail d'une commande, avec adresse      | —             |
 | `POST /accounts/:id/orders/:orderId/shipping`          | Envoyer le numéro de suivi               | Oui           |
+| `POST /accounts/:id/messages`                          | Écrire à l'acheteur d'une commande       | Oui           |
 | `GET /accounts/:id/conversations`                      | Conversations avec les acheteurs         | —             |
 | `GET /accounts/:id/conversations/:conversationId`      | Lire une conversation                    | —             |
 | `GET /accounts/:id/feedback`                           | Évaluations reçues                       | —             |
@@ -923,6 +928,8 @@ curl -s "$GW/accounts/$ACCOUNT/orders?status=to_ship&since=2026-11-01T00:00:00Z"
 curl -s "$GW/accounts/$ACCOUNT/orders?include=details&pageSize=100" -H "$AUTH"
 ```
 
+**`status=shipped` peut renvoyer une commande `CANCELLED`** : le filtre d'eBay porte sur l'expédition, pas sur l'annulation. Relire le `status` de chaque commande avant d'agir, par exemple avant d'[écrire à l'acheteur](#messages).
+
 ##### Commandes modifiées
 
 `modifiedSince` retrouve une commande ancienne expédiée récemment, que `since` (date de création) manquerait : l'expédition change la date de modification chez eBay.
@@ -1071,6 +1078,72 @@ Erreurs propres : `409 ORDER_NOT_SHIPPABLE` (déjà expédiée ou annulée), `42
 **Non idempotent : jamais de relance sans relecture**, sauf avec un en-tête `Idempotency-Key` (voir [Clé d'idempotence](#clé-didempotence-idempotency-key)). Voir [Envoi du suivi de commande](#envoi-du-suivi-de-commande).
 
 ### Messages
+
+#### `POST /accounts/:id/messages` — écrire à l'acheteur d'une commande
+
+Envoie **un** message à l'acheteur d'une commande du vendeur (API 1.19.0). La gateway ne le renvoie jamais. Clé à périmètres : `messages:send`.
+
+| Entrée                    | Règle                                                                                                                 |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| En-tête `Idempotency-Key` | **Obligatoire**. 1 à 255 caractères ASCII imprimables, un UUID par message voulu. Elle est stockée : ni nom ni pseudo |
+| `orderId`                 | Numéro de commande eBay. Son acheteur reçoit le message. Mal formé, inconnu ou d'un autre vendeur : `404 NOT_FOUND`   |
+| `text`                    | Texte brut. Les blancs du début et de la fin sont retirés, puis 1 à 2 000 caractères (un emoji compte pour 2 ou plus) |
+
+Tout autre champ est refusé (`400 VALIDATION_ERROR`), un pseudo compris.
+
+```bash
+curl -s -X POST $GW/accounts/$ACCOUNT/messages -H "$AUTH" \
+  -H 'Content-Type: application/json' -H "Idempotency-Key: $MESSAGE_KEY" \
+  -d '{"orderId": "12-34567-89012", "text": "Bonjour, votre colis est parti. Suivi : 6A12345678901"}'
+```
+
+```json
+{ "status": "SENT" }
+```
+
+`SENT` : eBay a accepté le message. La réponse est la même à la relance.
+
+La gateway n'exclut aucune commande de ce vendeur : une commande annulée ou remboursée reçoit aussi le message. Ce choix appartient au client : relire le `status` de la commande avant d'écrire.
+
+**Durée** : la gateway n'envoie plus rien 20 s après le début de la demande (`502 EBAY_API_ERROR`, clé libérée), et l'envoi lui-même dure 30 s au plus. Un message part donc dans les 20 s, et son issue est connue en 50 s environ. Si eBay traîne avant l'envoi, la réponse d'erreur peut arriver plus tard, mais rien ne part. Le client attend **au moins 60 s**. S'il coupe avant, le résultat est inconnu.
+
+##### Contenu refusé
+
+Un texte qui contient l'un de ces éléments répond `422 MESSAGE_CONTENT_REJECTED`, avant tout appel eBay. `details.reasons` liste les motifs, sans recopier le texte.
+
+| Motif   | Règle exacte                                                                                                                                                                                                                                                                            | Refusé                                    | Accepté                                     |
+| ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- | ------------------------------------------- |
+| `LINK`  | `http://`, `https://` ou `www.`, en toute casse ; ou une lettre ou un chiffre, un point, puis `fr`, `com`, `net`, `org`, `eu`, `be`, `ch`, `de`, `es`, `it`, `uk`, `io`, `co`, `shop` ou `info`, tout en minuscules ou tout en majuscules, sans lettre, chiffre, `_` ni `-` juste après | `www.exemple`, `exemple.fr`, `EXEMPLE.FR` | `12.50 EUR`, `M.Dupont`, `ce matin.De rien` |
+| `EMAIL` | Du texte, `@`, du texte, un point, puis au moins deux lettres, sans espace. Un e-mail seul ne compte pas aussi comme lien                                                                                                                                                               | `nom@exemple.fr`                          | `Rendez-vous @ 10h`                         |
+| `HTML`  | `<` suivi d'une lettre, de `/` et une lettre, ou de `!`, puis un `>`                                                                                                                                                                                                                    | `<b>`, `</p>`, `<br/>`, `<!-- note -->`   | `Merci <3`, `a < b et c > d`                |
+
+Piège : une espace oubliée après un point peut ressembler à un lien (`parti ce matin.de rien`). Pour le suivi, donner le numéro, pas un lien.
+
+##### Parti ou non ?
+
+Ce tableau vaut pour **l'appel qui reçoit le code**. Après un résultat inconnu, seul un `200` avec la même clé prouve l'envoi : une autre erreur sur la relance ne dit rien du premier appel.
+
+| Réponse                                                                                                          | Le message est-il parti ?  | Que faire                                                                     |
+| ---------------------------------------------------------------------------------------------------------------- | -------------------------- | ----------------------------------------------------------------------------- |
+| `200`                                                                                                            | **Oui**, une seule fois    | Rien                                                                          |
+| `400`, `401`, `403`, `404`, `413`, `415`, `EBAY_AUTH_REQUIRED`, `EBAY_SCOPE_MISSING`, `MESSAGE_CONTENT_REJECTED` | Non : refusé avant l'envoi | Corriger la cause                                                             |
+| `EBAY_REQUEST_REJECTED`                                                                                          | Non : eBay l'a refusé      | Ne pas relancer tel quel. `details.ebayErrorCode` : code eBay, s'il y en a un |
+| `RATE_LIMITED`, `EBAY_RATE_LIMIT`, `EBAY_API_ERROR`, `EBAY_AUTH_EXPIRED`, `INTERNAL_ERROR`                       | Non : panne avant l'envoi  | Relancer plus tard, avec la **même** clé                                      |
+| `IDEMPOTENCY_KEY_REUSED`                                                                                         | Non par cet appel          | Clé déjà prise par un autre message : corriger le client                      |
+| `MESSAGE_DELIVERY_UNKNOWN`, `IDEMPOTENCY_IN_PROGRESS`, délai dépassé ou coupure réseau                           | **Inconnu**                | Voir ci-dessous. Ne jamais renvoyer automatiquement                           |
+
+Après un résultat inconnu :
+
+1. Attendre une minute, puis relancer **une fois** avec la **même** clé et le même corps.
+2. `200` : le message est parti, une seule fois.
+3. `409 IDEMPOTENCY_IN_PROGRESS` : la gateway ne sait pas. S'arrêter là. Une personne vérifie dans la messagerie eBay du vendeur.
+4. Ne jamais prendre une nouvelle clé sans cette vérification : l'acheteur pourrait recevoir le message deux fois.
+
+**Jamais de relance plus de 24 h après le premier envoi.** La gateway oublie la clé au bout de 24 h : la même clé enverrait alors un second message. Le client garde donc sa propre trace de chaque message.
+
+Le compte doit avoir les droits eBay `commerce.message` et `sell.fulfillment`, sinon `409 EBAY_SCOPE_MISSING` : le reconnecter avec `POST /accounts/:id/reauth`.
+
+La gateway ne garde ni le texte ni le pseudo : seulement la clé, la route et une empreinte SHA-256 du corps.
 
 #### `GET /accounts/:id/conversations` — conversations avec les acheteurs
 

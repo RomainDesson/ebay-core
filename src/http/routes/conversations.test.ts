@@ -27,6 +27,7 @@ const permissiveRoutes = (opened: ApiKeyScope): ScopeRoutes => {
     'accounts:connect': [],
     'listings:write': [],
     'listings:validate': [],
+    'messages:send': [],
     'messages:read': [],
   };
   if (opened === 'read') return none;

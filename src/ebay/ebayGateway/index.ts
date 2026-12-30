@@ -33,8 +33,10 @@ import {
   type ListingRevision,
   reviseInventoryStatus,
 } from '../ebayListings';
+import { sendBuyerMessage } from '../ebayMessages';
 import {
   createShippingFulfillment,
+  fetchBuyerUsername,
   fetchLinesToShip,
   fetchOrder,
   fetchOrderSummary,
@@ -148,6 +150,17 @@ export interface EbayGateway {
     shipment: Shipment,
     onWritten?: () => void,
   ): Promise<Order>;
+  /**
+   * Username of the buyer of an order of the account's seller, to write to; NOT_FOUND when
+   * unknown. EBAY_SCOPE_MISSING unless the account can also send, before any read.
+   */
+  getOrderRecipient(accountId: string, orderId: string): Promise<string>;
+  /**
+   * Sends one message, never replayed. Once the send is attempted, only EBAY_REQUEST_REJECTED
+   * (not sent) or MESSAGE_DELIVERY_UNKNOWN; any other error means that nothing was sent.
+   * `startedAt`: performance.now() at the start of the request; 20 s later, nothing is sent.
+   */
+  sendMessage(accountId: string, username: string, text: string, startedAt: number): Promise<void>;
   /**
    * Conversations of the account's seller with other members, one page, with their last message (left out
    * when it lacks the seller's current username);
@@ -377,6 +390,29 @@ export function createEbayGateway({ clients }: EbayGatewayDependencies): EbayGat
       );
       onWritten?.();
       return readAfterWrite(() => getOrderSummary(accountId, orderId));
+    },
+
+    async getOrderRecipient(accountId, orderId) {
+      return clients.withAccount(
+        accountId,
+        (client) => fetchBuyerUsername(client, orderId, sellerUsernameOf(client)),
+        {
+          requiredScopes: [FULFILLMENT_SCOPE, MESSAGE_SCOPE],
+          missingScopeCode: 'EBAY_SCOPE_MISSING',
+        },
+      );
+    },
+
+    async sendMessage(accountId, username, text, startedAt) {
+      await clients.withAccount(
+        accountId,
+        (client) => sendBuyerMessage(client, username, text, startedAt),
+        {
+          requiredScopes: [MESSAGE_SCOPE],
+          missingScopeCode: 'EBAY_SCOPE_MISSING',
+          write: true,
+        },
+      );
     },
 
     async listConversations(accountId, query) {

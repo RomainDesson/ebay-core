@@ -470,6 +470,16 @@ export async function fetchOrderSummary(
   return toOrder(await readOrder(client, orderId, sellerUsername));
 }
 
+/** Username of the buyer of an order of the seller (same checks as fetchOrder). */
+export async function fetchBuyerUsername(
+  client: EbayApiClient,
+  orderId: string,
+  sellerUsername: () => Promise<string>,
+): Promise<string> {
+  const order = await readOrder(client, orderId, sellerUsername);
+  return required(order.buyer?.username, 'buyer username');
+}
+
 /** A line of an order still to ship. */
 export interface LineToShip {
   lineItemId: string;

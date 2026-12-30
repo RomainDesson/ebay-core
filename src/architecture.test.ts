@@ -235,6 +235,29 @@ const RAW_REQUEST_USES = [
 const rawRequestsIn = (source: string): string[] =>
   source.match(new RegExp(RAW_REQUEST_USES.map((use) => use.source).join('|'), 'g')) ?? [];
 
+// The one other use: sending a buyer message, which needs a timeout ebay-api's own method lacks.
+const MESSAGE_SENDER = path.join(EBAY_DIR, 'ebayMessages', 'index.ts');
+
+/** What MESSAGE_SENDER must hold, word for word: its single raw POST can only reach send_message. */
+const MESSAGE_SENDER_PARTS = {
+  'sandbox URL':
+    /\bconst SANDBOX_URL =\s*'https:\/\/api\.sandbox\.ebay\.com\/commerce\/message\/v1\/send_message';/,
+  'production URL':
+    /\bconst PRODUCTION_URL =\s*'https:\/\/api\.ebay\.com\/commerce\/message\/v1\/send_message';/,
+  'post target': /\.req\.post\(\s*client\.config\.sandbox \? SANDBOX_URL : PRODUCTION_URL,/,
+};
+
+/** Why `source` is not the allowed message sender; empty when it is. */
+const messageSenderOffences = (source: string): string[] => {
+  const uses = rawRequestsIn(source);
+  return [
+    ...(uses.length === 1 && uses[0] === '.req.post(' ? [] : ['not exactly one .req.post(']),
+    ...Object.entries(MESSAGE_SENDER_PARTS)
+      .filter(([, part]) => !part.test(source))
+      .map(([name]) => name),
+  ];
+};
+
 const importsOperations = (specifier: string, file: string): boolean =>
   file !== GRAPHQL_CLIENT &&
   resolveRelative(file, specifier)?.replace(/\.[jt]s$/, '') === GRAPHQL_OPERATIONS_MODULE;
@@ -464,14 +487,20 @@ describe('architecture', () => {
     expect(offenders).toEqual([]);
   });
 
-  it('should use the raw HTTP layer of ebay-api once, in the GraphQL client only', () => {
+  it('should use the raw HTTP layer of ebay-api in the GraphQL client and the message sender only', () => {
     const offenders = sourceFilesIn('ebay')
-      .filter((file) => file !== GRAPHQL_CLIENT)
+      .filter((file) => file !== GRAPHQL_CLIENT && file !== MESSAGE_SENDER)
       .filter((file) => rawRequestsIn(readFileSync(file, 'utf8')).length > 0)
       .map((file) => path.relative(SRC_DIR, file));
 
     expect(offenders).toEqual([]);
     expect(rawRequestsIn(readFileSync(GRAPHQL_CLIENT, 'utf8'))).toEqual(['.req.post(']);
+  });
+
+  it('should post to send_message only, once, in the message sender', () => {
+    expect(listSourceFiles(SRC_DIR)).toContain(MESSAGE_SENDER);
+
+    expect(messageSenderOffences(readFileSync(MESSAGE_SENDER, 'utf8'))).toEqual([]);
   });
 
   it('should import the GraphQL operations from the GraphQL client only', () => {
@@ -715,6 +744,26 @@ describe('architecture', () => {
       expect(rawRequestsIn('meta.req?.url; meta?.req; request.post(); client.required')).toEqual(
         [],
       );
+    });
+
+    it('should accept one POST to send_message in the message sender, and nothing else', () => {
+      const urls = `
+        const SANDBOX_URL = 'https://api.sandbox.ebay.com/commerce/message/v1/send_message';
+        const PRODUCTION_URL = 'https://api.ebay.com/commerce/message/v1/send_message';
+      `;
+      const post =
+        'client.req.post(client.config.sandbox ? SANDBOX_URL : PRODUCTION_URL, body, options);';
+
+      expect(messageSenderOffences(urls + post)).toEqual([]);
+      expect(messageSenderOffences(urls + post + post)).toEqual(['not exactly one .req.post(']);
+      expect(messageSenderOffences(`${urls}${post} client.req.get(url);`)).toEqual([
+        'not exactly one .req.post(',
+      ]);
+      expect(messageSenderOffences(`${urls}client.req.post(url, body);`)).toEqual(['post target']);
+      expect(messageSenderOffences(urls.replaceAll('send_message', 'other') + post)).toEqual([
+        'sandbox URL',
+        'production URL',
+      ]);
     });
 
     it('should detect the GraphQL operations imported from another file', () => {

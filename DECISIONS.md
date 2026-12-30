@@ -31,6 +31,7 @@ Ajouter une entrée quand une décision est prise. Ne jamais réécrire une entr
 23. [Un compte connecté se reconnecte sans coupure](#23-un-compte-connecté-se-reconnecte-sans-coupure)
 24. [Contrôle d'une annonce avant création, sans publication](#24-contrôle-dune-annonce-avant-création-sans-publication)
 25. [Lire les messages privés derrière un périmètre à part](#25-lire-les-messages-privés-derrière-un-périmètre-à-part)
+26. [Écrire à l'acheteur d'une commande, au plus une fois](#26-écrire-à-lacheteur-dune-commande-au-plus-une-fois)
 
 ---
 
@@ -210,3 +211,12 @@ Ajouter une entrée quand une décision est prise. Ne jamais réécrire une entr
 - **Texte et photos** : le texte est rendu tel quel et marqué non fiable, car le nettoyer l'abîmerait. L'adresse d'une photo n'est rendue que sur l'hôte d'images d'eBay. La gateway ne relaie aucun fichier.
 - **Pourquoi** : ces messages sont privés, et une clé donnée pour lire des commandes ne doit pas les ouvrir.
 - **Source** : #155, #156.
+
+## 26. Écrire à l'acheteur d'une commande, au plus une fois
+
+- **Contexte** : la décision 13 limite les écritures aux annonces et au suivi. Un client doit pouvoir écrire à un acheteur. Un message ne se rappelle pas. Relire les conversations (décision 25) ne prouve pas qu'il n'est pas parti : eBay ne documente aucun délai d'apparition.
+- **Choix** : amende la décision 13 sur ce seul point. `POST /accounts/:id/messages` écrit à l'acheteur d'une commande du vendeur, jamais à un pseudo donné par le client. `Idempotency-Key` obligatoire, périmètre de clé séparé `messages:send`. Liens, e-mails et HTML refusés. La commande est lue avant la réservation de la clé : une panne de lecture ne bloque rien. Une fois l'envoi tenté, trois réponses seulement : envoyé, refusé (`EBAY_REQUEST_REJECTED`) ou inconnu (`MESSAGE_DELIVERY_UNKNOWN`).
+- **401 à l'envoi** : amende la décision 1 pour cette route. Pas de refresh forcé : son échec masquerait que le message est peut-être parti. Le prochain appel en lecture rafraîchit le token.
+- **Pourquoi** : dans le doute, un message perdu est moins grave qu'un message reçu deux fois.
+- **Empreinte gardée** : comme pour les autres écritures, la base garde 24 h ou plus l'empreinte SHA-256 du corps, pas le texte. Avec un accès à la base et le modèle du message, un texte court pourrait être deviné puis confirmé : accepté.
+- **Source** : #197, #149.

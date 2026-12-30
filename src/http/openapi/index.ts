@@ -8,6 +8,7 @@ import {
   listingContentSchema,
   listingDetailsSchema,
   listingValidationSchema,
+  messageSentSchema,
   orderDetailsSchema,
   orderListItemSchema,
   orderSchema,
@@ -32,6 +33,7 @@ import {
   listConversationsQuerySchema,
   listOrdersQuerySchema,
   orderIdSchema,
+  sendMessageSchema,
   shipOrderSchema,
 } from '../../services/orderService/schemas';
 import { paginationSchema } from '../../services/pagination';
@@ -40,7 +42,7 @@ import { PUBLIC_ROUTES } from '../app';
 import { HTTP_STATUS_BY_CODE } from '../errorStatus';
 
 /** Version of the REST contract (semver). */
-const API_VERSION = '1.18.0';
+const API_VERSION = '1.19.0';
 
 type Method = 'get' | 'post' | 'patch' | 'delete';
 
@@ -58,8 +60,8 @@ type RouteSpec = {
   redirect?: string;
   /** Codes specific to the route; the common ones are added by `commonErrors`. */
   errors: ErrorCode[];
-  /** Accepts the optional Idempotency-Key header (non-idempotent eBay writes). */
-  idempotent?: true;
+  /** Idempotency-Key header (non-idempotent eBay writes): optional, or required. */
+  idempotent?: 'optional' | 'required';
 };
 
 const PATH_PARAMS: Record<string, { schema: z.ZodType; description: string }> = {
@@ -209,7 +211,7 @@ const ROUTES: RouteSpec[] = [
     path: '/accounts/{id}/listings/{itemId}',
     operationId: 'updateListing',
     summary: 'Changes the price and/or quantity of a listing; never replayed',
-    idempotent: true,
+    idempotent: 'optional',
     body: updateListingSchema,
     response: listingDetailsSchema,
     errors: [...EBAY_WRITE, 'LISTING_ENDED', 'LISTING_HAS_VARIATIONS'],
@@ -219,7 +221,7 @@ const ROUTES: RouteSpec[] = [
     path: '/accounts/{id}/listings/{itemId}/variations/{sku}',
     operationId: 'updateVariation',
     summary: 'Changes the price and/or quantity of one variation; never replayed',
-    idempotent: true,
+    idempotent: 'optional',
     body: updateListingSchema,
     response: listingDetailsSchema,
     errors: [...EBAY_WRITE, 'LISTING_ENDED'],
@@ -273,10 +275,26 @@ const ROUTES: RouteSpec[] = [
     path: '/accounts/{id}/orders/{orderId}/shipping',
     operationId: 'shipOrder',
     summary: 'Ships the whole order with a tracking number; never replayed',
-    idempotent: true,
+    idempotent: 'optional',
     body: shipOrderSchema,
     response: orderSchema,
     errors: [...EBAY_WRITE, 'ORDER_NOT_SHIPPABLE'],
+  },
+  {
+    method: 'post',
+    path: '/accounts/{id}/messages',
+    operationId: 'sendMessage',
+    summary: 'Sends a message to the buyer of an order; never replayed',
+    idempotent: 'required',
+    body: sendMessageSchema,
+    response: messageSentSchema,
+    errors: [
+      ...EBAY_READ,
+      'EBAY_SCOPE_MISSING',
+      'EBAY_REQUEST_REJECTED',
+      'MESSAGE_CONTENT_REJECTED',
+      'MESSAGE_DELIVERY_UNKNOWN',
+    ],
   },
   {
     method: 'get',
@@ -404,7 +422,7 @@ const parametersOf = (route: RouteSpec): JsonSchema[] => [
         {
           name: 'Idempotency-Key',
           in: 'header',
-          required: false,
+          required: route.idempotent === 'required',
           description: idempotencyKeySchema.description,
           schema: toSchema(idempotencyKeySchema, 'input'),
         },

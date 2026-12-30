@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { AppError } from '../../errors';
+import { AppError, toAppError } from '../../errors';
 import type { IdempotencyStore } from '../../store/idempotencyStore';
 import { parseWith } from '../../validation';
 import { idempotencyKeySchema } from './schemas';
@@ -49,6 +49,8 @@ export interface IdempotentRequest {
   body: unknown;
 }
 
+type KeyedRequest = IdempotentRequest & { key: string };
+
 export interface IdempotencyGuardDependencies {
   store: IdempotencyStore;
   now?: () => Date;
@@ -73,6 +75,46 @@ export class IdempotencyGuard {
       key,
       'Invalid Idempotency-Key header: 1 to 255 printable ASCII characters',
     );
+    // Already written: read the resource again, never write twice.
+    if (await this.isDone({ accountId, key, route, body })) return replay();
+
+    let written = false;
+    let result: T;
+    try {
+      result = await write(() => {
+        written = true;
+      });
+    } catch (error) {
+      if (!written && error instanceof AppError && NOT_WRITTEN.has(error.code)) {
+        await this.deps.store.release(accountId, key);
+      }
+      throw error;
+    }
+    await this.deps.store.complete(accountId, key);
+    return result;
+  }
+
+  /**
+   * Sends something nobody can read back, at most once per key. The key is released after any
+   * error but MESSAGE_DELIVERY_UNKNOWN: `send` promises that nothing left then. A store failure
+   * after the send never hides its outcome; the key stays IN_PROGRESS, so nothing is sent twice.
+   */
+  async send(request: KeyedRequest, send: () => Promise<void>): Promise<void> {
+    if (await this.isDone(request)) return;
+    const { accountId, key } = request;
+    try {
+      await send();
+    } catch (error) {
+      if (toAppError(error).code !== 'MESSAGE_DELIVERY_UNKNOWN') {
+        await this.deps.store.release(accountId, key).catch(() => undefined);
+      }
+      throw error;
+    }
+    await this.deps.store.complete(accountId, key).catch(() => undefined);
+  }
+
+  /** Reserves the key (false), or tells that its write is done (true); throws when it is taken. */
+  private async isDone({ accountId, key, route, body }: KeyedRequest): Promise<boolean> {
     const bodyHash = hashOf(body);
     const now = this.now();
     const reservation = await this.deps.store.reserve({
@@ -101,23 +143,8 @@ export class IdempotencyGuard {
           'A request with this Idempotency-Key is in progress: retry later',
         );
       }
-      // Already written: read the resource again, never write twice.
-      return replay();
+      return true;
     }
-
-    let written = false;
-    let result: T;
-    try {
-      result = await write(() => {
-        written = true;
-      });
-    } catch (error) {
-      if (!written && error instanceof AppError && NOT_WRITTEN.has(error.code)) {
-        await this.deps.store.release(accountId, key);
-      }
-      throw error;
-    }
-    await this.deps.store.complete(accountId, key);
-    return result;
+    return false;
   }
 }

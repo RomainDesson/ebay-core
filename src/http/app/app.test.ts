@@ -80,6 +80,7 @@ const makeOrderService = (): jest.Mocked<OrderServicePort> => ({
   listOrders: jest.fn(),
   getOrder: jest.fn(),
   shipOrder: jest.fn(),
+  sendMessage: jest.fn(),
   listConversations: jest.fn(),
   getConversation: jest.fn(),
 });

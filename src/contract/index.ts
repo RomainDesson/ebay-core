@@ -386,6 +386,11 @@ export const orderListItemSchema = orderSchema
   })
   .describe(`Order; ${WITH_DETAILS}, the fields of the order detail too`);
 
+/** A message eBay accepted: the same answer on a retry, as nothing about it is kept. */
+export const messageSentSchema = z.object({ status: z.literal('SENT') });
+
+export type MessageSent = z.infer<typeof messageSentSchema>;
+
 const messageAuthorSchema = z.enum(['SELLER', 'BUYER']).describe('SELLER: this account');
 
 const correspondentSchema = z.object({

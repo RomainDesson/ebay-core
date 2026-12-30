@@ -25,6 +25,8 @@ export const HTTP_STATUS_BY_CODE: Record<ErrorCode, number> = {
   FEEDBACK_SEARCH_TOO_LARGE: 422,
   CONVERSATION_TOO_LARGE: 422,
   ORDER_NOT_SHIPPABLE: 409,
+  MESSAGE_CONTENT_REJECTED: 422,
+  MESSAGE_DELIVERY_UNKNOWN: 502,
   // Same key, other request: the request itself is wrong, not the resource state (IETF draft).
   IDEMPOTENCY_KEY_REUSED: 422,
   IDEMPOTENCY_IN_PROGRESS: 409,

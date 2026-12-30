@@ -165,6 +165,14 @@ export function accountsRouter(
     }),
   );
 
+  // Sends a message to the buyer of an order: { orderId, text }; mandatory Idempotency-Key, never replayed.
+  writes.post(
+    '/accounts/:id/messages',
+    asyncHandler(async (req, res) => {
+      res.json(await orderService.sendMessage(req.params.id, req.body, idempotencyKeyOf(req)));
+    }),
+  );
+
   router.use(writes);
   return router;
 }

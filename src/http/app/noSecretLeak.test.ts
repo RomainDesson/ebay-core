@@ -277,9 +277,12 @@ const tradingAnswer = (
   options?: { headers?: Record<string, unknown> },
 ) =>
   Promise.resolve({
-    data: _url.includes('graphql')
-      ? GRAPHQL_VALIDATION
-      : tradingData(_url, options?.headers?.['X-EBAY-API-CALL-NAME']),
+    status: 200,
+    data: _url.includes('send_message')
+      ? { messageId: ACCESS_TOKEN, messageBody: REFRESH_TOKEN }
+      : _url.includes('graphql')
+        ? GRAPHQL_VALIDATION
+        : tradingData(_url, options?.headers?.['X-EBAY-API-CALL-NAME']),
   });
 
 /** Set by callRoute: the variation write route needs a listing that has variations, the others one without. */
@@ -531,6 +534,7 @@ const WRITE_BODIES: Record<string, object> = {
     price: '12.50',
     quantityAvailable: 3,
   },
+  'POST /accounts/:id/messages': { orderId: '27-12345-67890', text: 'Bonjour' },
   'POST /accounts/:id/orders/:orderId/shipping': {
     carrier: 'COLISSIMO',
     trackingNumber: '6A12345678901',
@@ -548,6 +552,8 @@ const callRoute = (app: Express, entry: RouteEntry, withKey: boolean) => {
   const verb = (entry.method === 'USE' ? 'get' : entry.method.toLowerCase()) as Verb;
   const call = request(app)[verb](url);
   if (withKey) call.set('Authorization', `Bearer ${API_KEY}`);
+  // Mandatory on the message route.
+  if (entry.path === '/accounts/:id/messages') call.set('Idempotency-Key', 'leakcheck-key');
   const body = WRITE_BODIES[describeRoute(entry)];
   return verb === 'post' || verb === 'patch' ? call.send(body ?? { label: 'x' }) : call;
 };

@@ -11,6 +11,7 @@ Vue d'ensemble : [ARCHITECTURE.md](../../ARCHITECTURE.md) (refresh, verrou et OA
 - **`EbayOAuthClient`** ([ebayOAuth](ebayOAuth/index.ts)) : URL de consentement, échange du code, identité du vendeur au moment de la connexion.
 - **Traduction des erreurs** ([ebayErrors](ebayErrors/index.ts)) : `fromEbayError` (seule traduction eBay → `AppError`), `redactEbayError` (expurgeur de logs).
 - **Client GraphQL** ([ebayGraphql](ebayGraphql/index.ts)) : `callGraphql`, limité à la liste fermée de [operations.ts](ebayGraphql/operations.ts).
+- **Messages** ([ebayMessages](ebayMessages/index.ts)) : `sendBuyerMessage`, un seul envoi (Message API `sendMessage`).
 - **Conversations** ([ebayConversations](ebayConversations/index.ts)) : `fetchConversations` et `fetchConversation` (Message API, lectures seulement). Voir les pièges ci-dessous.
 - **Mapping** : [ebayListings](ebayListings/index.ts) (Trading API), [ebayOrders](ebayOrders/index.ts) (Sell Fulfillment), [ebayFeedback](ebayFeedback/index.ts) (évaluations reçues, Trading `GetFeedback` et `GetOrders`) et [ebayPolicies](ebayPolicies/index.ts) (conditions de vente, Account API).
 
@@ -44,6 +45,8 @@ Vérifié par `architecture.test.ts` : « should not import src/http, src/servic
 - **Une écriture se déclare** : `withAccount(id, call, { write: true })`. Sur un 401, le refresh forcé a lieu mais l'appel n'est pas rejoué : `EBAY_AUTH_EXPIRED` remonte. Pas de rejeu non plus après un timeout ou un 5xx.
 - **`createListing` (GraphQL) publie par défaut.** `assertAllowedRequest` contrôle le texte exact envoyé : forme JSON canonique, document de la liste fermée, `operationMode` strictement `VALIDATE`. Sinon `INTERNAL_ERROR`, sans requête ni contenu dans l'erreur. Ne pas contourner cette garde.
 - **`callGraphql` s'appelle toujours dans `withAccount(id, call, { write: true })`** : sans `write`, un 401 rejouerait la demande.
+- **`client.req` ne sert qu'à `callGraphql` et `sendBuyerMessage`** (vérifié par `architecture.test.ts`) : `client.commerce.message.sendMessage` n'accepte pas de délai.
+- **`sendBuyerMessage` traduit ses erreurs lui-même**, dans l'appel `withAccount` : 400, 403, 404, 422 → `EBAY_REQUEST_REJECTED` ; tout le reste (401 et 409 compris) → `MESSAGE_DELIVERY_UNKNOWN`, sans refresh forcé. Tout 2xx est un succès, même sans corps lisible. L'envoi dure 30 s au plus (`signal`, car `timeout` ne borne que l'inactivité). Demande commencée depuis 20 s ou plus : `EBAY_API_ERROR`, contrôlé juste avant l'envoi, après un refresh éventuel. Une erreur levée avant l'envoi (refresh, compte) garde son code : rien n'est parti.
 - **GraphQL répond HTTP 200 avec `errors`** : `RATE_LIMITED` → `EBAY_RATE_LIMIT`, le reste → `EBAY_API_ERROR` avec le seul code eBay. `inspect` lit les données, même partielles, avant cette traduction.
 - **Conversations** : `FROM_MEMBERS` seulement, jamais `updateConversation`.
   - La `createdDate` d'une conversation est celle de son dernier message : elle n'est pas lue.

@@ -43,6 +43,7 @@ const buildStack = () =>
         'listOrders',
         'getOrder',
         'shipOrder',
+        'sendMessage',
         'listConversations',
         'getConversation',
       ),
@@ -161,7 +162,7 @@ describe('OpenAPI document', () => {
 
       // Then
       expect(doc.openapi).toBe('3.1.0');
-      expect(get(info, 'version')).toBe('1.18.0');
+      expect(get(info, 'version')).toBe('1.19.0');
       expect(typeof get(info, 'title')).toBe('string');
       expect((get(info, 'title') as string).length).toBeGreaterThan(0);
     });
@@ -553,6 +554,49 @@ describe('OpenAPI document', () => {
     });
   });
 
+  describe('buyer message', () => {
+    const MESSAGES = 'POST /accounts/{id}/messages';
+
+    it('should require a strict body with orderId and text', () => {
+      // Given / When
+      const body = bodySchema(MESSAGES);
+
+      // Then
+      expect(get(body, 'additionalProperties')).toBe(false);
+      expect(Object.keys(props(body)).sort()).toEqual(['orderId', 'text']);
+      expect((get(body, 'required') as string[]).sort()).toEqual(['orderId', 'text']);
+    });
+
+    it('should require the Idempotency-Key header', () => {
+      // Given / When
+      const header = parameter(MESSAGES, 'Idempotency-Key');
+
+      // Then
+      expect(header.in).toBe('header');
+      expect(header.required).toBe(true);
+    });
+
+    it('should answer the status SENT only', () => {
+      // Given / When
+      const answer = okSchema(MESSAGES);
+
+      // Then
+      expect(Object.keys(props(answer))).toEqual(['status']);
+    });
+
+    it.each([
+      ['409', ['EBAY_SCOPE_MISSING', 'IDEMPOTENCY_IN_PROGRESS']],
+      ['422', ['MESSAGE_CONTENT_REJECTED', 'EBAY_REQUEST_REJECTED', 'IDEMPOTENCY_KEY_REUSED']],
+      ['502', ['MESSAGE_DELIVERY_UNKNOWN', 'EBAY_API_ERROR']],
+    ])('should list its codes under %s', (status, expected) => {
+      // Given
+      const [, response] = responsesOf(find(MESSAGES)).find(([code]) => code === status) ?? [];
+
+      // When / Then
+      expect(get(response, 'x-error-codes')).toEqual(expect.arrayContaining(expected));
+    });
+  });
+
   describe('Idempotency-Key', () => {
     const IDEMPOTENT = [
       'POST /accounts/{id}/orders/{orderId}/shipping',
@@ -588,7 +632,9 @@ describe('OpenAPI document', () => {
 
     it('should not declare the header on any other operation', () => {
       // Given
-      const others = OPERATIONS.filter((op) => !IDEMPOTENT.includes(op.label));
+      const others = OPERATIONS.filter(
+        (op) => !IDEMPOTENT.includes(op.label) && op.label !== 'POST /accounts/{id}/messages',
+      );
 
       // When / Then
       for (const op of others) {
