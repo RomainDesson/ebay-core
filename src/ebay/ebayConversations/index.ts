@@ -54,17 +54,19 @@ const ATTACHMENT_TYPES: ReadonlyMap<string | undefined, Attachment['type']> = ne
 
 const conversationNotFound = () => new AppError('NOT_FOUND', 'Conversation not found');
 
-/** Who wrote, and the other member; null when the account is on neither side. */
-const partiesOf = (
+/**
+ * Whether `username` sent the message, and the other member; null when it is on neither side.
+ * Case ignored: eBay usernames are not case-sensitive.
+ */
+const sideOf = (
   message: EbayMessage,
   username: string,
-): { from: Message['from']; buyer: string } | null => {
+): { isSender: boolean; other: string } | null => {
   const sender = required(message.senderUsername, 'message sender');
   const recipient = required(message.recipientUsername, 'message recipient');
-  // Case ignored: eBay usernames are not case-sensitive.
-  const account = username.toLowerCase();
-  if (sender.toLowerCase() === account) return { from: 'SELLER', buyer: recipient };
-  if (recipient.toLowerCase() === account) return { from: 'BUYER', buyer: sender };
+  const name = username.toLowerCase();
+  if (sender.toLowerCase() === name) return { isSender: true, other: recipient };
+  if (recipient.toLowerCase() === name) return { isSender: false, other: sender };
   return null;
 };
 
@@ -81,7 +83,11 @@ const attachmentsOf = (message: EbayMessage): Attachment[] =>
     return { type, url: type === 'IMAGE' && url && EBAY_PHOTO_URL.test(url) ? url : null };
   });
 
-/** One page of the account's conversations with members (Message API getConversations). */
+/**
+ * One page of the account's conversations with members (Message API getConversations). One whose
+ * last message lacks the seller's current username (written before a rename) is left out: its
+ * author cannot be told. `total` stays eBay's, so a page may hold fewer items than `pageSize`.
+ */
 export async function fetchConversations(
   client: EbayApiClient,
   { page, pageSize, since }: ConversationQuery,
@@ -99,23 +105,26 @@ export async function fetchConversations(
   if (conversations.length === 0) return { items: [], total };
 
   const username = await sellerUsername();
-  const items = conversations.map((conversation): Conversation => {
+  const items = conversations.flatMap((conversation): Conversation[] => {
     const latest = conversation.latestMessage ?? {};
-    const parties = partiesOf(latest, username);
-    // An anomaly: dropping the entry would make `total` wrong.
-    if (parties === null) throw invalidResponse('conversation of another account');
+    const seller = sideOf(latest, username);
+    if (seller === null) return [];
     // The conversation's own createdDate is not read: eBay puts the last message's date in it.
-    return {
-      id: required(conversation.conversationId, 'conversation id'),
-      buyer: { username: parties.buyer },
-      listingId:
-        conversation.referenceType === 'LISTING' ? optionalString(conversation.referenceId) : null,
-      lastMessage: {
-        from: parties.from,
-        createdAt: isoDate(latest.createdDate, 'message date'),
-        excerpt: excerptOf(latest),
+    return [
+      {
+        id: required(conversation.conversationId, 'conversation id'),
+        buyer: { username: seller.other },
+        listingId:
+          conversation.referenceType === 'LISTING'
+            ? optionalString(conversation.referenceId)
+            : null,
+        lastMessage: {
+          from: seller.isSender ? 'SELLER' : 'BUYER',
+          createdAt: isoDate(latest.createdDate, 'message date'),
+          excerpt: excerptOf(latest),
+        },
       },
-    };
+    ];
   });
   return { items, total };
 }
@@ -140,40 +149,18 @@ const fetchMessages = async (
   }
 };
 
-/**
- * Every message of one conversation, oldest first (Message API getConversation, which gives the
- * newest first, by 50). NOT_FOUND unless it is between members and the account is on one side of
- * every message; CONVERSATION_TOO_LARGE above 500 messages, never a partial answer.
- */
-export async function fetchConversation(
+/** Every message, once each, newest first; EBAY_API_ERROR rather than a partial answer. */
+const fetchAllMessages = async (
   client: EbayApiClient,
   conversationId: string,
-  sellerUsername: () => Promise<string>,
-): Promise<ConversationDetails> {
-  const username = await sellerUsername();
+): Promise<Map<string, EbayMessage>> => {
   // By id: a message arriving between two reads shifts eBay's pages.
-  const messages = new Map<string, Message>();
-  let buyer = '';
+  const messages = new Map<string, EbayMessage>();
   let offset = 0;
-  let read: number;
   let total: number;
   do {
     const data = await fetchMessages(client, conversationId, offset);
     if (data.conversationType !== FROM_MEMBERS) throw conversationNotFound();
-    const page = asArray(data.messages);
-    for (const message of page) {
-      const parties = partiesOf(message, username);
-      if (parties === null) throw conversationNotFound();
-      buyer = parties.buyer;
-      const id = required(message.messageId, 'message id');
-      messages.set(id, {
-        id,
-        from: parties.from,
-        createdAt: isoDate(message.createdDate, 'message date'),
-        text: textOf(message),
-        attachments: attachmentsOf(message),
-      });
-    }
     total = count(String(data.total), 'messages total');
     if (total > MAX_MESSAGES) {
       throw new AppError(
@@ -182,15 +169,48 @@ export async function fetchConversation(
         { details: { limit: MAX_MESSAGES } },
       );
     }
-    read = page.length;
-    offset += read;
-  } while (read > 0 && offset < total);
-  if (messages.size === 0) throw conversationNotFound();
+    const page = asArray(data.messages);
+    if (page.length === 0 && offset < total) throw invalidResponse('conversation incomplete');
+    for (const message of page) messages.set(required(message.messageId, 'message id'), message);
+    offset += page.length;
+  } while (offset < total);
+  return messages;
+};
+
+/**
+ * Every message of one conversation, oldest first (Message API getConversation, which gives the
+ * newest first, by 50). The buyer is the other member of a message carrying the seller's current
+ * username; the messages from before a rename of the seller are recognised by the buyer. NOT_FOUND
+ * without such a message, or if one message does not involve the buyer; CONVERSATION_TOO_LARGE
+ * above 500 messages.
+ */
+export async function fetchConversation(
+  client: EbayApiClient,
+  conversationId: string,
+  sellerUsername: () => Promise<string>,
+): Promise<ConversationDetails> {
+  const messages = [...(await fetchAllMessages(client, conversationId))];
+  const username = await sellerUsername();
+  const buyer = messages
+    .map(([, message]) => sideOf(message, username)?.other)
+    .find((other) => other !== undefined);
+  if (buyer === undefined) throw conversationNotFound();
 
   return {
     id: conversationId,
     buyer: { username: buyer },
-    messages: [...messages.values()]
+    messages: messages
+      .map(([id, message]): Message => {
+        const side = sideOf(message, buyer);
+        if (side === null) throw conversationNotFound();
+        return {
+          id,
+          from: side.isSender ? 'BUYER' : 'SELLER',
+          createdAt: isoDate(message.createdDate, 'message date'),
+          text: textOf(message),
+          attachments: attachmentsOf(message),
+        };
+      })
       .reverse()
       .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt)),
   };

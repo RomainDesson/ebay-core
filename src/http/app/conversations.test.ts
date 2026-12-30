@@ -183,7 +183,8 @@ class ConversationsPage {
         else if (pathname.startsWith(`${EBAY_PATH}/`)) answer = answerOne(queryOf(url, config));
         else throw new Error(`unexpected get ${url}`);
         if (answer instanceof Error) throw answer;
-        return { data: answer };
+        // Through JSON, as on the wire: an absent field is an absent key.
+        return { data: JSON.parse(JSON.stringify(answer)) };
       }),
       post: jest.fn().mockRejectedValue(new Error('unexpected post')),
       postForm: jest.fn().mockRejectedValue(new Error('unexpected postForm')),
@@ -396,6 +397,35 @@ describe('GET /accounts/:id/conversations', () => {
     });
   });
 
+  describe('former username of the seller', () => {
+    /** A conversation whose last message was written under a username the account no longer has. */
+    const former = conversation({
+      conversationId: '1000000000002',
+      latestMessage: message(1, {
+        messageBody: 'FORMER_MARKER',
+        senderUsername: 'BUYER_FORMER_MARKER',
+        recipientUsername: 'former_seller_example',
+      }),
+    });
+
+    it.each([
+      ['the other conversations', [conversation(), former], [CONVERSATION_ID]],
+      ['no conversation at all', [former], []],
+    ])('should omit it, answer %s and keep eBay total', async (_name, conversations, ids) => {
+      // Given
+      const page = new ConversationsPage({ list: conversationPage(conversations, 7) });
+
+      // When
+      const res = await page.list();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.items.map(({ id }: { id: string }) => id)).toEqual(ids);
+      expect(res.body.total).toBe(7);
+      expect(res.text).not.toContain('FORMER_MARKER');
+    });
+  });
+
   describe('query sent to eBay', () => {
     it('should ask for the first 25 member conversations by default', async () => {
       // Given
@@ -456,26 +486,6 @@ describe('GET /accounts/:id/conversations', () => {
   });
 
   describe('errors', () => {
-    it('should refuse the whole page when the account is not in one conversation', async () => {
-      // Given
-      const foreign = conversation({
-        conversationId: '1000000000002',
-        latestMessage: message(1, { recipientUsername: 'another_seller_example' }),
-      });
-      const page = new ConversationsPage({
-        list: conversationPage([conversation(), foreign]),
-      });
-
-      // When
-      const res = await page.list();
-
-      // Then
-      expect(res.status).toBe(502);
-      expect(res.body.error.code).toBe('EBAY_API_ERROR');
-      expect(res.text).not.toContain(BUYER);
-      expect(res.text).not.toContain('TEXT_MARKER');
-    });
-
     it.each<[string, Record<string, unknown>]>([
       ['no id', { conversationId: undefined }],
       ['no latest message', { latestMessage: undefined }],
@@ -567,6 +577,33 @@ describe('GET /accounts/:id/conversations/:conversationId', () => {
     });
   });
 
+  describe('former username of the seller', () => {
+    const former = 'former_seller_example';
+
+    it('should give every message exchanged with the buyer, with its author', async () => {
+      // Given: two messages from before the rename, one after.
+      const page = new ConversationsPage({
+        messages: [
+          message(2, fromSeller),
+          message(1, { senderUsername: BUYER.toUpperCase(), recipientUsername: former }),
+          message(0, { senderUsername: former, recipientUsername: BUYER }),
+        ],
+      });
+
+      // When
+      const res = await page.read();
+
+      // Then
+      expect(res.status).toBe(200);
+      expect(res.body.buyer).toEqual({ username: BUYER });
+      expect(res.body.messages.map(({ id, from }: Record<string, string>) => [id, from])).toEqual([
+        [message(0).messageId, 'SELLER'],
+        [message(1).messageId, 'BUYER'],
+        [message(2).messageId, 'SELLER'],
+      ]);
+    });
+  });
+
   describe('pages of eBay', () => {
     /** `count` messages, newest first. */
     const many = (count: number) =>
@@ -633,6 +670,32 @@ describe('GET /accounts/:id/conversations/:conversationId', () => {
       expect(res.body.messages).toHaveLength(500);
       expect(page.messageCalls()).toHaveLength(10);
     });
+
+    it.each([
+      ['the first page is empty', 0],
+      ['a later page is empty', 50],
+    ])(
+      'should answer 502, never a partial conversation, when %s before eBay total',
+      async (_name, given) => {
+        // Given: eBay announces 60 messages.
+        const messages = many(given);
+        const page = new ConversationsPage({
+          one: (query) => ({
+            conversationType: 'FROM_MEMBERS',
+            messages: Number(query.offset ?? 0) === 0 ? messages : [],
+            total: 60,
+          }),
+        });
+
+        // When
+        const res = await page.read();
+
+        // Then
+        expect(res.status).toBe(502);
+        expect(res.body.error.code).toBe('EBAY_API_ERROR');
+        expect(res.text).not.toContain('TEXT_MARKER');
+      },
+    );
 
     it('should answer 422 CONVERSATION_TOO_LARGE from the first page beyond 500 messages', async () => {
       // Given
@@ -731,8 +794,30 @@ describe('GET /accounts/:id/conversations/:conversationId', () => {
     it.each<[string, Scenario]>([
       ['without any message', { messages: [] }],
       [
-        'where the account is neither sender nor recipient of one message',
-        { messages: [message(1), message(0, { recipientUsername: 'another_seller_example' })] },
+        'where no message carries the username of the account',
+        { messages: [message(0, { recipientUsername: 'former_seller_example' })] },
+      ],
+      [
+        'with a message unrelated to the buyer and to the account',
+        {
+          messages: [
+            message(1),
+            message(0, {
+              senderUsername: 'stranger_example',
+              recipientUsername: 'former_seller_example',
+            }),
+          ],
+        },
+      ],
+      [
+        'with a message between the account and someone else than the buyer',
+        {
+          messages: [
+            message(2),
+            message(1, fromSeller),
+            message(0, { senderUsername: 'stranger_example' }),
+          ],
+        },
       ],
       ['coming from eBay', { conversationType: 'FROM_EBAY' }],
     ])('should answer 404 without data to a conversation %s', async (_name, scenario) => {
