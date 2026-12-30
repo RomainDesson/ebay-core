@@ -48,7 +48,7 @@ Vérifié par `architecture.test.ts` : « should not import src/http, src/servic
 - **Conversations** : `FROM_MEMBERS` seulement, jamais `updateConversation`.
   - La `createdDate` d'une conversation est celle de son dernier message : elle n'est pas lue.
   - eBay donne les messages du plus récent au plus ancien, par 50. `fetchConversation` lit toutes les pages (500 messages au plus), dédoublonne par id et rend l'ordre inverse.
-  - Le vendeur peut avoir changé de pseudo : la liste omet une conversation dont le dernier message porte l'ancien, le détail reconnaît les anciens messages par l'acheteur.
+  - Le vendeur peut avoir changé de pseudo : la liste omet une conversation dont le dernier message porte l'ancien, le détail reconnaît ces anciens messages par l'acheteur. Acheteur renommé : ses anciens messages sont reconnus par le compte.
   - `ebay-api` met l'id dans l'URL sans l'encoder : le service le valide avant.
   - `messageBody` peut manquer (photo seule) : texte `""`.
   - L'expéditeur choisit l'adresse d'une pièce jointe : seule une image sur `https://i.ebayimg.com/` garde la sienne.

@@ -124,6 +124,7 @@ const STORED_ACCOUNT = {
     INVENTORY_SCOPE,
     LISTING_SCOPE,
     ACCOUNT_READ_SCOPE,
+    'https://api.ebay.com/oauth/api_scope/commerce.message',
   ],
   createdAt: new Date('2026-12-03T10:00:00Z'),
   accessToken: ACCESS_TOKEN,
