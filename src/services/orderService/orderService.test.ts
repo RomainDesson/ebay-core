@@ -27,6 +27,8 @@ const setup = () => {
       | 'getOrderSummary'
       | 'getOrderRecipient'
       | 'sendMessage'
+      | 'listConversations'
+      | 'getConversation'
     >
   > = {
     listOrders: jest.fn(),
@@ -35,6 +37,8 @@ const setup = () => {
     getOrderSummary: jest.fn().mockResolvedValue({ ...ORDER, status: 'SHIPPED' }),
     getOrderRecipient: jest.fn(),
     sendMessage: jest.fn(),
+    listConversations: jest.fn(),
+    getConversation: jest.fn(),
   };
   const { store } = createInMemoryIdempotencyStore();
   const service = new OrderService({ ebay, idempotency: new IdempotencyGuard({ store }) });

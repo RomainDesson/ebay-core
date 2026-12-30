@@ -23,6 +23,7 @@ export const HTTP_STATUS_BY_CODE: Record<ErrorCode, number> = {
   // The search itself is too broad for the gateway's bound, not a resource state.
   LISTING_SEARCH_TOO_LARGE: 422,
   FEEDBACK_SEARCH_TOO_LARGE: 422,
+  CONVERSATION_TOO_LARGE: 422,
   ORDER_NOT_SHIPPABLE: 409,
   MESSAGE_CONTENT_REJECTED: 422,
   MESSAGE_DELIVERY_UNKNOWN: 502,

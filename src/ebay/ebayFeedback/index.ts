@@ -1,6 +1,6 @@
 import type { Feedback } from '../../contract';
 import { AppError } from '../../errors';
-import { type EbayApiClient, invalidResponse, required } from '../ebayApi';
+import { type EbayApiClient, isoDate, required } from '../ebayApi';
 import { fromEbayError } from '../ebayErrors';
 import { asArray, callTrading, count } from '../ebayListings';
 import { decodeXmlText } from '../xmlText';
@@ -74,12 +74,6 @@ const ORDER_ID_SELECTORS = [
 /** A feedback without its order id yet, and its eBay line (ItemID-TransactionID). */
 type Entry = { feedback: Omit<Feedback, 'orderId'>; line: string };
 
-const dateOf = (value: string | undefined): string => {
-  const time = Date.parse(required(value, 'feedback time'));
-  if (Number.isNaN(time)) throw invalidResponse('feedback time invalid');
-  return new Date(time).toISOString();
-};
-
 /** Null for a rating other than the three (e.g. withdrawn): such an entry is ignored. */
 const toEntry = (raw: TradingFeedback): Entry | null => {
   const type = TYPES_BY_COMMENT_TYPE.get(raw.CommentType);
@@ -90,7 +84,7 @@ const toEntry = (raw: TradingFeedback): Entry | null => {
     feedback: {
       id: required(raw.FeedbackID, 'feedback id'),
       type,
-      createdAt: dateOf(raw.CommentTime),
+      createdAt: isoDate(raw.CommentTime, 'feedback time'),
       author: { username: required(raw.CommentingUser, 'feedback author') },
       comment: required(decodeXmlText(raw.CommentText), 'feedback comment'),
       listing: {

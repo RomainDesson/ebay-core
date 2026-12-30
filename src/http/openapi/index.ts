@@ -2,6 +2,8 @@ import { z } from 'zod';
 import {
   accountDetailsSchema,
   accountSummarySchema,
+  conversationDetailsSchema,
+  conversationSchema,
   feedbackSchema,
   listingContentSchema,
   listingDetailsSchema,
@@ -27,6 +29,8 @@ import {
   validateListingSchema,
 } from '../../services/listingService/schemas';
 import {
+  conversationIdSchema,
+  listConversationsQuerySchema,
   listOrdersQuerySchema,
   orderIdSchema,
   sendMessageSchema,
@@ -38,7 +42,7 @@ import { PUBLIC_ROUTES } from '../app';
 import { HTTP_STATUS_BY_CODE } from '../errorStatus';
 
 /** Version of the REST contract (semver). */
-const API_VERSION = '1.18.0';
+const API_VERSION = '1.19.0';
 
 type Method = 'get' | 'post' | 'patch' | 'delete';
 
@@ -65,6 +69,10 @@ const PATH_PARAMS: Record<string, { schema: z.ZodType; description: string }> = 
   itemId: { schema: itemIdSchema, description: 'eBay item id; malformed → NOT_FOUND' },
   sku: { schema: skuSchema, description: 'Variation SKU; malformed → NOT_FOUND' },
   orderId: { schema: orderIdSchema, description: 'eBay order id; malformed → NOT_FOUND' },
+  conversationId: {
+    schema: conversationIdSchema,
+    description: 'eBay conversation id; malformed → NOT_FOUND',
+  },
 };
 
 const EBAY_READ: ErrorCode[] = [
@@ -287,6 +295,25 @@ const ROUTES: RouteSpec[] = [
       'MESSAGE_CONTENT_REJECTED',
       'MESSAGE_DELIVERY_UNKNOWN',
     ],
+  },
+  {
+    method: 'get',
+    path: '/accounts/{id}/conversations',
+    operationId: 'listConversations',
+    summary:
+      'One page of conversations with buyers, with their last message; needs the messages:read scope',
+    query: listConversationsQuerySchema,
+    response: pageSchema(conversationSchema),
+    errors: ['VALIDATION_ERROR', 'EBAY_SCOPE_MISSING', ...EBAY_READ],
+  },
+  {
+    method: 'get',
+    path: '/accounts/{id}/conversations/{conversationId}',
+    operationId: 'getConversation',
+    summary:
+      'Every message of one conversation, oldest first (500 at most); needs the messages:read scope',
+    response: conversationDetailsSchema,
+    errors: ['EBAY_SCOPE_MISSING', 'CONVERSATION_TOO_LARGE', ...EBAY_READ],
   },
   {
     method: 'get',

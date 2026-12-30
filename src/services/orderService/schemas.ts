@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { paginationSchema } from '../pagination';
+import { pageSizeSchema, paginationSchema } from '../pagination';
 
 /** How far back `modifiedSince` may go: 90 days. */
 const MODIFIED_SINCE_MAX_MS = 90 * 24 * 60 * 60 * 1000;
@@ -47,6 +47,22 @@ export const listOrdersQuerySchema = paginationSchema
  * (Sell Fulfillment refuses it), is NOT_FOUND without calling eBay.
  */
 export const orderIdSchema = z.string().regex(/^\d{2}-\d{5}-\d{5}$/);
+
+/** eBay's maximum page of conversations. */
+const CONVERSATIONS_MAX_PAGE_SIZE = 50;
+
+/** `since`: ISO 8601 date, not in the future; absent: every conversation eBay still gives. */
+export const listConversationsQuerySchema = paginationSchema.extend({
+  pageSize: pageSizeSchema(CONVERSATIONS_MAX_PAGE_SIZE),
+  since: z.iso
+    .datetime({ offset: true })
+    .refine((since) => Date.parse(since) <= Date.now(), 'since must not be in the future')
+    .describe('Conversations since: ISO 8601 date, not in the future; absent: no lower bound')
+    .optional(),
+});
+
+/** ebay-api puts the id in the URL unescaped: nothing else may reach it. */
+export const conversationIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,100}$/);
 
 /** Message to the buyer of an order: the recipient is never in the request. */
 export const sendMessageSchema = z.strictObject({

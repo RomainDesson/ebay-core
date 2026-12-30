@@ -33,6 +33,7 @@ const SCOPE_ROUTES: ScopeRoutes = {
   ],
   'listings:validate': [{ method: 'POST', path: '/accounts/:id/listings/validate' }],
   'messages:send': [{ method: 'POST', path: '/accounts/:id/messages' }],
+  'messages:read': [],
 };
 
 const PUBLIC: readonly PublicRoute[] = [

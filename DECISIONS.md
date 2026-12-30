@@ -31,6 +31,7 @@ Ajouter une entrée quand une décision est prise. Ne jamais réécrire une entr
 23. [Un compte connecté se reconnecte sans coupure](#23-un-compte-connecté-se-reconnecte-sans-coupure)
 24. [Contrôle d'une annonce avant création, sans publication](#24-contrôle-dune-annonce-avant-création-sans-publication)
 25. [Écrire à l'acheteur d'une commande, au plus une fois](#25-écrire-à-lacheteur-dune-commande-au-plus-une-fois)
+26. [Lire les messages privés derrière un périmètre à part](#26-lire-les-messages-privés-derrière-un-périmètre-à-part)
 
 ---
 
@@ -211,3 +212,11 @@ Ajouter une entrée quand une décision est prise. Ne jamais réécrire une entr
 - **Pourquoi** : dans le doute, un message perdu est moins grave qu'un message reçu deux fois.
 - **Empreinte gardée** : comme pour les autres écritures, la base garde 24 h ou plus l'empreinte SHA-256 du corps, pas le texte. Avec un accès à la base et le modèle du message, un texte court pourrait être deviné puis confirmé : accepté.
 - **Source** : #197, #149.
+
+## 26. Lire les messages privés derrière un périmètre à part
+
+- **Contexte** : un client doit pouvoir lister et lire les conversations avec les acheteurs. Le périmètre `read` et la clé en lecture seule ouvraient tous les `GET` : une nouvelle lecture leur aurait donné les messages privés sans que personne ne le demande.
+- **Choix** : complète la décision 20. Les deux lectures de conversations ne s'ouvrent qu'à la clé principale et à `messages:read`. Le contrôle est fait deux fois : par `requireApiKey` d'après le chemin, puis par la route atteinte elle-même (`requireScope`). Un chemin écrit autrement ne contourne donc rien. Réponses en `Cache-Control: no-store`, rien n'est stocké.
+- **Texte et photos** : le texte est rendu tel quel et marqué non fiable, car le nettoyer l'abîmerait. L'adresse d'une photo n'est rendue que sur l'hôte d'images d'eBay. La gateway ne relaie aucun fichier.
+- **Pourquoi** : ces messages sont privés, et une clé donnée pour lire des commandes ne doit pas les ouvrir.
+- **Source** : #155, #156.
