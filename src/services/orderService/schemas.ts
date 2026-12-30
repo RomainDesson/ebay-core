@@ -57,7 +57,9 @@ export const listConversationsQuerySchema = paginationSchema.extend({
   since: z.iso
     .datetime({ offset: true })
     .refine((since) => Date.parse(since) <= Date.now(), 'since must not be in the future')
-    .describe('Conversations since: ISO 8601 date, not in the future; absent: no lower bound')
+    .describe(
+      'Conversations active since: ISO 8601 date, not in the future; absent: no lower bound',
+    )
     .optional(),
 });
 

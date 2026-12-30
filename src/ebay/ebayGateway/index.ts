@@ -149,7 +149,8 @@ export interface EbayGateway {
     onWritten?: () => void,
   ): Promise<Order>;
   /**
-   * Conversations of the account's seller with other members, one page, with their last message;
+   * Conversations of the account's seller with other members, one page, with their last message (left out
+   * when it lacks the seller's current username);
    * EBAY_SCOPE_MISSING without commerce.message.
    */
   listConversations(

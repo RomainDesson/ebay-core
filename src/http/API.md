@@ -195,8 +195,6 @@ Les écritures sont :
 | `PATCH /accounts/:id/listings/:itemId`                 | Non : `quantityAvailable` est une valeur absolue, rejouée après une vente elle recrédite l'unité vendue. **Oui avec `Idempotency-Key`** |
 | `PATCH /accounts/:id/listings/:itemId/variations/:sku` | Non : même raison. **Oui avec `Idempotency-Key`**                                                                                       |
 | `POST /accounts/:id/orders/:orderId/shipping`          | **Non** : chaque appel qui passe crée un envoi chez eBay. **Oui avec `Idempotency-Key`**                                                |
-| `GET /accounts/:id/conversations`                      | Conversations avec les acheteurs                                                                                                        | —   |
-| `GET /accounts/:id/conversations/:conversationId`      | Lire une conversation                                                                                                                   | —   |
 | `POST /accounts`                                       | Non : chaque appel crée un compte `PENDING`                                                                                             |
 | `PATCH /accounts/:id`                                  | Oui (renommage)                                                                                                                         |
 | `DELETE /accounts/:id`                                 | Oui en pratique : le second appel répond `404`, à traiter comme un succès                                                               |
@@ -380,6 +378,8 @@ ACCOUNT=3f6c2a1e-8b4d-4c7a-9e2f-1a2b3c4d5e6f
 | `GET /accounts/:id/orders`                             | Commandes                                | —             |
 | `GET /accounts/:id/orders/:orderId`                    | Détail d'une commande, avec adresse      | —             |
 | `POST /accounts/:id/orders/:orderId/shipping`          | Envoyer le numéro de suivi               | Oui           |
+| `GET /accounts/:id/conversations`                      | Conversations avec les acheteurs         | —             |
+| `GET /accounts/:id/conversations/:conversationId`      | Lire une conversation                    | —             |
 | `GET /accounts/:id/feedback`                           | Évaluations reçues                       | —             |
 
 Formats d'id (un id mal formé répond `404 NOT_FOUND` sans appel eBay) :
@@ -1076,11 +1076,11 @@ Erreurs propres : `409 ORDER_NOT_SHIPPABLE` (déjà expédiée ou annulée), `42
 
 Une page de conversations, avec le dernier message de chacune (API 1.18.0). Clé principale ou périmètre `messages:read` seulement. Droit eBay `commerce.message` exigé, sinon `409 EBAY_SCOPE_MISSING`.
 
-| Paramètre  | Règle                                                                                    |
-| ---------- | ---------------------------------------------------------------------------------------- |
-| `since`    | Facultatif. Date ISO 8601, pas dans le futur, transmise à eBay comme début de la période |
-| `page`     | Entier ≥ 1, défaut `1`                                                                   |
-| `pageSize` | Entier de 1 à **50**, défaut `25`                                                        |
+| Paramètre  | Règle                                                                           |
+| ---------- | ------------------------------------------------------------------------------- |
+| `since`    | Facultatif. Conversations actives depuis cette date ISO 8601, pas dans le futur |
+| `page`     | Entier ≥ 1, défaut `1`                                                          |
+| `pageSize` | Entier de 1 à **50**, défaut `25`                                               |
 
 ```bash
 curl -s "$GW/accounts/$ACCOUNT/conversations?pageSize=50" -H "$AUTH"
@@ -1123,7 +1123,7 @@ curl -s "$GW/accounts/$ACCOUNT/conversations?pageSize=50" -H "$AUTH"
 - **Historique non garanti.** eBay décide de ce qu'il garde ; une ancienne conversation peut manquer.
 - Les messages d'eBay lui-même ne sont pas rendus.
 - Un message reçu pendant la lecture peut décaler les pages : dédoublonner par `id`.
-- Une conversation où le compte n'apparaît pas est une anomalie : toute la page répond `502 EBAY_API_ERROR`.
+- **Une page peut contenir moins d'éléments que `pageSize`**, voire aucun, sans être la dernière. Une conversation dont le dernier message porte un ancien pseudo du vendeur est omise, mais compte dans `total`. Paginer avec `total` (`page * pageSize >= total`), jamais avec le nombre d'éléments reçus.
 
 Toutes les réponses des deux routes de conversations, erreurs comprises, portent `Cache-Control: no-store` : ne pas les mettre en cache.
 
@@ -1166,6 +1166,8 @@ curl -s $GW/accounts/$ACCOUNT/conversations/1000000000001 -H "$AUTH"
 - `attachments[].url` : seulement pour une image en `https` sur `i.ebayimg.com`. Sinon `null` : l'ouvrir sur eBay. La gateway ne télécharge rien.
 - `listingId` n'est pas ici : eBay ne le donne que dans la liste.
 - Plus de 500 messages : `422 CONVERSATION_TOO_LARGE`, `details.limit`. Jamais de réponse coupée.
+- Si le vendeur a changé de pseudo, ses anciens messages sont rendus avec les autres. Une conversation sans aucun message sous son pseudo actuel répond `404 NOT_FOUND`.
+- Réponse incomplète d'eBay : `502 EBAY_API_ERROR`, jamais une partie des messages.
 - Conversation inconnue, venant d'eBay ou d'un autre vendeur : `404 NOT_FOUND`, sans donnée.
 
 ### Évaluations
