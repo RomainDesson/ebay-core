@@ -51,7 +51,7 @@ Chaque changement demande un redémarrage de l'application.
 |---|---|---|
 | `GATEWAY_API_KEY` | Les clients ayant l'ancienne clé reçoivent 401 | Générer (`openssl rand -base64 32`), changer la variable, redémarrer, donner la nouvelle clé aux clients |
 | `GATEWAY_READONLY_API_KEY` | Les clients ayant l'ancienne clé en lecture seule reçoivent 401 ; la clé principale n'est pas touchée | Générer (`openssl rand -base64 32`, différente de `GATEWAY_API_KEY`), changer la variable, redémarrer, donner la nouvelle clé au client en lecture seule (ex. variable d'environnement de l'app de facturation sur Vercel). La retirer (variable vide ou absente) coupe tout accès en lecture seule |
-| `GATEWAY_SCOPED_KEYS` (une clé à périmètres) | Le client de cette clé reçoit 401 ; les autres clés ne sont pas touchées | Voir « Clé à périmètres et URL de retour » : nouvelle clé générée sur le poste, nouvelle empreinte à la place de l'ancienne, recréer le conteneur, donner la clé au client |
+| `GATEWAY_SCOPED_KEYS` (une clé à périmètres) | Le client de cette clé reçoit 401 ; les autres clés ne sont pas touchées | Voir « Clé à périmètres et URL de retour » : nouvelle clé générée sur le poste, nouvelle empreinte à la place de l'ancienne, recréer le conteneur, donner la clé au client. Client conteneurisé du serveur : « Changer la clé d'un client » (« Réseau des clients ») |
 | `OAUTH_STATE_SECRET` | Les connexions eBay en cours (ouvertes depuis moins de 15 min) échouent ; les comptes connectés ne sont pas touchés | Changer, redémarrer, relancer les connexions en cours |
 | `TOKEN_ENCRYPTION_KEY` | Tous les refresh tokens deviennent illisibles : chaque compte répond `EBAY_AUTH_REQUIRED` | Changer, redémarrer, puis reconnecter **chaque compte** (`POST /accounts/:id/reauth`). Les anciennes sauvegardes ne se déchiffrent qu'avec l'ancienne clé : la conserver tant qu'elles servent |
 | `EBAY_CERT_ID` (et App ID, Dev ID) | Les appels eBay échouent tant que la variable n'est pas à jour ; les tokens des comptes restent valables s'il s'agit de la même application | Régénérer le keyset sur le portail développeur eBay, changer la variable, redémarrer |
@@ -571,10 +571,7 @@ Attendu : `OK :` avec les clés d'avant **et** la nouvelle. `AssertionError` : l
    ```bash
    exec 9>&-
    ```
-   Mettre la clé dans la configuration du client (fichier en 600) et le démarrer. **Seulement quand le client a la clé et répond**, l'effacer d'ici : le serveur ne garde que l'empreinte, une clé effacée trop tôt est perdue.
-   ```bash
-   rm "$KEY_FILE"
-   ```
+   Mettre la clé dans la configuration du client (fichier en 600) et le démarrer. **C'est le client qui efface le fichier de clé (`~/$CLIENT.key`), après un appel réussi** (dernière étape de sa propre installation), jamais cette procédure : la gateway ne garde que l'empreinte, une clé effacée trop tôt est perdue.
    Après quelques jours : `rm compose.yaml.before-clients .env.production.before-clients`.
 
 #### Retour arrière
@@ -590,6 +587,68 @@ docker network rm ebay-core-clients     # en dernier, seulement si /health répo
 exec 9>&-
 ```
 L'image et les données ne changent pas : aucune base à restaurer. Une clé ajoutée à `.env.production` depuis la mise en place serait perdue : dans ce cas, retirer seulement l'objet du client à la main. Ne jamais supprimer le réseau tant que `compose.yaml` le déclare. Le retour arrière de `deploy.sh`, lui, ne porte que sur l'image : il garde `compose.yaml` et le réseau.
+
+#### Changer la clé d'un client
+
+Rotation ou fuite. Seule l'entrée de ce client change dans `GATEWAY_SCOPED_KEYS` : nom, périmètres et limite restent. L'ancienne clé cesse de marcher dès que `app-production` est recréée. Le client reçoit donc 401 jusqu'à ce qu'il ait la nouvelle : préparer sa configuration avant. Les autres clients ne voient que la coupure de quelques secondes.
+
+Un seul terminal sur le serveur, en `deploy`, sans `sudo`. Résultat différent de l'attendu : s'arrêter.
+
+**1. Verrou et nouvelle clé.** La clé ne s'affiche jamais.
+```bash
+cd /opt/ebay-core && umask 077
+exec 9>.deploy.lock; flock -n 9 && echo VERROU OK
+CLIENT=mcp-readonly   # le nom de la clé à changer, tel qu'il est dans GATEWAY_SCOPED_KEYS
+KEY_FILE=~/$CLIENT.key
+ls "$KEY_FILE" .env.production.before-rotation 2>/dev/null
+```
+Attendu : `VERROU OK` seul. Un nom de fichier affiché : reste d'une opération précédente, à comprendre avant de continuer. Ensuite :
+```bash
+[ -e "$KEY_FILE" ] || openssl rand -base64 32 | tr -d '\n' > "$KEY_FILE"
+stat -c '%a' "$KEY_FILE"   # 600
+```
+
+**2. Sauvegarder, puis remplacer l'empreinte de ce client**
+```bash
+[ -e .env.production.before-rotation ] || cp -p .env.production .env.production.before-rotation
+CLIENT="$CLIENT" FINGERPRINT="$(sha256sum < "$KEY_FILE" | cut -d' ' -f1)" python3 - <<'PY'
+import json, os, re
+name, fp = os.environ["CLIENT"], os.environ["FINGERPRINT"]
+assert re.fullmatch(r"[0-9a-f]{64}", fp), "empreinte invalide"
+prefix = "GATEWAY_SCOPED_KEYS="
+lines = open(".env.production").read().splitlines(keepends=True)
+at = [i for i, line in enumerate(lines) if line.startswith(prefix)]
+assert len(at) == 1, "il faut exactement une ligne GATEWAY_SCOPED_KEYS"
+keys = json.loads(lines[at[0]][len(prefix):])
+mine = [k for k in keys if k["name"] == name]
+assert len(mine) == 1, "aucune cle de ce nom"
+assert all(k["sha256"] != fp for k in keys), "empreinte deja presente"
+mine[0]["sha256"] = fp
+lines[at[0]] = prefix + json.dumps(keys, separators=(",", ":")) + "\n"
+fd = os.open(".env.production.next", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w") as f:
+    f.write("".join(lines))
+os.replace(".env.production.next", ".env.production")
+print("OK :", name, "changee ; cles :", [(k["name"], k["scopes"]) for k in keys])
+PY
+stat -c '%a' .env.production   # 600
+```
+Attendu : `OK :` avec les mêmes clés qu'avant. `AssertionError` : le fichier n'a pas changé.
+
+**3. Recréer la gateway** : l'ancienne clé cesse de marcher ici.
+```bash
+docker compose --profile production up -d --no-deps --wait --wait-timeout 180 app-production && echo DEMARRAGE OK
+printf 'header = "Authorization: Bearer %s"\n' "$(cat "$KEY_FILE")" | curl -s -K - -o /dev/null -w 'lecture %{http_code}\n' 127.0.0.1:3001/accounts
+```
+Attendu : `DEMARRAGE OK`, `lecture 200`. Sinon, revenir à l'ancienne clé (**sauf si elle a fuité** : corriger alors `.env.production`) : `cp -p .env.production.before-rotation .env.production`, puis la même commande `docker compose … up`.
+
+**4. Donner la nouvelle clé au client**, le redémarrer, puis vérifier qu'il lit ses données. Comme à la mise en place, c'est le client qui efface le fichier de clé, après un appel réussi.
+
+**5. Terminer**
+```bash
+rm .env.production.before-rotation
+exec 9>&-
+```
 
 #### Règles pour un client
 
