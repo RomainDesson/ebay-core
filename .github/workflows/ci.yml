@@ -256,7 +256,7 @@ jobs:
           rm refusal.txt
           test "$(docker compose ps -q | sort)" = "$before"
           health 3000
-          docker network create --internal ebay-core-clients
+          docker network create ebay-core-clients
           docker compose --profile production up -d --wait
           health 3000
           health 3001
@@ -264,9 +264,14 @@ jobs:
           test "$(status 3001 "$SANDBOX_KEY")" = 401
           test "$(status 3000 "$PRODUCTION_KEY")" = 401
           test "$(curl -s -H "Authorization: Bearer $PRODUCTION_KEY" 127.0.0.1:3001/accounts | jq .total)" = 0
-          # Clients network: production only, which keeps its way out (default route) through the default network.
+          # Clients network: production only.
           test "$(docker network inspect -f '{{range .Containers}}{{.Name}} {{end}}' ebay-core-clients)" = 'ebay-core-app-production-1 '
-          docker compose --profile production exec -T app-production grep -qE '^[^[:space:]]+[[:space:]]+00000000[[:space:]]' /proc/net/route
+          # Production keeps its way out through the default network: its only default route is that gateway
+          # (/proc/net/route: destination, then gateway in little-endian hex).
+          gateway="$(docker network inspect -f '{{(index .IPAM.Config 0).Gateway}}' ebay-core_default)"
+          IFS=. read -r a b c d <<< "$gateway"
+          test "$(docker compose --profile production exec -T app-production cat /proc/net/route | awk '$2 == "00000000" { print $3 }')" \
+            = "$(printf '%02X%02X%02X%02X' "$d" "$c" "$b" "$a")"
           # TCP connection from a throwaway container of network $1 to $2:$3.
           reach() {
             docker run --rm --network "$1" --entrypoint node ebay-core:ci -e '
@@ -288,6 +293,15 @@ jobs:
             read -r host port <<< "$target"
             if reach ebay-core-clients "$host" "$port"; then echo "::error::$host reachable from the clients network"; exit 1; fi
           done
+          # A client on this network only, published on the loopback, calls the gateway by its name.
+          docker run -d --name client --network ebay-core-clients -p 127.0.0.1:3100:3100 --entrypoint node ebay-core:ci -e '
+            require("node:http").createServer(async (_req, res) => {
+              const health = await fetch("http://app-production:3000/health");
+              res.end(await health.text());
+            }).listen(3100);
+          '
+          test "$(curl -fsS --max-time 5 --retry 10 --retry-delay 1 --retry-all-errors 127.0.0.1:3100)" = '{"status":"ok"}'
+          docker rm -f client
           # Each role reaches its own database only.
           psql_as() {
             password="$(sed -n "s|^DATABASE_URL=postgresql://ebay_$1:\([0-9a-f]*\)@.*|\1|p" ".env.$1")"

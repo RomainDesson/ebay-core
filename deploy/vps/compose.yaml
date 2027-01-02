@@ -9,7 +9,7 @@
 #   .env.production  same for production; absent while production is not configured.
 # Each DATABASE_URL is written by create-database.sh (role ebay_<instance>, which only reaches its own database).
 # Production also joins the external network ebay-core-clients, created once by hand BEFORE `up` with the
-# production profile (OPERATIONS.md, "Réseau des clients"): docker network create --internal ebay-core-clients
+# production profile (OPERATIONS.md, "Réseau des clients"): docker network create ebay-core-clients
 # Memory budget (1 GB): OPERATIONS.md, "Mémoire". Do not scale the apps: rate limits and refresh lock are in memory.
 name: ebay-core
 
@@ -48,10 +48,11 @@ services:
     ports:
       - '127.0.0.1:3001:3000'
     networks:
-      # Postgres and the way out to eBay.
-      - default
-      # Client containers of this server: they reach http://app-production:3000, nothing else.
-      - clients
+      # Postgres, and the way out to eBay (highest priority: default route).
+      default:
+        gw_priority: 1
+      # Client containers of this server call http://app-production:3000. Never Postgres nor the sandbox here.
+      clients: {}
     mem_limit: 256m
 
   postgres:

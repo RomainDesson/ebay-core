@@ -214,7 +214,7 @@ Ajouter une entrée quand une décision est prise. Ne jamais réécrire une entr
 ## 26. Les clients conteneurisés du serveur ont leur propre réseau
 
 - **Contexte** : un client MCP en lecture seule doit tourner dans son propre conteneur, sur le serveur de la gateway. Le réseau par défaut de Compose porte aussi Postgres et la sandbox.
-- **Choix** : un réseau Docker externe, `ebay-core-clients`, rejoint par `app-production` en plus de son réseau actuel. Ni Postgres ni la sandbox n'y sont. Il est créé à la main, avec `--internal` : il ne donne aucune sortie. Le client a sa propre clé, périmètre `read`.
-- **Pourquoi** : le client joint la gateway et rien d'autre de ce projet. Externe, le réseau ne dépend d'aucun des deux fichiers Compose. `--internal` garantit que la sortie de la gateway vers eBay reste sur son réseau par défaut.
-- **Limite acceptée** : ce client ne passe pas par `tailscaled` et peut choisir l'IP comptée par la limite par IP. La limite par clé tient.
+- **Choix** : un réseau Docker externe, `ebay-core-clients`, rejoint par `app-production` en plus de son réseau actuel. Ni Postgres ni la sandbox n'y sont. Il est créé à la main, sans `--internal`. `gw_priority: 1` garde la sortie de la gateway vers eBay sur son réseau par défaut. Le client a sa propre clé, périmètre `read`.
+- **Pourquoi** : l'isolement vient de l'absence de Postgres et de la sandbox sur ce réseau : des conteneurs de ce projet, le client ne joint que la gateway de production. Externe, le réseau ne dépend d'aucun des deux fichiers Compose. Un réseau `--internal` ne publie pas de port : le client aurait eu besoin d'un second réseau, qui lui rendait la même sortie.
+- **Limites acceptées** : le client a Internet et ce que le serveur peut joindre. Il ne passe pas par `tailscaled` et peut choisir l'IP comptée par la limite par IP. La limite par clé tient.
 - **Source** : #237, OPERATIONS.md (« Réseau des clients »).
