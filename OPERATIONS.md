@@ -139,7 +139,7 @@ Funnel s'active **par port**, pas par chemin : tout chemin monté sur un port en
 
 Avant l'ouverture (« Ouvrir l'API de production sur Internet »), 10000 ne montait que le callback et l'API de production était en `serve` sur 9443, tailnet seulement.
 
-Les deux gateways écoutent sur `127.0.0.1:3000` et `127.0.0.1:3001` (jamais publiées sur l'IP du serveur) ; Postgres n'est pas publié. `tailscaled` est le seul proxy, en `serve` comme en Funnel : il remplace `X-Forwarded-For` par l'IP du client, d'où `TRUST_PROXY=1` (fixé dans le compose pour les deux instances). Avec 1, Express prend la valeur la plus à droite de `X-Forwarded-For`, celle écrite par `tailscaled` : un client ne peut pas choisir l'IP comptée par la limite de débit, même s'il envoie son propre en-tête. Ne jamais passer à `true` (refusé au démarrage) ni à 2. Pas de port 80 : HTTP est fermé. Le certificat est celui de Tailscale (Let's Encrypt) : le nom de la machine figure dans les journaux publics de certificats.
+Les deux gateways écoutent sur `127.0.0.1:3000` et `127.0.0.1:3001` (jamais publiées sur l'IP du serveur) ; Postgres n'est pas publié. `app-production` est aussi joignable par les conteneurs du réseau `ebay-core-clients` (« Réseau des clients »). `tailscaled` est le seul proxy, en `serve` comme en Funnel : il remplace `X-Forwarded-For` par l'IP du client, d'où `TRUST_PROXY=1` (fixé dans le compose pour les deux instances). Avec 1, Express prend la valeur la plus à droite de `X-Forwarded-For`, celle écrite par `tailscaled` : un client qui passe par lui ne peut pas choisir l'IP comptée par la limite de débit, même s'il envoie son propre en-tête. Ne jamais passer à `true` (refusé au démarrage) ni à 2. Pas de port 80 : HTTP est fermé. Le certificat est celui de Tailscale (Let's Encrypt) : le nom de la machine figure dans les journaux publics de certificats.
 
 ### Image
 
@@ -388,6 +388,7 @@ Prérequis : la migration ci-dessus est faite, les clés d'application eBay de *
 2. **RuName de production, avant tout démarrage** : `EBAY_RUNAME` est obligatoire, la gateway refuse de démarrer sans lui. L'URL du callback est connue d'avance : portail eBay Developer > User Tokens, keyset de production, URL d'acceptation `https://<hote>:10000/auth/ebay/callback`. Mettre le nom du RuName dans `EBAY_RUNAME` (`nano .env.production`). Le callback ne répondra qu'après l'étape 4 : ne lancer aucune connexion de compte d'ici là.
 3. **Base et démarrage.** `deploy.sh` voit maintenant `.env.production` : il redéploie la version en place sur les deux instances et contrôle les deux `/health`.
    ```bash
+   docker network create --internal ebay-core-clients   # obligatoire avant de démarrer la production, voir « Réseau des clients »
    ./create-database.sh production
    docker compose exec -T postgres psql -U ebay -d postgres -Atc "select has_database_privilege('ebay_sandbox', 'ebay_production', 'CONNECT'), has_database_privilege('ebay_production', 'ebay_core', 'CONNECT')"
    ./deploy.sh <sha> <digest>   # la version en place, voir ci-dessous
@@ -477,6 +478,53 @@ tailscale funnel status
 ```
 Une clé qui a fuité se change aussi (« Rotation des secrets ») : la fermeture coupe l'accès, la rotation rend la clé inutile.
 
+### Réseau des clients (`ebay-core-clients`)
+
+But : un client qui tourne dans son propre conteneur sur ce serveur (ex. un client MCP en lecture seule) appelle la gateway de production par `http://app-production:3000`, sans être sur le réseau de Postgres. `app-production` est sur deux réseaux : `default` (Postgres, sortie vers eBay) et `ebay-core-clients`. Postgres et `app-sandbox` ne sont que sur `default`.
+
+Le réseau est **externe** : Compose ne le crée pas. S'il manque, `up` avec le profil `production` est refusé avant de toucher aux conteneurs. `deploy.sh` échoue alors, et son retour arrière aussi (même fichier Compose) : les conteneurs en place continuent de tourner sur l'ancienne version, et le job est rouge.
+
+**Mise en place (une fois), dans cet ordre.** `deploy.sh` ne copie pas `compose.yaml` : un merge seul ne change rien au réseau, l'ancien fichier du serveur reste utilisé. Ne pas lancer pendant un déploiement. Pas de `sudo`.
+
+1. **Créer le réseau d'abord** :
+   ```bash
+   docker network create --internal ebay-core-clients
+   docker network inspect -f '{{.Internal}}' ebay-core-clients   # true
+   ```
+   `--internal` : ce réseau ne donne ni Internet ni le tailnet. `app-production` garde sa sortie vers eBay par `default`. Le réseau survit aux redémarrages du serveur.
+2. **Remplacer `compose.yaml`**, en gardant l'ancien. `<sha>` : un commit de `main` qui contient ce réseau.
+   ```bash
+   cd /opt/ebay-core
+   curl -fsSL -o compose.yaml.next "https://raw.githubusercontent.com/RomainDesson/ebay-core/<sha>/deploy/vps/compose.yaml"
+   diff compose.yaml compose.yaml.next                                        # seulement le réseau
+   docker compose -f compose.yaml.next --profile production config -q         # aucun message
+   cp -p compose.yaml compose.yaml.before-clients && mv compose.yaml.next compose.yaml
+   ```
+3. **Recréer `app-production`** (coupure de quelques secondes ; la version reste celle de `.env`) :
+   ```bash
+   docker compose --profile production up -d --wait app-production
+   curl -s 127.0.0.1:3001/health                                              # {"status":"ok"}
+   docker network inspect -f '{{range .Containers}}{{.Name}} {{end}}' ebay-core-clients   # ebay-core-app-production-1
+   ```
+   Puis une lecture qui passe par eBay (ex. `GET /accounts/:id/me`), avec une clé, par l'URL habituelle.
+4. **Clé du client** : une clé à elle, périmètre `read` seul, ajoutée au tableau `GATEWAY_SCOPED_KEYS` **existant** de `.env.production` (section suivante, étapes 1 à 3 ; une deuxième ligne `GATEWAY_SCOPED_KEYS` remplacerait la première). `read` ouvre aussi le détail des commandes : nom, adresses et e-mail relais des acheteurs.
+5. **Démarrer le client**, avec son propre fichier Compose, qui déclare `ebay-core-clients` en `external: true`.
+
+**Retour arrière** : arrêter le client, remettre l'ancien fichier, recréer, puis seulement supprimer le réseau.
+```bash
+cp -p compose.yaml.before-clients compose.yaml
+docker compose --profile production up -d --wait app-production
+docker network rm ebay-core-clients
+```
+Le retour arrière de `deploy.sh` ne porte que sur l'image : il garde `compose.yaml` et le réseau. Ne jamais supprimer le réseau tant que `compose.yaml` le déclare.
+
+**Règles pour un client**
+- Jamais sur `ebay-core_default` : il y joindrait Postgres et la sandbox.
+- Aucun service ni alias nommé `postgres` ou `app-production` sur `ebay-core-clients` : `app-production` cherche `postgres` sur ses deux réseaux et pourrait joindre le mauvais conteneur.
+- Un réseau `--internal` ne publie pas de port. Un client qui doit être joint (`tailscale serve`) ou sortir a besoin en plus d'un réseau à lui. Ce second réseau lui rend Internet et peut lui ouvrir des ports du serveur : il ne reste isolé que de Postgres et des conteneurs de `default`.
+- Il appelle le port 3000 sans passer par `tailscaled` : avec `TRUST_PROXY=1`, il peut choisir l'IP comptée, par son propre `X-Forwarded-For`. Il échappe donc à la limite par IP (401 et callback), ou peut épuiser celle d'une autre IP. La limite par clé n'est pas touchée. N'y mettre que des clients de confiance.
+- Lui donner un `mem_limit` : il compte dans le budget de « Mémoire ».
+
 ### Clé à périmètres et URL de retour (app de facturation)
 
 But : l'app de facturation connecte elle-même des comptes eBay (bouton « Connecter un compte eBay »), sans la clé principale. Il lui faut une clé à périmètres `read` + `accounts:connect` (API 1.7.0) et son URL de retour dans `OAUTH_RETURN_URLS`. Le serveur ne garde que l'**empreinte** SHA-256 de la clé, jamais la clé. Pas de `sudo` : l'utilisateur `deploy` suffit (comme `deploy.sh`).
@@ -528,7 +576,7 @@ Depuis `/opt/ebay-core`. `docker compose` lit `.env` seul ; ajouter `--profile p
 
 - **Mettre à jour** : automatique après chaque merge sur `main` (voir « Déploiement automatique »). À la main, une version précise : `./deploy.sh <sha du commit> <digest>` (sauvegarde, `pull`, `up -d --wait`, contrôle de `/health`, nettoyage des images ; retour à la version précédente si l'un échoue). Les migrations s'appliquent au démarrage.
 - **Revenir à une version** : `./deploy.sh <sha du commit> <digest>`. L'image est toujours tirée par son digest (`sha256:` + 64 hexadécimaux) : un tag peut être repoussé, un digest non. Le SHA et le digest de chaque version sont dans le résumé du job `publish` de son run sur `main` (ligne `./deploy.sh <sha> <digest>` à copier) ; la version en place est aussi dans `.env`. Les deux instances tournent toujours la même version : la ligne `EBAY_CORE_TAG=<sha>@<digest>` de `.env`, écrite par `deploy.sh` (sans cette ligne : `main`) ; `docker compose up -d` la relit (Docker utilise le digest, le SHA n'est qu'une étiquette lisible). Les migrations ne se défont pas : si la version cible est antérieure à une migration, restaurer la sauvegarde faite avant la mise à jour.
-- **Mettre à jour les fichiers de `deploy/vps/`** : les retélécharger comme à l'étape 6 (et recopier les unités systemd si elles ont changé).
+- **Mettre à jour les fichiers de `deploy/vps/`** : les retélécharger comme à l'étape 6 : `deploy.sh` ne le fait pas. Si `compose.yaml` déclare un réseau externe, créer ce réseau **avant** (« Réseau des clients ») (et recopier les unités systemd si elles ont changé).
 - **Logs** : `docker compose logs -f app-sandbox` (ou `app-production`) (JSON, 3 × 10 Mo gardés par conteneur). Ils disparaissent avec le conteneur : une mise à jour ou un `up --force-recreate` repart de zéro ; un simple `restart` les garde. Sauvegardes : `systemctl list-timers ebay-core-backup.timer` et `sudo journalctl -u ebay-core-backup`.
 - **Restaurer en place** (sandbox ; production : `app-production`, base et rôle `ebay_production`) : `docker compose stop app-sandbox`, puis `docker compose exec -T postgres pg_restore -U ebay -d ebay_core --role=ebay_sandbox --clean --if-exists --no-owner < /mnt/ebay-core/backups/<fichier>.dump`, puis `docker compose up -d --wait` et vérifier `GET /accounts`. `--role` est indispensable : sans lui, les tables appartiennent au superutilisateur et l'application ne peut plus les lire. Toujours `./restore-check.sh <fichier>` d'abord.
 - **Limites mémoire** : voir « Mémoire ». `docker stats --no-stream` pour surveiller.
@@ -651,6 +699,7 @@ Le VPS (ou son volume) est perdu.
    ./restore-check.sh /mnt/ebay-core/backups/ebay_production-<date>.dump
    docker compose exec -T postgres pg_restore -U ebay -d ebay_core --role=ebay_sandbox --no-owner --exit-on-error < /mnt/ebay-core/backups/ebay_core-<date>.dump
    docker compose exec -T postgres pg_restore -U ebay -d ebay_production --role=ebay_production --no-owner --exit-on-error < /mnt/ebay-core/backups/ebay_production-<date>.dump
+   docker network create --internal ebay-core-clients     # avant la production, voir « Réseau des clients »
    docker compose --profile production up -d --wait
    curl -s 127.0.0.1:3000/health && curl -s 127.0.0.1:3001/health     # sandbox, puis production
    ```

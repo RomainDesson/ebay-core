@@ -210,3 +210,11 @@ Ajouter une entrée quand une décision est prise. Ne jamais réécrire une entr
 - **Texte et photos** : le texte est rendu tel quel et marqué non fiable, car le nettoyer l'abîmerait. L'adresse d'une photo n'est rendue que sur l'hôte d'images d'eBay. La gateway ne relaie aucun fichier.
 - **Pourquoi** : ces messages sont privés, et une clé donnée pour lire des commandes ne doit pas les ouvrir.
 - **Source** : #155, #156.
+
+## 26. Les clients conteneurisés du serveur ont leur propre réseau
+
+- **Contexte** : un client MCP en lecture seule doit tourner dans son propre conteneur, sur le serveur de la gateway. Le réseau par défaut de Compose porte aussi Postgres et la sandbox.
+- **Choix** : un réseau Docker externe, `ebay-core-clients`, rejoint par `app-production` en plus de son réseau actuel. Ni Postgres ni la sandbox n'y sont. Il est créé à la main, avec `--internal` : il ne donne aucune sortie. Le client a sa propre clé, périmètre `read`.
+- **Pourquoi** : le client joint la gateway et rien d'autre de ce projet. Externe, le réseau ne dépend d'aucun des deux fichiers Compose. `--internal` garantit que la sortie de la gateway vers eBay reste sur son réseau par défaut.
+- **Limite acceptée** : ce client ne passe pas par `tailscaled` et peut choisir l'IP comptée par la limite par IP. La limite par clé tient.
+- **Source** : #237, OPERATIONS.md (« Réseau des clients »).
