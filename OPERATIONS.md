@@ -51,7 +51,7 @@ Chaque changement demande un redémarrage de l'application.
 |---|---|---|
 | `GATEWAY_API_KEY` | Les clients ayant l'ancienne clé reçoivent 401 | Générer (`openssl rand -base64 32`), changer la variable, redémarrer, donner la nouvelle clé aux clients |
 | `GATEWAY_READONLY_API_KEY` | Les clients ayant l'ancienne clé en lecture seule reçoivent 401 ; la clé principale n'est pas touchée | Générer (`openssl rand -base64 32`, différente de `GATEWAY_API_KEY`), changer la variable, redémarrer, donner la nouvelle clé au client en lecture seule (ex. variable d'environnement de l'app de facturation sur Vercel). La retirer (variable vide ou absente) coupe tout accès en lecture seule |
-| `GATEWAY_SCOPED_KEYS` (une clé à périmètres) | Le client de cette clé reçoit 401 ; les autres clés ne sont pas touchées | Voir « Clé à périmètres et URL de retour » : nouvelle clé générée sur le poste, nouvelle empreinte à la place de l'ancienne, recréer le conteneur, donner la clé au client |
+| `GATEWAY_SCOPED_KEYS` (une clé à périmètres) | Le client de cette clé reçoit 401 ; les autres clés ne sont pas touchées | Voir « Clé à périmètres et URL de retour » : nouvelle clé générée sur le poste, nouvelle empreinte à la place de l'ancienne, recréer le conteneur, donner la clé au client. Client conteneurisé du serveur : « Changer la clé d'un client » (« Réseau des clients ») |
 | `OAUTH_STATE_SECRET` | Les connexions eBay en cours (ouvertes depuis moins de 15 min) échouent ; les comptes connectés ne sont pas touchés | Changer, redémarrer, relancer les connexions en cours |
 | `TOKEN_ENCRYPTION_KEY` | Tous les refresh tokens deviennent illisibles : chaque compte répond `EBAY_AUTH_REQUIRED` | Changer, redémarrer, puis reconnecter **chaque compte** (`POST /accounts/:id/reauth`). Les anciennes sauvegardes ne se déchiffrent qu'avec l'ancienne clé : la conserver tant qu'elles servent |
 | `EBAY_CERT_ID` (et App ID, Dev ID) | Les appels eBay échouent tant que la variable n'est pas à jour ; les tokens des comptes restent valables s'il s'agit de la même application | Régénérer le keyset sur le portail développeur eBay, changer la variable, redémarrer |
@@ -139,7 +139,7 @@ Funnel s'active **par port**, pas par chemin : tout chemin monté sur un port en
 
 Avant l'ouverture (« Ouvrir l'API de production sur Internet »), 10000 ne montait que le callback et l'API de production était en `serve` sur 9443, tailnet seulement.
 
-Les deux gateways écoutent sur `127.0.0.1:3000` et `127.0.0.1:3001` (jamais publiées sur l'IP du serveur) ; Postgres n'est pas publié. `tailscaled` est le seul proxy, en `serve` comme en Funnel : il remplace `X-Forwarded-For` par l'IP du client, d'où `TRUST_PROXY=1` (fixé dans le compose pour les deux instances). Avec 1, Express prend la valeur la plus à droite de `X-Forwarded-For`, celle écrite par `tailscaled` : un client ne peut pas choisir l'IP comptée par la limite de débit, même s'il envoie son propre en-tête. Ne jamais passer à `true` (refusé au démarrage) ni à 2. Pas de port 80 : HTTP est fermé. Le certificat est celui de Tailscale (Let's Encrypt) : le nom de la machine figure dans les journaux publics de certificats.
+Les deux gateways écoutent sur `127.0.0.1:3000` et `127.0.0.1:3001` (jamais publiées sur l'IP du serveur) ; Postgres n'est pas publié. `app-production` est aussi joignable par les conteneurs du réseau `ebay-core-clients` (« Réseau des clients »). `tailscaled` est le seul proxy, en `serve` comme en Funnel : il remplace `X-Forwarded-For` par l'IP du client, d'où `TRUST_PROXY=1` (fixé dans le compose pour les deux instances). Avec 1, Express prend la valeur la plus à droite de `X-Forwarded-For`, celle écrite par `tailscaled` : un client qui passe par lui ne peut pas choisir l'IP comptée par la limite de débit, même s'il envoie son propre en-tête. Ne jamais passer à `true` (refusé au démarrage) ni à 2. Pas de port 80 : HTTP est fermé. Le certificat est celui de Tailscale (Let's Encrypt) : le nom de la machine figure dans les journaux publics de certificats.
 
 ### Image
 
@@ -388,6 +388,7 @@ Prérequis : la migration ci-dessus est faite, les clés d'application eBay de *
 2. **RuName de production, avant tout démarrage** : `EBAY_RUNAME` est obligatoire, la gateway refuse de démarrer sans lui. L'URL du callback est connue d'avance : portail eBay Developer > User Tokens, keyset de production, URL d'acceptation `https://<hote>:10000/auth/ebay/callback`. Mettre le nom du RuName dans `EBAY_RUNAME` (`nano .env.production`). Le callback ne répondra qu'après l'étape 4 : ne lancer aucune connexion de compte d'ici là.
 3. **Base et démarrage.** `deploy.sh` voit maintenant `.env.production` : il redéploie la version en place sur les deux instances et contrôle les deux `/health`.
    ```bash
+   docker network create ebay-core-clients   # obligatoire avant de démarrer la production, voir « Réseau des clients »
    ./create-database.sh production
    docker compose exec -T postgres psql -U ebay -d postgres -Atc "select has_database_privilege('ebay_sandbox', 'ebay_production', 'CONNECT'), has_database_privilege('ebay_production', 'ebay_core', 'CONNECT')"
    ./deploy.sh <sha> <digest>   # la version en place, voir ci-dessous
@@ -477,6 +478,187 @@ tailscale funnel status
 ```
 Une clé qui a fuité se change aussi (« Rotation des secrets ») : la fermeture coupe l'accès, la rotation rend la clé inutile.
 
+### Réseau des clients (`ebay-core-clients`)
+
+But : un client qui tourne dans son propre conteneur sur ce serveur (ex. un client MCP en lecture seule) appelle la gateway de production par `http://app-production:3000`, sans être sur le réseau de Postgres. `app-production` est sur deux réseaux : `default` (Postgres, sortie vers eBay) et `ebay-core-clients`. Postgres et `app-sandbox` ne sont que sur `default`.
+
+- **Isolement** : il vient de l'absence de Postgres et de la sandbox sur ce réseau. Docker bloque le trafic entre deux réseaux bridge.
+- **Réseau ordinaire, sans `--internal`** : le client peut publier un port. Il a donc aussi Internet, et ce que le serveur peut joindre, tailnet compris selon ses règles d'accès (peut-être l'API sandbox sur 8443, protégée par sa clé).
+- **Sortie de la gateway** : `gw_priority: 1` sur `default` la fixe. Sans lui, Docker choisirait entre les deux réseaux.
+- **Réseau externe** : Compose ne le crée pas. S'il manque, `up` avec le profil `production` est refusé avant de toucher aux conteneurs. `deploy.sh` échoue alors, et son retour arrière aussi (même fichier Compose) : les conteneurs en place continuent de tourner et le job est rouge.
+
+#### Mise en place (une seule coupure)
+
+Prérequis : la release qui contient ce réseau est mergée et son job `deploy` est vert. `deploy.sh` ne copie pas `compose.yaml` : jusque-là, l'ancien fichier du serveur sert et rien ne change. Tout se fait dans **un seul terminal** sur le serveur, en `deploy`, sans `sudo`. Un contrôle ne donne pas le résultat attendu : s'arrêter. Rien n'est coupé avant l'étape 5.
+
+0. **Se placer et bloquer les déploiements.** Le verrou tient tant que le terminal reste ouvert.
+   ```bash
+   cd /opt/ebay-core && umask 077
+   exec 9>.deploy.lock; flock -n 9 && echo VERROU OK
+   ```
+   Pas de `VERROU OK` : un déploiement tourne, attendre.
+1. **Clé du client**, dans un fichier en 600. Seule son empreinte s'affiche, jamais la clé.
+   ```bash
+   CLIENT=mcp-readonly   # nom de la clé : minuscules, chiffres et -
+   KEY_FILE=~/$CLIENT.key
+   test -e "$KEY_FILE" || openssl rand -base64 32 | tr -d '\n' > "$KEY_FILE"
+   stat -c '%a' "$KEY_FILE"   # 600
+   FINGERPRINT="$(sha256sum < "$KEY_FILE" | cut -d' ' -f1)"; echo "$FINGERPRINT"   # 64 caractères hexadécimaux
+   ```
+2. **Créer le réseau**, avant de changer `compose.yaml`. Il survit aux redémarrages du serveur.
+   ```bash
+   docker network create ebay-core-clients
+   docker network inspect -f '{{.Name}} internal={{.Internal}}' ebay-core-clients   # ebay-core-clients internal=false
+   ```
+3. **Nouveau `compose.yaml`**, pris à la version déployée :
+   ```bash
+   SHA="$(sed -n 's/^EBAY_CORE_TAG=\([0-9a-f]\{40\}\)@.*/\1/p' .env)"; echo "$SHA"
+   curl -fsSL -o compose.yaml.next "https://raw.githubusercontent.com/RomainDesson/ebay-core/$SHA/deploy/vps/compose.yaml"
+   diff compose.yaml compose.yaml.next   # le réseau seulement, dont gw_priority: 1
+   docker compose -f compose.yaml.next --profile production config -q && echo FICHIER OK
+   ```
+   Seulement après `FICHIER OK` :
+   ```bash
+   [ -e compose.yaml.before-clients ] || cp -p compose.yaml compose.yaml.before-clients
+   mv compose.yaml.next compose.yaml
+   ```
+4. **Ajouter la clé au tableau existant** de `.env.production`, périmètre `read` seul. Une deuxième ligne `GATEWAY_SCOPED_KEYS` remplacerait la première : le script modifie la ligne en place et n'affiche aucune empreinte.
+
+```bash
+[ -e .env.production.before-clients ] || cp -p .env.production .env.production.before-clients
+CLIENT="$CLIENT" FINGERPRINT="$FINGERPRINT" python3 - <<'PY'
+import json, os, re
+name, fp = os.environ["CLIENT"], os.environ["FINGERPRINT"]
+assert re.fullmatch(r"[0-9a-f]{64}", fp), "empreinte invalide"
+prefix = "GATEWAY_SCOPED_KEYS="
+lines = open(".env.production").read().splitlines(keepends=True)
+at = [i for i, line in enumerate(lines) if line.startswith(prefix)]
+assert len(at) == 1, "il faut exactement une ligne GATEWAY_SCOPED_KEYS"
+keys = json.loads(lines[at[0]][len(prefix):])
+assert all(k["name"] != name and k["sha256"] != fp for k in keys), "cle deja presente"
+keys.append({"name": name, "sha256": fp, "scopes": ["read"]})
+lines[at[0]] = prefix + json.dumps(keys, separators=(",", ":")) + "\n"
+fd = os.open(".env.production.next", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w") as f:
+    f.write("".join(lines))
+os.replace(".env.production.next", ".env.production")
+print("OK :", [(k["name"], k["scopes"]) for k in keys])
+PY
+stat -c '%a' .env.production   # 600
+```
+
+Attendu : `OK :` avec les clés d'avant **et** la nouvelle. `AssertionError` : le fichier n'a pas changé. Aucune ligne `GATEWAY_SCOPED_KEYS` (première clé) : ajouter d'abord `GATEWAY_SCOPED_KEYS=[]`, puis relancer le script.
+
+5. **La seule coupure** (quelques secondes). `--no-deps` : ni Postgres ni la sandbox ne sont touchés. La version reste celle de `.env`.
+   ```bash
+   docker compose --profile production up -d --no-deps --wait --wait-timeout 180 app-production && echo DEMARRAGE OK
+   curl -s 127.0.0.1:3001/health; echo   # {"status":"ok"}
+   ```
+   Échec : `docker compose logs --tail 20 app-production`, puis « Retour arrière ».
+6. **Contrôles.** `k` lit la clé dans son fichier et la passe à `curl` par l'entrée standard : elle n'apparaît ni à l'écran, ni dans l'historique, ni dans la liste des processus.
+   ```bash
+   docker inspect -f '{{range $n, $v := .NetworkSettings.Networks}}{{$n}} {{end}}' ebay-core-app-production-1
+   k() { printf 'header = "Authorization: Bearer %s"\n' "$(cat "$KEY_FILE")" | curl -s -K - "$@"; }
+   k -o /dev/null -w 'lecture %{http_code}\n' 127.0.0.1:3001/accounts
+   k -o /dev/null -w 'ecriture %{http_code}\n' -X DELETE 127.0.0.1:3001/accounts/00000000-0000-4000-8000-000000000000
+   ID="$(k 127.0.0.1:3001/accounts | python3 -c 'import json,sys; print(next(a["id"] for a in json.load(sys.stdin)["items"] if a["status"] == "CONNECTED"))')"
+   k -o /dev/null -w 'eBay %{http_code}\n' "127.0.0.1:3001/accounts/$ID/me"
+   IMG="$(docker inspect -f '{{.Image}}' ebay-core-app-production-1)"
+   docker run --rm --memory 128m --network ebay-core-clients --entrypoint node "$IMG" -e 'fetch("http://app-production:3000/health").then(r => console.log("reseau", r.status))'
+   ```
+   Attendu : les deux réseaux (`ebay-core-clients`, `ebay-core_default`), `lecture 200`, `ecriture 403`, `eBay 200` (la sortie vers eBay marche), `reseau 200`. Vérifier aussi que les clients actuels lisent toujours leurs données.
+7. **Terminer** : rendre le verrou.
+   ```bash
+   exec 9>&-
+   ```
+   Mettre la clé dans la configuration du client (fichier en 600) et le démarrer. **C'est le client qui efface le fichier de clé (`~/$CLIENT.key`), après un appel réussi** (dernière étape de sa propre installation), jamais cette procédure : la gateway ne garde que l'empreinte, une clé effacée trop tôt est perdue.
+   Après quelques jours : `rm compose.yaml.before-clients .env.production.before-clients`.
+
+#### Retour arrière
+
+Arrêter et supprimer d'abord le conteneur du client, s'il tourne. Si le terminal de la mise en place est fermé, reprendre le verrou (étape 0).
+```bash
+cd /opt/ebay-core
+[ -e compose.yaml.before-clients ] && cp -p compose.yaml.before-clients compose.yaml
+[ -e .env.production.before-clients ] && cp -p .env.production.before-clients .env.production
+docker compose --profile production up -d --no-deps --wait --wait-timeout 180 app-production
+curl -s 127.0.0.1:3001/health; echo     # {"status":"ok"}
+docker network rm ebay-core-clients     # en dernier, seulement si /health répond
+exec 9>&-
+```
+L'image et les données ne changent pas : aucune base à restaurer. Une clé ajoutée à `.env.production` depuis la mise en place serait perdue : dans ce cas, retirer seulement l'objet du client à la main. Ne jamais supprimer le réseau tant que `compose.yaml` le déclare. Le retour arrière de `deploy.sh`, lui, ne porte que sur l'image : il garde `compose.yaml` et le réseau.
+
+#### Changer la clé d'un client
+
+Rotation ou fuite. Seule l'entrée de ce client change dans `GATEWAY_SCOPED_KEYS` : nom, périmètres et limite restent. L'ancienne clé cesse de marcher dès que `app-production` est recréée. Le client reçoit donc 401 jusqu'à ce qu'il ait la nouvelle : préparer sa configuration avant. Les autres clients ne voient que la coupure de quelques secondes.
+
+Un seul terminal sur le serveur, en `deploy`, sans `sudo`. Résultat différent de l'attendu : s'arrêter.
+
+**1. Verrou et nouvelle clé.** La clé ne s'affiche jamais.
+```bash
+cd /opt/ebay-core && umask 077
+exec 9>.deploy.lock; flock -n 9 && echo VERROU OK
+CLIENT=mcp-readonly   # le nom de la clé à changer, tel qu'il est dans GATEWAY_SCOPED_KEYS
+KEY_FILE=~/$CLIENT.key
+ls "$KEY_FILE" .env.production.before-rotation 2>/dev/null
+```
+Attendu : `VERROU OK` seul. Un nom de fichier affiché : reste d'une opération précédente, à comprendre avant de continuer. Ensuite :
+```bash
+[ -e "$KEY_FILE" ] || openssl rand -base64 32 | tr -d '\n' > "$KEY_FILE"
+stat -c '%a' "$KEY_FILE"   # 600
+```
+
+**2. Sauvegarder, puis remplacer l'empreinte de ce client**
+```bash
+[ -e .env.production.before-rotation ] || cp -p .env.production .env.production.before-rotation
+CLIENT="$CLIENT" FINGERPRINT="$(sha256sum < "$KEY_FILE" | cut -d' ' -f1)" python3 - <<'PY'
+import json, os, re
+name, fp = os.environ["CLIENT"], os.environ["FINGERPRINT"]
+assert re.fullmatch(r"[0-9a-f]{64}", fp), "empreinte invalide"
+prefix = "GATEWAY_SCOPED_KEYS="
+lines = open(".env.production").read().splitlines(keepends=True)
+at = [i for i, line in enumerate(lines) if line.startswith(prefix)]
+assert len(at) == 1, "il faut exactement une ligne GATEWAY_SCOPED_KEYS"
+keys = json.loads(lines[at[0]][len(prefix):])
+mine = [k for k in keys if k["name"] == name]
+assert len(mine) == 1, "aucune cle de ce nom"
+assert all(k["sha256"] != fp for k in keys), "empreinte deja presente"
+mine[0]["sha256"] = fp
+lines[at[0]] = prefix + json.dumps(keys, separators=(",", ":")) + "\n"
+fd = os.open(".env.production.next", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w") as f:
+    f.write("".join(lines))
+os.replace(".env.production.next", ".env.production")
+print("OK :", name, "changee ; cles :", [(k["name"], k["scopes"]) for k in keys])
+PY
+stat -c '%a' .env.production   # 600
+```
+Attendu : `OK :` avec les mêmes clés qu'avant. `AssertionError` : le fichier n'a pas changé.
+
+**3. Recréer la gateway** : l'ancienne clé cesse de marcher ici.
+```bash
+docker compose --profile production up -d --no-deps --wait --wait-timeout 180 app-production && echo DEMARRAGE OK
+printf 'header = "Authorization: Bearer %s"\n' "$(cat "$KEY_FILE")" | curl -s -K - -o /dev/null -w 'lecture %{http_code}\n' 127.0.0.1:3001/accounts
+```
+Attendu : `DEMARRAGE OK`, `lecture 200`. Sinon, revenir à l'ancienne clé (**sauf si elle a fuité** : corriger alors `.env.production`) : `cp -p .env.production.before-rotation .env.production`, puis la même commande `docker compose … up`.
+
+**4. Donner la nouvelle clé au client**, le redémarrer, puis vérifier qu'il lit ses données. Comme à la mise en place, c'est le client qui efface le fichier de clé, après un appel réussi.
+
+**5. Terminer**
+```bash
+rm .env.production.before-rotation
+exec 9>&-
+```
+
+#### Règles pour un client
+
+- Son fichier Compose déclare `ebay-core-clients` en `external: true`. Jamais `ebay-core_default` : il y joindrait Postgres et la sandbox.
+- **Il publie `127.0.0.1:<port>:<port>`, jamais `<port>:<port>`** : Docker contourne le pare-feu (`ufw`), et le client serait public sur l'IP du serveur. `tailscale serve` le joint par la boucle locale.
+- Aucun service ni alias nommé `postgres` ou `app-production` sur `ebay-core-clients` : `app-production` cherche `postgres` sur ses deux réseaux et pourrait joindre le mauvais conteneur.
+- Sa clé est à lui, périmètre `read` seul. `read` ouvre aussi le détail des commandes : nom, adresses et e-mail relais des acheteurs.
+- Il appelle le port 3000 sans passer par `tailscaled` : avec `TRUST_PROXY=1`, il peut choisir l'IP comptée, par son propre `X-Forwarded-For`. Il échappe donc à la limite par IP (401 et callback), ou peut épuiser celle d'une autre IP. La limite par clé n'est pas touchée. N'y mettre que des clients de confiance.
+- Lui donner un `mem_limit` : il compte dans le budget de « Mémoire ».
+
 ### Clé à périmètres et URL de retour (app de facturation)
 
 But : l'app de facturation connecte elle-même des comptes eBay (bouton « Connecter un compte eBay »), sans la clé principale. Il lui faut une clé à périmètres `read` + `accounts:connect` (API 1.7.0) et son URL de retour dans `OAUTH_RETURN_URLS`. Le serveur ne garde que l'**empreinte** SHA-256 de la clé, jamais la clé. Pas de `sudo` : l'utilisateur `deploy` suffit (comme `deploy.sh`).
@@ -528,7 +710,7 @@ Depuis `/opt/ebay-core`. `docker compose` lit `.env` seul ; ajouter `--profile p
 
 - **Mettre à jour** : automatique après chaque merge sur `main` (voir « Déploiement automatique »). À la main, une version précise : `./deploy.sh <sha du commit> <digest>` (sauvegarde, `pull`, `up -d --wait`, contrôle de `/health`, nettoyage des images ; retour à la version précédente si l'un échoue). Les migrations s'appliquent au démarrage.
 - **Revenir à une version** : `./deploy.sh <sha du commit> <digest>`. L'image est toujours tirée par son digest (`sha256:` + 64 hexadécimaux) : un tag peut être repoussé, un digest non. Le SHA et le digest de chaque version sont dans le résumé du job `publish` de son run sur `main` (ligne `./deploy.sh <sha> <digest>` à copier) ; la version en place est aussi dans `.env`. Les deux instances tournent toujours la même version : la ligne `EBAY_CORE_TAG=<sha>@<digest>` de `.env`, écrite par `deploy.sh` (sans cette ligne : `main`) ; `docker compose up -d` la relit (Docker utilise le digest, le SHA n'est qu'une étiquette lisible). Les migrations ne se défont pas : si la version cible est antérieure à une migration, restaurer la sauvegarde faite avant la mise à jour.
-- **Mettre à jour les fichiers de `deploy/vps/`** : les retélécharger comme à l'étape 6 (et recopier les unités systemd si elles ont changé).
+- **Mettre à jour les fichiers de `deploy/vps/`** : les retélécharger comme à l'étape 6 : `deploy.sh` ne le fait pas. Si `compose.yaml` déclare un réseau externe, créer ce réseau **avant** (« Réseau des clients ») (et recopier les unités systemd si elles ont changé).
 - **Logs** : `docker compose logs -f app-sandbox` (ou `app-production`) (JSON, 3 × 10 Mo gardés par conteneur). Ils disparaissent avec le conteneur : une mise à jour ou un `up --force-recreate` repart de zéro ; un simple `restart` les garde. Sauvegardes : `systemctl list-timers ebay-core-backup.timer` et `sudo journalctl -u ebay-core-backup`.
 - **Restaurer en place** (sandbox ; production : `app-production`, base et rôle `ebay_production`) : `docker compose stop app-sandbox`, puis `docker compose exec -T postgres pg_restore -U ebay -d ebay_core --role=ebay_sandbox --clean --if-exists --no-owner < /mnt/ebay-core/backups/<fichier>.dump`, puis `docker compose up -d --wait` et vérifier `GET /accounts`. `--role` est indispensable : sans lui, les tables appartiennent au superutilisateur et l'application ne peut plus les lire. Toujours `./restore-check.sh <fichier>` d'abord.
 - **Limites mémoire** : voir « Mémoire ». `docker stats --no-stream` pour surveiller.
@@ -651,6 +833,7 @@ Le VPS (ou son volume) est perdu.
    ./restore-check.sh /mnt/ebay-core/backups/ebay_production-<date>.dump
    docker compose exec -T postgres pg_restore -U ebay -d ebay_core --role=ebay_sandbox --no-owner --exit-on-error < /mnt/ebay-core/backups/ebay_core-<date>.dump
    docker compose exec -T postgres pg_restore -U ebay -d ebay_production --role=ebay_production --no-owner --exit-on-error < /mnt/ebay-core/backups/ebay_production-<date>.dump
+   docker network create ebay-core-clients     # avant la production, voir « Réseau des clients »
    docker compose --profile production up -d --wait
    curl -s 127.0.0.1:3000/health && curl -s 127.0.0.1:3001/health     # sandbox, puis production
    ```

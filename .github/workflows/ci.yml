@@ -249,6 +249,14 @@ jobs:
           pg 'DROP DATABASE ebay_production'
           rm refusal.txt
           ./create-database.sh production
+          # Without the clients network, `up` refuses before touching the running containers.
+          before="$(docker compose ps -q | sort)"
+          if docker compose --profile production up -d --wait 2> refusal.txt; then exit 1; fi
+          grep -q ebay-core-clients refusal.txt
+          rm refusal.txt
+          test "$(docker compose ps -q | sort)" = "$before"
+          health 3000
+          docker network create ebay-core-clients
           docker compose --profile production up -d --wait
           health 3000
           health 3001
@@ -256,6 +264,44 @@ jobs:
           test "$(status 3001 "$SANDBOX_KEY")" = 401
           test "$(status 3000 "$PRODUCTION_KEY")" = 401
           test "$(curl -s -H "Authorization: Bearer $PRODUCTION_KEY" 127.0.0.1:3001/accounts | jq .total)" = 0
+          # Clients network: production only.
+          test "$(docker network inspect -f '{{range .Containers}}{{.Name}} {{end}}' ebay-core-clients)" = 'ebay-core-app-production-1 '
+          # Production keeps its way out through the default network: its only default route is that gateway
+          # (/proc/net/route: destination, then gateway in little-endian hex).
+          gateway="$(docker network inspect -f '{{(index .IPAM.Config 0).Gateway}}' ebay-core_default)"
+          IFS=. read -r a b c d <<< "$gateway"
+          test "$(docker compose --profile production exec -T app-production cat /proc/net/route | awk '$2 == "00000000" { print $3 }')" \
+            = "$(printf '%02X%02X%02X%02X' "$d" "$c" "$b" "$a")"
+          # TCP connection from a throwaway container of network $1 to $2:$3.
+          reach() {
+            docker run --rm --network "$1" --entrypoint node ebay-core:ci -e '
+              const [host, port] = process.argv.slice(1);
+              const socket = require("node:net").connect({ host, port: Number(port), timeout: 3000 });
+              socket.on("connect", () => process.exit(0));
+              socket.on("timeout", () => process.exit(1));
+              socket.on("error", () => process.exit(1));
+            ' "$2" "$3"
+          }
+          ip_of() { docker inspect -f '{{(index .NetworkSettings.Networks "ebay-core_default").IPAddress}}' "ebay-core-$1-1"; }
+          postgres_ip="$(ip_of postgres)"
+          sandbox_ip="$(ip_of app-sandbox)"
+          # Same probe where it must succeed, so that a refusal below means isolation.
+          reach ebay-core_default "$postgres_ip" 5432
+          reach ebay-core_default "$sandbox_ip" 3000
+          reach ebay-core-clients app-production 3000
+          for target in 'postgres 5432' "$postgres_ip 5432" 'app-sandbox 3000' "$sandbox_ip 3000"; do
+            read -r host port <<< "$target"
+            if reach ebay-core-clients "$host" "$port"; then echo "::error::$host reachable from the clients network"; exit 1; fi
+          done
+          # A client on this network only, published on the loopback, calls the gateway by its name.
+          docker run -d --name client --network ebay-core-clients -p 127.0.0.1:3100:3100 --entrypoint node ebay-core:ci -e '
+            require("node:http").createServer(async (_req, res) => {
+              const health = await fetch("http://app-production:3000/health");
+              res.end(await health.text());
+            }).listen(3100);
+          '
+          test "$(curl -fsS --max-time 5 --retry 10 --retry-delay 1 --retry-all-errors 127.0.0.1:3100)" = '{"status":"ok"}'
+          docker rm -f client
           # Each role reaches its own database only.
           psql_as() {
             password="$(sed -n "s|^DATABASE_URL=postgresql://ebay_$1:\([0-9a-f]*\)@.*|\1|p" ".env.$1")"
@@ -275,6 +321,7 @@ jobs:
           ./restore-check.sh | tee restore.log
           grep -q 'accounts: 1,' restore.log
           docker compose --profile production down
+          docker network rm ebay-core-clients
       - name: Smoke test against the container
         run: node scripts/smoke.mjs
         env:
