@@ -519,33 +519,36 @@ Prérequis : la release qui contient ce réseau est mergée et son job `deploy` 
    ```
    Seulement après `FICHIER OK` :
    ```bash
-   cp -p compose.yaml compose.yaml.before-clients
+   [ -e compose.yaml.before-clients ] || cp -p compose.yaml compose.yaml.before-clients
    mv compose.yaml.next compose.yaml
    ```
 4. **Ajouter la clé au tableau existant** de `.env.production`, périmètre `read` seul. Une deuxième ligne `GATEWAY_SCOPED_KEYS` remplacerait la première : le script modifie la ligne en place et n'affiche aucune empreinte.
-   ```bash
-   cp -p .env.production .env.production.before-clients
-   CLIENT="$CLIENT" FINGERPRINT="$FINGERPRINT" python3 - <<'PY'
-   import json, os, re
-   name, fp = os.environ["CLIENT"], os.environ["FINGERPRINT"]
-   assert re.fullmatch(r"[0-9a-f]{64}", fp), "empreinte invalide"
-   prefix = "GATEWAY_SCOPED_KEYS="
-   lines = open(".env.production").read().splitlines(keepends=True)
-   at = [i for i, line in enumerate(lines) if line.startswith(prefix)]
-   assert len(at) == 1, "il faut exactement une ligne GATEWAY_SCOPED_KEYS"
-   keys = json.loads(lines[at[0]][len(prefix):])
-   assert all(k["name"] != name and k["sha256"] != fp for k in keys), "cle deja presente"
-   keys.append({"name": name, "sha256": fp, "scopes": ["read"]})
-   lines[at[0]] = prefix + json.dumps(keys, separators=(",", ":")) + "\n"
-   fd = os.open(".env.production.next", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-   with os.fdopen(fd, "w") as f:
-       f.write("".join(lines))
-   os.replace(".env.production.next", ".env.production")
-   print("OK :", [(k["name"], k["scopes"]) for k in keys])
-   PY
-   stat -c '%a' .env.production   # 600
-   ```
-   Attendu : `OK :` avec les clés d'avant **et** la nouvelle. `AssertionError` : le fichier n'a pas changé. Aucune ligne `GATEWAY_SCOPED_KEYS` (première clé) : ajouter d'abord `GATEWAY_SCOPED_KEYS=[]`, puis relancer le script.
+
+```bash
+[ -e .env.production.before-clients ] || cp -p .env.production .env.production.before-clients
+CLIENT="$CLIENT" FINGERPRINT="$FINGERPRINT" python3 - <<'PY'
+import json, os, re
+name, fp = os.environ["CLIENT"], os.environ["FINGERPRINT"]
+assert re.fullmatch(r"[0-9a-f]{64}", fp), "empreinte invalide"
+prefix = "GATEWAY_SCOPED_KEYS="
+lines = open(".env.production").read().splitlines(keepends=True)
+at = [i for i, line in enumerate(lines) if line.startswith(prefix)]
+assert len(at) == 1, "il faut exactement une ligne GATEWAY_SCOPED_KEYS"
+keys = json.loads(lines[at[0]][len(prefix):])
+assert all(k["name"] != name and k["sha256"] != fp for k in keys), "cle deja presente"
+keys.append({"name": name, "sha256": fp, "scopes": ["read"]})
+lines[at[0]] = prefix + json.dumps(keys, separators=(",", ":")) + "\n"
+fd = os.open(".env.production.next", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w") as f:
+    f.write("".join(lines))
+os.replace(".env.production.next", ".env.production")
+print("OK :", [(k["name"], k["scopes"]) for k in keys])
+PY
+stat -c '%a' .env.production   # 600
+```
+
+Attendu : `OK :` avec les clés d'avant **et** la nouvelle. `AssertionError` : le fichier n'a pas changé. Aucune ligne `GATEWAY_SCOPED_KEYS` (première clé) : ajouter d'abord `GATEWAY_SCOPED_KEYS=[]`, puis relancer le script.
+
 5. **La seule coupure** (quelques secondes). `--no-deps` : ni Postgres ni la sandbox ne sont touchés. La version reste celle de `.env`.
    ```bash
    docker compose --profile production up -d --no-deps --wait --wait-timeout 180 app-production && echo DEMARRAGE OK
@@ -564,12 +567,15 @@ Prérequis : la release qui contient ce réseau est mergée et son job `deploy` 
    docker run --rm --memory 128m --network ebay-core-clients --entrypoint node "$IMG" -e 'fetch("http://app-production:3000/health").then(r => console.log("reseau", r.status))'
    ```
    Attendu : les deux réseaux (`ebay-core-clients`, `ebay-core_default`), `lecture 200`, `ecriture 403`, `eBay 200` (la sortie vers eBay marche), `reseau 200`. Vérifier aussi que les clients actuels lisent toujours leurs données.
-7. **Terminer** : rendre le verrou, mettre la clé dans la configuration du client (fichier en 600), puis l'effacer d'ici.
+7. **Terminer** : rendre le verrou.
    ```bash
    exec 9>&-
-   rm "$KEY_FILE"   # une fois la clé chez le client
    ```
-   Démarrer le client. Après quelques jours : `rm compose.yaml.before-clients .env.production.before-clients`.
+   Mettre la clé dans la configuration du client (fichier en 600) et le démarrer. **Seulement quand le client a la clé et répond**, l'effacer d'ici : le serveur ne garde que l'empreinte, une clé effacée trop tôt est perdue.
+   ```bash
+   rm "$KEY_FILE"
+   ```
+   Après quelques jours : `rm compose.yaml.before-clients .env.production.before-clients`.
 
 #### Retour arrière
 
